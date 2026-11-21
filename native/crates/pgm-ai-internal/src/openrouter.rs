@@ -97,6 +97,12 @@ pub fn clean_pairs(v: &Value) -> Result<Vec<Value>, String> {
         let providers = list_of(&x["providers"]);
         if providers.len() > 10 || providers.iter().any(|p| p.len() > 60 || !p.chars().all(|c| c.is_ascii_alphanumeric() || "-._/ ".contains(c))) { return Err(format!("The pair \"{id}\": providers are OpenRouter provider names (at most 10, e.g. anthropic, amazon-bedrock).")); }
         let mut e = json!({ "id": id, "label": label, "model": model, "providers": providers, "allowFallbacks": x["allowFallbacks"] == json!(true) });
+        // T-390: vr-auto-cheap picks the providers itself (the cheapest green one, every ~15 minutes): no ticked ones, no chain
+        match s(x, "route").trim() {
+            "" => {}
+            crate::openrouter_cheap::ROUTE => { e["route"] = json!(crate::openrouter_cheap::ROUTE); e["providers"] = json!([]); e["allowFallbacks"] = json!(false); out.push(e); continue; }
+            other => return Err(format!("The entry \"{id}\": its route is \"{}\" or nothing (got \"{}\").", crate::openrouter_cheap::ROUTE, other.chars().take(40).collect::<String>())),
+        }
         // T-381: an entry's chain (model 1, its fallbacks): each step a model and the one endpoint to use (its tag, e.g.
         // deepinfra/fp4; empty = any); step 1 is the entry's model and first provider, so older code still runs it
         if let Some(st) = x["steps"].as_array().filter(|a| !a.is_empty()) {
@@ -139,6 +145,7 @@ pub struct Chained { pub resp: reqwest::Response, pub head: bytes::Bytes }
 /// order. An entry without a chain is one plain request. `headers` go along (the content type is OpenRouter's own).
 pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], headers: &[(String, String)], peek: bool) -> (Result<Chained, String>, Vec<String>) {
     let bv: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+    if let Err(e) = ensure_cheap(hub, p, &s(&bv, "model")).await { return (Err(e), vec![]); }
     let chain = pair(p, &s(&bv, "model")).map(|pr| steps_of(&pr)).filter(|st| st.len() > 1).unwrap_or_default();
     let n = chain.len().max(1);
     let (mut lines, mut step) = (vec![], 0usize);
@@ -185,6 +192,15 @@ pub fn why_of(status: u16, body: &[u8]) -> String {
 }
 /// The pair with this id (exactly).
 pub fn pair(p: &Value, id: &str) -> Option<Value> { pairs_of(p).into_iter().find(|x| x["id"] == json!(id)) }
+/// Before a request on an entry with vr-auto-cheap: its choice, made or refreshed (T-390). The entry is the one [`shape`]
+/// will use (the asked one, else the provider's first). Err = the plain reason nothing may be sent.
+pub async fn ensure_cheap(hub: &dyn AiHub, p: &Value, asked: &str) -> Result<(), String> {
+    let ps = pairs_of(p);
+    match ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
+        Some(pr) if crate::openrouter_cheap::is_auto(pr) => crate::openrouter_cheap::ensure(hub, &s(pr, "model")).await,
+        _ => Ok(()),
+    }
+}
 /// A request body as OpenRouter gets it: the pair's model (the one `model` names, else the first: nothing outside the
 /// allow-list ever goes), its provider routing, and the usage with the cost.
 pub fn shape(p: &Value, body: &mut Value) {
@@ -192,6 +208,13 @@ pub fn shape(p: &Value, body: &mut Value) {
     let step = body["_vr_step"].as_u64().unwrap_or(0) as usize; if let Some(o) = body.as_object_mut() { o.remove("_vr_step"); }
     let ps = pairs_of(p); let asked = s(body, "model");
     if let Some(pr) = ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
+        if crate::openrouter_cheap::is_auto(pr) {
+            // T-390: the cheapest green endpoints in order, as vr-auto-cheap chose them (the async callers choose first)
+            body["model"] = pr["model"].clone();
+            body["provider"] = crate::openrouter_cheap::provider_for(&s(pr, "model"));
+            body["usage"] = json!({ "include": true });
+            return;
+        }
         let st = steps_of(pr); let one = st.get(step).or(st.first()).cloned().unwrap_or_else(|| json!({}));
         // one step of the entry's chain: its model, and exactly its endpoint (no fallback of OpenRouter's own: the chain is ours)
         body["model"] = if s(&one, "model").is_empty() { pr["model"].clone() } else { one["model"].clone() };
@@ -527,7 +550,9 @@ pub fn pgm_pairs(hub: &dyn AiHub, u: &str) -> Vec<Value> {
     for p in usable(hub, u) { for pr in pairs_of(&p) {
         let id = pgm_id(&p, &pr);
         if out.iter().any(|x| x["id"] == json!(id)) { continue; }
-        out.push(json!({ "id": id, "label": pr["label"], "model": pr["model"], "providers": pr["providers"], "allowFallbacks": pr["allowFallbacks"] == json!(true), "source": if is_personal(&p) { "mine" } else { "team" }, "provider": p["id"] }));
+        let mut e = json!({ "id": id, "label": pr["label"], "model": pr["model"], "providers": pr["providers"], "allowFallbacks": pr["allowFallbacks"] == json!(true), "source": if is_personal(&p) { "mine" } else { "team" }, "provider": p["id"] });
+        if crate::openrouter_cheap::is_auto(&pr) { e["route"] = json!(crate::openrouter_cheap::ROUTE); } // T-390, add-only
+        out.push(e);
     } }
     out
 }
@@ -543,10 +568,11 @@ pub fn pgm_resolve(hub: &dyn AiHub, u: &str, asked: &str) -> Option<(Value, Valu
 /// The key and routing for exactly one request of that person on that pair: `{ baseUrl, apiKey, model, provider, kind,
 /// pair, headers }` (`provider` exactly as the hub itself sends it to OpenRouter: [`shape`]). Err((403 | 503, the plain
 /// reason)) when it is not a pair they may use, a team pair over their month budget, or a provider without a key.
-pub fn pgm_route(hub: &dyn AiHub, u: &str, asked: &str) -> Result<Value, (u16, String)> {
+pub async fn pgm_route(hub: &dyn AiHub, u: &str, asked: &str) -> Result<Value, (u16, String)> {
     let Some((p, pr)) = pgm_resolve(hub, u, asked) else { return Err((403, format!("\"{}\" is not one of the OpenRouter models you may use (see the models list).", asked.chars().take(80).collect::<String>()))) };
     if let Some(m) = guard(hub, u, &p) { return Err((403, m)); }
     if s(&p, "apiKey").is_empty() { return Err((503, "This OpenRouter provider has no key set; an admin adds it in AI Admin → Team OpenRouter.".into())); }
+    ensure_cheap(hub, &p, &s(&pr, "id")).await.map_err(|e| (503, e))?; // T-390: the server gets the green endpoints as chosen now
     let mut b = json!({ "model": pr["id"] });
     shape(&p, &mut b);
     Ok(json!({ "baseUrl": base_url(hub), "apiKey": s(&p, "apiKey"), "model": b["model"], "provider": b["provider"], "kind": if is_personal(&p) { "mine" } else { "team" }, "pair": pgm_id(&p, &pr),
@@ -609,6 +635,21 @@ pub fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_auto_cheap_entry_sends_only_its_green_endpoints_in_the_chosen_order() {
+        let pairs = clean_pairs(&json!([{ "id": "z-ai/glm-5", "model": "z-ai/glm-5", "route": "vr-auto-cheap", "providers": ["red"], "allowFallbacks": true, "steps": [{ "model": "z-ai/glm-5", "provider": "red/x" }] }])).unwrap();
+        assert_eq!(pairs[0]["route"], "vr-auto-cheap");
+        assert_eq!(pairs[0]["providers"], json!([]), "auto-cheap chooses its providers itself");
+        assert!(pairs[0]["steps"].is_null() && pairs[0]["allowFallbacks"] == json!(false));
+        assert!(clean_pairs(&json!([{ "id": "a/b", "model": "a/b", "route": "openrouter-auto" }])).unwrap_err().contains("vr-auto-cheap"));
+        let p = json!({ "pairs": pairs });
+        crate::openrouter_cheap::hold_for_test("z-ai/glm-5", vec![crate::openrouter_cheap::Pick { route: "green/a".into(), provider: "green".into(), in_per_m: 0.1, out_per_m: 0.2, blended: 0.125, discount: Some(0.5), tps: Some(80.0), near: true }], std::time::Duration::ZERO);
+        let mut b = json!({ "model": "z-ai/glm-5" });
+        shape(&p, &mut b);
+        assert_eq!(b["model"], "z-ai/glm-5");
+        assert_eq!(b["provider"], json!({ "order": ["green/a"], "allow_fallbacks": false, "zdr": true, "data_collection": "deny" }));
+        assert_eq!(b["usage"], json!({ "include": true }));
+    }
     #[test]
     fn pairs_are_checked_and_cleaned() {
         let ok = clean_pairs(&json!([{ "id": "or/sonnet", "label": "Sonnet", "model": "anthropic/claude-sonnet-4.5", "providers": "anthropic, amazon-bedrock" }, { "id": "or/qwen", "model": "qwen/qwen3-coder", "providers": ["cerebras"], "allowFallbacks": true }])).unwrap();

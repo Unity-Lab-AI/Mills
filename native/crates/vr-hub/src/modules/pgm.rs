@@ -142,7 +142,7 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
         "route" if post => {
             let (u, pair) = (sv("user").to_lowercase(), sv("pair"));
             if acct(&u).is_none() { return no_user(&u); }
-            match pgm_ai_internal::openrouter::pgm_route(&*ah, &u, &pair) {
+            match pgm_ai_internal::openrouter::pgm_route(&*ah, &u, &pair).await {
                 Ok(v) => { audit::record(&u, "pgm.route", &pair, json!({ "ok": true, "kind": v["kind"], "model": v["model"] }), &ip); answer(200, v) }
                 Err((st, e)) => { audit::record(&u, "pgm.route", &pair, json!({ "ok": false, "status": st }), &ip); answer(st, json!({ "error": e })) }
             }

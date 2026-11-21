@@ -7,6 +7,45 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.77.0 — 2026-11-21
+
+MINOR: **the board puts the most important and the oldest tasks first** (T-391, Sponge: "filtering first by priority
+(high to low), then … by task number (low to high)").
+
+### Changed
+- Every column orders its tasks by priority, P1 (highest) to P5 (lowest), then the tasks with no priority ("–"), and within
+  one priority by task number, lowest first (T-3, T-4, T-40). The day, calendar and My tasks lists use the same order;
+  they put P5 first before (the board's priorities have meant P1 = most urgent all along, as the planner sets them).
+- Deliberately changed: dragging a task to a place inside its own column no longer reorders it (the order is the
+  priority and the number); a drag moves a task to another column as before. The stored `order` is left as it is
+  (add-only data), so an older page still shows its own order.
+
+### Added
+- The priorities have names, on hover of a task's badge and on the editor's buttons: P1 highest, P2 high, P3 medium,
+  P4 low, P5 lowest, "–" no priority. R659 checks the order and the words as the page computes them.
+
+## 5.76.0 — 2026-11-21
+
+MINOR: **VR auto-cheap, the hub's own provider choice for any OpenRouter model** (T-390, Sponge: "keep costs down as low
+as possible … while only ever using the 'no training, no prompt retention' endpoints that are 'green'").
+
+### Added
+- A model on a key can be **VR auto-cheap** instead of ticked providers (AI Admin's provider picker: "VR auto-cheap (green
+  only)"; saved as the entry's `route: "vr-auto-cheap"`, add-only). Its requests go to the model's **green** providers only
+  (OpenRouter's zero-data-retention tier: never a "safety retention" or "may train" one), the cheapest first, the next green
+  ones behind it. The price is OpenRouter's listed one, which already has a deal taken off, so the biggest deal wins whenever
+  it makes the price lowest; input counts three times output (a coding agent reads far more than it writes). Within 5 % of
+  the cheapest, the fastest (tokens per second) goes first.
+- The choice is worked out from OpenRouter's API on a model's first use and again on its first use after 15 minutes (asked
+  again, not the hour-old cached answer); one refresh at a time, the others keep the last choice, and a failed refresh keeps
+  it too. The request also carries OpenRouter's own `zdr: true` and `data_collection: "deny"`, and `allow_fallbacks: false`.
+- With no green provider (or OpenRouter unreadable on a model's first use) nothing is sent: the caller gets 503 with the
+  reason. It holds on every way in: the hub's own sends, /v1, Work through Jcode PGM on the server, and the routes the Jcode
+  PGM Server gets (`/__pgm/route`, so jcode and Jcode PGM Desktop through the server too). Claude sessions never use OpenRouter.
+- `GET /api/openrouter/catalog/cheap?model=`: the current choice, the green providers in order with their blended price, deal
+  and speed, its age and the rule; the key's model list shows "Show its choice now".
+- R658 checks it through the gateway against the fake OpenRouter (the cheapest provider there may train and is never used).
+
 ## 5.75.4 — 2026-11-19
 
 PATCH: **the regression suite never touches the machine's real Ollama and leaves nothing running.**
