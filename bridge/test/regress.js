@@ -2159,6 +2159,19 @@ async function run() {
     /id="slashMenu"/.test(html) && slashCmds.length >= 20 && ['/compact', '/clear', '/model', '/review', '/cost', '/status', '/help', '/commit', '/stop', '/share'].every((c) => slashCmds.includes(c))
     && /function renderSlash\(/.test(html) && /function runLocalSlash\(/.test(html) && /if \(message\.startsWith\('\/'\) && !picked\.length && !fromLib\.length && runLocalSlash\(message\)\)/.test(html) && /e\.key === 'ArrowDown'/.test(html) && /pickSlash\(list\[slashIdx\]\)/.test(html),
     slashCmds.length + ' commands');
+  { // R659 (T-391): the board's order and the priorities in words, as the page computes them
+    const s659 = {};
+    try {
+      const win = { matchMedia: () => ({ matches: false, addEventListener() {} }) }; // what the page needs while it loads
+      require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'), { window: win, document: {} });
+      const BO = win.BOARD || {};
+      const tasks = [{ id: 'T-12', priority: 0 }, { id: 'T-3', priority: 2 }, { id: 'T-5', priority: 1 }, { id: 'T-40', priority: 2 }, { id: 'T-9', priority: 5 }, { id: 'T-4', priority: 2 }, { id: 'T-2', priority: 0 }, { id: 'T-100', priority: 3 }];
+      s659.order = tasks.slice().sort(BO.order).map((t) => t.id).join(' ');
+      s659.words = [0, 1, 2, 3, 4, 5].map((p) => BO.priorityWords(p)).join(' | ');
+    } catch (e) { s659.error = e.message; }
+    check('R659', 'the board puts the most important tasks first (T-391): every column, the day and the calendar lists order by priority, P1 (highest) to P5 (lowest), then the tasks with no priority, and within one priority by task number, lowest first (T-3 before T-4 before T-40); the priorities have names on hover and in the editor: P1 highest, P2 high, P3 medium, P4 low, P5 lowest, "–" no priority',
+      s659.order === 'T-5 T-3 T-4 T-40 T-100 T-9 T-2 T-12' && s659.words === 'No priority | P1 · Highest priority | P2 · High priority | P3 · Medium priority | P4 · Low priority | P5 · Lowest priority', JSON.stringify(s659));
+  }
   check('R105', '[static] responsive: phone breakpoint (drawer chat list, board sheet + swipe columns, calendar agenda, full-screen dialogs, stacked Work panes, safe-area padding, no zoom-on-focus), touch-sized controls, laptop header tightening, admin table scrolls', !missing76.length, missing76.join(', '));
   check('R95', '[static] CSP, hub address pinned to the tunnel, key pinning (TOFU + Trust new key), call lip-sync + ICE batching, room long poll, v4 deflate + clips fetched on play', !missing66.length, missing66.join(', '));
   // Calls: the hub only tracks who is in which call and relays opaque (encrypted) set-up messages.

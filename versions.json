@@ -1,5 +1,5 @@
 {
-  "project": "5.76.0",
+  "project": "5.77.0",
   "modules": {
     "bridge/ai-node.js": "3.4.1",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -45,7 +45,7 @@
     "web/appsignin.js": "1.0.0",
     "web/app.js": "1.1.4",
     "web/attach.js": "1.1.0",
-    "web/board.js": "1.2.0",
+    "web/board.js": "1.3.0",
     "web/calls.js": "1.1.2",
     "web/coview.js": "1.0.0",
     "web/editor/core.js": "1.0.0",

@@ -7,6 +7,23 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.77.0 — 2026-11-21
+
+MINOR: **the board puts the most important and the oldest tasks first** (T-391, Sponge: "filtering first by priority
+(high to low), then … by task number (low to high)").
+
+### Changed
+- Every column orders its tasks by priority, P1 (highest) to P5 (lowest), then the tasks with no priority ("–"), and within
+  one priority by task number, lowest first (T-3, T-4, T-40). The day, calendar and My tasks lists use the same order;
+  they put P5 first before (the board's priorities have meant P1 = most urgent all along, as the planner sets them).
+- Deliberately changed: dragging a task to a place inside its own column no longer reorders it (the order is the
+  priority and the number); a drag moves a task to another column as before. The stored `order` is left as it is
+  (add-only data), so an older page still shows its own order.
+
+### Added
+- The priorities have names, on hover of a task's badge and on the editor's buttons: P1 highest, P2 high, P3 medium,
+  P4 low, P5 lowest, "–" no priority. R659 checks the order and the words as the page computes them.
+
 ## 5.76.0 — 2026-11-21
 
 MINOR: **VR auto-cheap, the hub's own provider choice for any OpenRouter model** (T-390, Sponge: "keep costs down as low
