@@ -1337,6 +1337,113 @@
    }
   },
   {
+   "name": "rules_list",
+   "description": "The team's rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): ids, titles, kind (rule / knowledge), scope (team / project / person), project, revision; and the proposals still waiting for a decision. Filter with kind, scope, project (\"current\" = the project you work in) or q (words in the title or text).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "rule",
+       "knowledge"
+      ],
+      "description": "rule: something to follow; knowledge: a fact or a how-to."
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "team",
+       "project",
+       "person"
+      ],
+      "description": "team: every run of everyone; project: runs in one project (default: the one you work in); person: only this person's runs."
+     },
+     "project": {
+      "type": "string"
+     },
+     "q": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "rules_read",
+   "description": "One rule or piece of knowledge with its whole text and its history (every earlier version: who, when, why).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "R-… (from rules_list or the [R-…] in your prompt)"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "rules_propose",
+   "description": "Propose adding, changing or removing a rule or a piece of knowledge, whenever the person asks you to remember something, sets or corrects how you should work, or you learn something the team should keep. Nothing changes until a person approves it: the person gets an approve pop-up in this session (they may switch its kind and scope), and the rules' editors see it on the Rules page. Never keep rules in a private memory or a file of your own instead. A change keeps what it does not name.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "add",
+       "change",
+       "remove"
+      ],
+      "description": "Default: add (no id) or change (with id)."
+     },
+     "id": {
+      "type": "string",
+      "description": "The rule to change or remove (R-…)."
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "rule",
+       "knowledge"
+      ],
+      "description": "rule: something to follow; knowledge: a fact or a how-to."
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "team",
+       "project",
+       "person"
+      ],
+      "description": "team: every run of everyone; project: runs in one project (default: the one you work in); person: only this person's runs."
+     },
+     "project": {
+      "type": "string",
+      "description": "For scope project (default: the project you work in)."
+     },
+     "title": {
+      "type": "string",
+      "description": "One line."
+     },
+     "text": {
+      "type": "string",
+      "description": "The rule or knowledge itself (markdown). Say why it matters when that helps follow it."
+     },
+     "why": {
+      "type": "string",
+      "description": "Why you propose it (shown to whoever decides)."
+     }
+    },
+    "required": [
+     "title",
+     "text"
+    ]
+   }
+  },
+  {
    "name": "re_start",
    "description": "Start your own throw-away RE container: a fresh copy of the pre-set-up base image (REA, Ghidra, JDK, Frida, LLDB, ADB, process capture), used for reverse engineering, running untrusted samples and risky analysis. Anyone may start one, no approval. At most 3 run at once on the hub; more wait in a queue (state queued, poll re_status). No network unless network is true. Data goes in with re_put (/work/in) and out with re_get (/work/out). It stays until you call re_stop, which deletes it and its files entirely: always stop it when the work is done.",
    "inputSchema": {

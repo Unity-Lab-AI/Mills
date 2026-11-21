@@ -133,6 +133,8 @@ pub struct Work {
     asks: Mutex<HashMap<String, Ask>>,
     /// the plan drafts of planner sessions that nobody answered yet (by id)
     plans: Mutex<HashMap<String, PlanDraft>>,
+    /// T-396: a rule proposal's id → the run key whose page shows its pop-up (told when it is decided)
+    rule_keys: Mutex<HashMap<String, String>>,
     projects: Mutex<(u64, Value)>,
     /// the shared sessions changed (the JavaScript hub's room poll lists them)
     pub shares_changed: Notify,
@@ -153,7 +155,7 @@ fn iso() -> String { pgm_core_internal::time::iso_now() }
 
 impl Work {
     pub fn new(root: &Path, cfg: &Config) -> Work {
-        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: cfg.get("workSecret").and_then(Value::as_str).filter(|s| s.len() >= 24).map(String::from).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()) }
+        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: cfg.get("workSecret").and_then(Value::as_str).filter(|s| s.len() >= 24).map(String::from).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), rule_keys: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()) }
     }
     // ---------- each person's Work state ----------
     fn state_file(a: &Account) -> PathBuf { a.dir.join("work.json") }
@@ -439,7 +441,17 @@ impl Work {
     /// whole session (Session), the laws the same for everyone (Static). Nothing volatile may be in them (the lint).
     pub fn system_segments(&self, a: &Account, wd: &Wt) -> Vec<Segment> { self.system_segments_for(a, wd, None) }
     /// The segments of a run; `planner` = Some(the rulebook's text, "" = use the built-in summary) for a planner session (T-275).
-    pub fn system_segments_for(&self, a: &Account, wd: &Wt, planner: Option<&str>) -> Vec<Segment> {
+    pub fn system_segments_for(&self, a: &Account, wd: &Wt, planner: Option<&str>) -> Vec<Segment> { self.system_segments_with(a, wd, planner, &(None, String::new())) }
+    /// The segments with the team's rules (T-396, `AiHub::rules_prompt`): its team laws and knowledge are the laws
+    /// segment (the same for everyone; without any, LAWS.md stays), the project's and the person's own rules a
+    /// segment of their own after it (the same for the whole session).
+    pub fn system_segments_with(&self, a: &Account, wd: &Wt, planner: Option<&str>, rules: &(Option<String>, String)) -> Vec<Segment> {
+        let mut segs = self.system_segments_base(a, wd, planner);
+        if let (Some(team), Some(laws)) = (rules.0.as_ref().filter(|t| !t.trim().is_empty()), segs.iter_mut().find(|x| x.id == "4-laws")) { laws.text = team.trim().to_string(); }
+        if !rules.1.trim().is_empty() { segs.push(Segment::new("5-rules", Class::Session, rules.1.trim().to_string())); }
+        segs
+    }
+    fn system_segments_base(&self, a: &Account, wd: &Wt, planner: Option<&str>) -> Vec<Segment> {
         let (name, u) = (&a.display, &a.username);
         let script = self.wt.script.display().to_string().replace('\\', "/");
         let dir = wd.dir.display(); let b = &wd.branch;
@@ -493,6 +505,7 @@ impl Work {
         if self.forgejo_rec(u).map(|r| !s(&r, "token").is_empty()).unwrap_or(false) { parts.push(format!("Forgejo ({}): {name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).", self.forgejo_url())); }
         parts.push("Reverse engineering: re_start gives you a throw-away container with REA and the RE tools; its answer says what to call next. Stop it with re_stop when done.".into());
         parts.push("Team notes (markdown files in folders, shared by everyone): notes_list (with a search), notes_read, notes_write (path like \"plans/next-week.md\"; whole text), notes_delete (only when asked). Good for plans, meeting notes, decisions, how-tos.".into());
+        parts.push(format!("Rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): the team laws, this project's rules and {name}'s own rules in this prompt come from there, each with its id ([R-…]). rules_list / rules_read show them (with their history), and the open proposals. When {name} asks you to remember something, sets a rule, corrects how you work, or you learn something the team should keep (a fact, a how-to), propose it with rules_propose (action add / change / remove; kind rule or knowledge; scope team, project or person; a one-line title, the text, why). {name} gets an approve pop-up and may switch its scope; it applies only once a person approves it. Never keep rules in a private memory or a file of your own: nobody else would see them."));
         parts.push(format!("The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as \"{name} · Claude\", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about."));
         parts.push(agents_rules(name));
         vec![
@@ -504,8 +517,11 @@ impl Work {
     }
     /// The system prompt a run gets: the segments joined (the person's lines with a space, the laws after a blank line).
     /// The same bytes every run, so the provider's prompt cache can hit (R181); logs any lint hit once per hub process.
-    fn system_prompt(&self, a: &Account, wd: &Wt, planner: Option<&str>) -> String {
-        let segs = self.system_segments_for(a, wd, planner);
+    #[cfg(test)]
+    fn system_prompt(&self, a: &Account, wd: &Wt, planner: Option<&str>) -> String { self.system_prompt_with(a, wd, planner, &(None, String::new())) }
+    /// The same with the team's rules (T-396; `AiHub::rules_prompt` for this person and project).
+    fn system_prompt_with(&self, a: &Account, wd: &Wt, planner: Option<&str>, rules: &(Option<String>, String)) -> String {
+        let segs = self.system_segments_with(a, wd, planner, rules);
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !DONE.swap(true, Ordering::SeqCst) {
             for h in lint_segments(&segs) { eprintln!("[work] system prompt segment \"{}\" ({:?}) has {}: \"{}\"; it busts the prompt cache, move it to the turn (R181)", h.segment, h.class, h.pattern, h.snippet); }
@@ -675,7 +691,7 @@ impl Work {
     }
     /// What a run on the Jcode PGM Server gets as the hub's own Work runs do: the MCP servers (board, team, PC tools, with the
     /// run's own secret) and the system prompt (the laws, the person's lines, the worktree).
-    pub(crate) fn pgm_extras(&self, a: &Account, sx: &Sx, wd: &Wt, secret: &str) -> (Value, String) { (self.mcp_json(a, sx, secret), self.system_prompt(a, wd, None)) }
+    pub(crate) fn pgm_extras(&self, a: &Account, sx: &Sx, wd: &Wt, secret: &str, rules: &(Option<String>, String)) -> (Value, String) { (self.mcp_json(a, sx, secret), self.system_prompt_with(a, wd, None, rules)) }
     /// The PGM session the run of this session follows ("" = none, or a run of its own).
     pub(crate) fn pgm_run_of(&self, key: &str) -> String { self.runs.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|r| r.pgm.clone()).unwrap_or_default() }
     /// The liveness check of a run (as `chat` starts for its own runs): a ping every 15 s, and a run silent for stallAfter ends.
@@ -827,6 +843,37 @@ impl Work {
             None => { if m.get("waiting").map(|w| w["kind"] == json!("plan")).unwrap_or(false) { m.remove("waiting"); } }
         });
     }
+    /// The rules tools (T-396, team MCP) of a run: they read the team's rules, and `rules_propose` records a proposal
+    /// and shows its approve pop-up in the session that proposed it. It does not wait: the person (or an editor on
+    /// the Rules page) decides when they like, and the run hears of it (`bridge_rule_decided`) while it still runs.
+    fn rules(&self, hub: &Arc<dyn AiHub>, a: &Account, b: &Value, name: &str, args: &Value) -> Value {
+        let want = s(b, "session");
+        let sx = sessions::resolve(a, &want).filter(|sx| !want.is_empty() && self.busy_key(&sx.key))
+            .or_else(|| self.run_key_of(&a.username).and_then(|k| sessions::resolve(a, k.split_once('#').map(|x| x.1).unwrap_or(""))));
+        let project = sx.as_ref().and_then(|sx| self.session_wt(a, sx).ok()).map(|wd| wd.project).unwrap_or_default();
+        let sid = sx.as_ref().map(|sx| sx.sid.clone()).unwrap_or_default();
+        let mut out = hub.rules_tool(name, args, a, &sid, &project);
+        if name == "rules_propose" && out["ok"] == json!(true) {
+            let p = out["result"].clone();
+            if let (Some(sx), Some(id)) = (&sx, p["id"].as_str()) {
+                if p["state"] == json!("open") {
+                    { let mut m = self.rule_keys.lock().unwrap_or_else(|e| e.into_inner()); if m.len() > 500 { m.clear(); } m.insert(id.to_string(), sx.key.clone()); }
+                    self.emit(&sx.key, json!({ "type": "bridge_rule", "id": id, "session": sx.sid, "proposal": p, "at": now_ms() }));
+                }
+            }
+            out["result"]["note"] = json!(format!("Proposed as {}: it applies only once a person approves it ({} sees an approve pop-up in this session; the rules' editors also see it on the Rules page). rules_list shows whether it was approved.", s(&p, "id"), a.display));
+        }
+        out
+    }
+    /// A rule proposal was decided (on the page or in the pop-up): the session that proposed it is told.
+    pub fn rule_decided(&self, p: &Value) {
+        let Some(id) = p["id"].as_str() else { return };
+        let key = { let m = self.rule_keys.lock().unwrap_or_else(|e| e.into_inner()); m.get(id).cloned() };
+        if let Some(key) = key {
+            if p["state"] != json!("endorsed") { self.rule_keys.lock().unwrap_or_else(|e| e.into_inner()).remove(id); }
+            self.emit(&key, json!({ "type": "bridge_rule_decided", "id": id, "session": p["session"], "state": p["state"], "rule": p["result"], "by": p["decidedBy"].as_str().or(p["endorsedBy"].as_str()) }));
+        }
+    }
     /// The tool `plan_draft` (team MCP): shows the draft to the person and waits for their answer; or, with `poll: <id>`, waits on one already open.
     async fn plan_draft(&self, a: &Account, b: &Value, args: &Value) -> Value {
         let err = |e: String| json!({ "ok": false, "error": e });
@@ -963,7 +1010,8 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     // a planner session (T-275): read-only tools, no PC server, its own prompt segment; the relay enforces the same
     let planner = sessions::is_planner(a, &sx.sid);
     let planner_note: Option<String> = if planner { Some(planner_rules(hub.notes_tool("notes_read", &json!({ "path": "plans/planner-mode.md" }), &a.display)["result"]["text"].as_str().unwrap_or(""))) } else { None };
-    let system_prompt = w.system_prompt(a, &wd, planner_note.as_deref());
+    let rules = hub.rules_prompt(&a.username, &wd.project); // T-396: the team's rules, the project's, the person's own
+    let system_prompt = w.system_prompt_with(a, &wd, planner_note.as_deref(), &rules);
     let mut tools: Vec<String> = hub.cfg().get("allowedTools").and_then(Value::as_array).map(|t| t.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     if planner { tools = planner_allowed_tools(&tools); }
     else if !wd.hub { tools.push(format!("Bash(node {}:*)", w.wt.script.display().to_string().replace('\\', "/"))); }
@@ -1078,7 +1126,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
         // legacy: Claude Code runs on the host (only for a host that allows work); or Jcode PGM there (hjcode, the host
         // announced work-jcode: `harness` and `stateModel` are the optional fields it reads)
         let mut payload = json!({ "account": a.username, "display": a.display, "project": wd.project, "hub": wd.hub, "branch": wd.branch, "repoUrl": w.repo_url_for(&wd), "message": input, "systemPrompt": system_prompt, "model": model,
-            "resume": if resume { s(&st, "claudeSessionId") } else { String::new() }, "permissionMode": if planner { json!("default") } else { hub.cfg().get("permissionMode").cloned().unwrap_or(Value::Null) }, "allowedTools": if planner { json!(tools) } else { hub.cfg().get("allowedTools").cloned().unwrap_or(Value::Null) }, "hubUrl": hub.public_url(), "env": Value::Object(w.work_env(&a.username).into_iter().map(|(k, v)| (k, json!(v))).collect()) });
+            "resume": if resume { s(&st, "claudeSessionId") } else { String::new() }, "permissionMode": if planner { json!("default") } else { hub.cfg().get("permissionMode").cloned().unwrap_or(Value::Null) }, "allowedTools": if planner { json!(tools) } else { hub.cfg().get("allowedTools").cloned().unwrap_or(Value::Null) }, "hubUrl": hub.public_url(), "env": Value::Object(w.work_env(&a.username).into_iter().chain(std::iter::once((crate::harness::CLAUDE_NO_AUTO_MEMORY.0.to_string(), crate::harness::CLAUDE_NO_AUTO_MEMORY.1.to_string()))).map(|(k, v)| (k, json!(v))).collect()) });
         if hjcode { payload["harness"] = json!(harness); payload["stateModel"] = json!(s(&st, "model")); }
         match ai.run_work(&host_id, &prov_id, payload).await {
             Err(e) => { w.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&sx.key); w.busy_changed.notify_one(); let _ = tx.send(line(json!({ "type": "bridge_error", "text": e.msg }))); let _ = tx.send(line(json!({ "type": "bridge_done", "code": 1 }))); drop(tx); return ndjson(rx); }
@@ -1201,6 +1249,7 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
         if let Some(v) = crate::planner::tool(&**hub, account, &name, &args) { return v; } // T-276/277/278: plan_parse, plan_existing, plan_roles, plan_owner, plan_glossary
         if name.starts_with("notes_") { return hub.notes_tool(&name, &args, &hub.name_of(account)); }
         if name.starts_with("re_") { return hub.re_tool(&name, &args, &a).await; } // T-303: the RE containers
+        if name.starts_with("rules_") { return w.rules(hub, &a, b, &name, &args); } // T-396: the team's rules and knowledge
         match name.as_str() {
             "ask_user" => return w.ask(&a, b, &args).await, // T-245: a question series for the person of the run
             "plan_draft" => return w.plan_draft(&a, b, &args).await, // T-279: the planner's draft; the hub writes it once the person approved

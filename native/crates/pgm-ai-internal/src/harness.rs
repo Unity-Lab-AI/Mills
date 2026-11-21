@@ -179,6 +179,9 @@ pub fn harness_for(kind: HarnessKind, prov: &Value, state_model: &str) -> Box<dy
     match kind { HarnessKind::Claude => Box::new(ClaudeHarness), HarnessKind::Jcode => Box::new(JcodeHarness::new(prov, state_model)) }
 }
 
+/// The environment variable that switches Claude Code's private auto-memory off (T-396).
+pub const CLAUDE_NO_AUTO_MEMORY: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
 /// Claude Code: stream-json events already are the hub shape, passed through as they are.
 pub struct ClaudeHarness;
 
@@ -193,7 +196,9 @@ impl Harness for ClaudeHarness {
         if !ctx.model.is_empty() { args.push("--model".into()); args.push(ctx.model.into()); }
         if let Some(r) = ctx.resume { args.extend(self.session_resume_args(r)); }
         for d in ctx.add_dirs { args.push("--add-dir".into()); args.push(d.clone()); }
-        CommandSpec { program: ctx.claude_command.into(), args, env: vec![], cwd: ctx.cwd.to_path_buf(), stdin: ctx.input.into() }
+        // T-396: the team's rules and knowledge live in VibeRoller's Rules (every engine gets them); Claude Code's own
+        // private memory would keep rules nobody else sees, so a Work run has it off
+        CommandSpec { program: ctx.claude_command.into(), args, env: vec![(CLAUDE_NO_AUTO_MEMORY.0.into(), CLAUDE_NO_AUTO_MEMORY.1.into())], cwd: ctx.cwd.to_path_buf(), stdin: ctx.input.into() }
     }
     fn map_line(&mut self, line: &str) -> Vec<HubEvent> {
         let l = line.trim(); if l.is_empty() { return vec![]; }
@@ -381,7 +386,9 @@ mod tests {
         let mk = |prov: &'_ Value, resume: Option<&'static str>| RunContext { prov: Box::leak(Box::new(prov.clone())), input: "hello", resume, model: "claude-x", state_model: "m2", acct_dir: Box::leak(Box::new(tmp.clone())), cwd: Path::new("/wt"),
             system_prompt: "SP", mcp_json: Box::leak(Box::new(mcp.clone())), mcp_config: Path::new("/p/.mcp.json"), permission_mode: "default", allowed_tools: Box::leak(Box::new(tools.clone())), add_dirs: Box::leak(Box::new(dirs.clone())), claude_command: "claude", claude_args: Box::leak(Box::new(cargs.clone())) };
         let c = ClaudeHarness.command(&mk(&prov, Some("sess")));
-        assert_eq!(c.program, "claude"); assert_eq!(c.stdin, "hello"); assert!(c.env.is_empty()); assert_eq!(c.cwd, PathBuf::from("/wt"));
+        assert_eq!(c.program, "claude"); assert_eq!(c.stdin, "hello"); assert_eq!(c.cwd, PathBuf::from("/wt"));
+        // T-396: the one variable a Work run's Claude gets from its harness: its private auto-memory off (the rules are the team's)
+        assert_eq!(c.env, [("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string())]);
         assert_eq!(c.args, ["--fake", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default", "--mcp-config", "/p/.mcp.json", "--strict-mcp-config", "--append-system-prompt", "SP",
             "--allowedTools", "Read,Bash(x:*)", "--model", "claude-x", "--resume", "sess", "--add-dir", "/att"]);
         let jh = JcodeHarness::new(&prov, "m2");

@@ -10,4 +10,5 @@ pub mod codefind;
 pub mod board;
 pub mod forgejo;
 pub mod notes;
+pub mod rules;
 pub mod worktree;

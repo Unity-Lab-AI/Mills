@@ -56,6 +56,12 @@ pub trait AiHub: Send + Sync {
     fn notes_tool(&self, name: &str, args: &Value, actor: &str) -> Value;
     /// A team (chat) tool for this account.
     fn team_tool(&self, name: &str, args: &Value, a: &Account) -> Value;
+    /// A rules tool (T-396: `rules_list` / `rules_read` / `rules_propose`) of this account's run in `session`, working
+    /// in `project`. `{ ok, result }` / `{ ok: false, error }`; a program without the rules says so.
+    fn rules_tool(&self, _name: &str, _args: &Value, _a: &Account, _session: &str, _project: &str) -> Value { serde_json::json!({ "ok": false, "error": "The rules are not available on this hub." }) }
+    /// What a run of `user` in `project` is told (T-396): the team laws and knowledge when the hub keeps any (else
+    /// `None`, and the run keeps the LAWS.md it was given), and the project's and the person's own rules.
+    fn rules_prompt(&self, _user: &str, _project: &str) -> (Option<String>, String) { (None, String::new()) }
     /// An RE container tool (`re_start` to `re_stop`, T-303): `{ ok, result }` / `{ ok: false, error }`. A program without the container manager says so.
     fn re_tool<'a>(&'a self, _name: &'a str, _args: &'a Value, _a: &'a Account) -> Fut<'a, Value> { Box::pin(async { serde_json::json!({ "ok": false, "error": "The RE containers are not available on this hub." }) }) }
     // ---- the chat's AI member

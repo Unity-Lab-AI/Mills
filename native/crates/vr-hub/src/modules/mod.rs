@@ -35,6 +35,7 @@ pub mod perms;
 pub mod pgm;
 pub mod native_releases;
 pub mod notes;
+pub mod rules;
 pub mod openai;
 pub mod unity;
 pub mod unity_brain;
@@ -95,6 +96,8 @@ pub struct Modules {
     pub board: Arc<board::Board>,
     pub mirror: Arc<forgejo::Mirror>,
     pub notes: notes::Notes,
+    /// the team's rules and knowledge (T-396): VibeRoller/Rules, first filled from LAWS.md
+    pub rules: rules::Rules,
     pub files: files::Files,
     pub ai: Arc<ai_hosts::AiHosts>,
     pub native: native_releases::Releases,
@@ -130,6 +133,7 @@ impl Modules {
         let users: Vec<(String, String, bool)> = accounts.into_iter().map(|a| (a.username, a.display, a.admin)).collect();
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
         Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
+            rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
             files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work: Arc::new(work::Work::new(root, cfg)), gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
     pub fn mills_dir(&self) -> std::path::PathBuf { self.mills.clone() }
@@ -601,6 +605,11 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
         if p.starts_with("/api/board") { return board_http(hub, r, &u).await; }
         return notes_http(hub, r, &u);
+    }
+    // ----- rules and knowledge (T-396): this hub's own, the JavaScript hub has none -----
+    if p == "/api/rules" || p.starts_with("/api/rules/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return rules::http(hub, r, &u);
     }
     // ----- files: the chat's attachments (ciphertext), Work uploads, the Files library -----
     if p == "/api/room/file" || p.starts_with("/api/room/file/") || p == "/api/work/file" || p.starts_with("/api/work/file/") || p == "/api/library" || p.starts_with("/api/library/") {

@@ -544,7 +544,7 @@ async function setup() {
   for (const f of ['ai-node.example.json', 'start-node.bat', 'start-node.sh']) fs.copyFileSync(path.join(BRIDGE, f), path.join(SB, f));
   fs.cpSync(path.join(BRIDGE, 'host-tools'), path.join(SB, 'host-tools'), { recursive: true, filter: (s) => !/\.(exe|ico)$/i.test(s) });
   fs.cpSync(path.join(MILLS, 'web'), path.join(SCRATCH, 'web'), { recursive: true });
-  for (const f of ['versions.json', 'CHANGELOG.md']) if (fs.existsSync(path.join(MILLS, f))) fs.copyFileSync(path.join(MILLS, f), path.join(SCRATCH, f)); // semver (law 14)
+  for (const f of ['versions.json', 'CHANGELOG.md', 'LAWS.md']) if (fs.existsSync(path.join(MILLS, f))) fs.copyFileSync(path.join(MILLS, f), path.join(SCRATCH, f)); // semver (law 14); the laws a hub imports as its first rules (T-396)
   // The checks derive many ports from PORT (PORT + 91, + 300 …) and pick them with freePort some time before they listen,
   // so two suites running at once on a base 1 apart (7799 and 7800) collide on the derived ones (R539's fake Headroom
   // failed to bind: 2026-11-15). Every suite process starts from its own 400-port window.
@@ -554,7 +554,7 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
@@ -991,7 +991,7 @@ async function run() {
   // covering code that moved out of index.html into its own file.
   const indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
   const EDITOR_FILES = ['editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js']; // the visual editor foundation (T-205), loaded after the page script
-  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'app.js'];
+  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'rules.js', 'app.js'];
   const html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
   const inlineStart = indexHtml.indexOf('<script>') + 8, inlineEnd = indexHtml.indexOf('</script>', inlineStart);
   try { new Function(indexHtml.slice(inlineStart, inlineEnd)); } catch (e) { pageOk = false; pageErr = 'page: ' + e.message; }
@@ -1022,6 +1022,7 @@ async function run() {
   if (process.argv.includes('--only-r627') && RUST_HUB) await r627Check(); // development: just R627 to R633 (with --stop-after R633)
   if (process.argv.includes('--only-r606') && RUST_HUB) await r606Check(); // development: just R606 to R612 (with --stop-after R612)
   if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
+  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R666 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -4532,7 +4533,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   if (RUST_HUB) { if (!process.argv.includes('--only-r532')) { await r532Check(); await r545Check(); } } else { skip('R532', R532_LABEL, 'the Rust hub\'s: --rust-hub runs it'); skip('R545', R545_LABEL, 'the Rust hub\'s: --rust-hub runs it'); }
   if (!process.argv.includes('--only-r532')) await r532bCheck();
   if (!process.argv.includes('--only-r530')) await r530Check(); // T-223 / T-224: R530 and R531 (node only: both modes)
-  if (RUST_HUB) { if (!process.argv.includes('--only-r491')) await r491Check(); } else skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)');
+  if (RUST_HUB) { if (!process.argv.includes('--only-r491')) await r491Check(); } else { skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)'); skip('R667', 'the rules travel between live and dev', 'the Rust hub\'s: --rust-hub runs it (in R491\'s two hubs)'); }
   if (!process.argv.includes('--only-r492')) await r492Check(); // T-326: the live gate (node only: both modes)
   if (RUST_HUB) { if (!process.argv.includes('--only-r493')) await r493Check(); } else skip('R493', R493_LABEL, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R497 (5.35.0): the prompt enhancer, driven like the page drives it, against the fake Claude
@@ -5132,7 +5133,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const secs = [...menu.matchAll(/<section class="menuSec" data-menusec="(\w+)" aria-label="([^"]+)">\s*<h2>([^<]+)<\/h2>\s*<div class="choices">([\s\S]*?)<\/div>\s*<\/section>/g)]
       .map((m) => ({ key: m[1], title: m[3], tiles: [...m[4].matchAll(/<button (?:id="(\w+)" class="tile"|class="tile" id="(\w+)")/g)].map((t) => t[1] || t[2]) }));
     seen.sections = secs.map((x) => x.title + ':' + x.tiles.join('+')).join(' | ');
-    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goTools | AI:goAgents+goAssist | Administration:goAdmin+goAiAdmin+goPgmMenu';
+    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goTools | AI:goAgents+goAssist+goRules | Administration:goAdmin+goAiAdmin+goPgmMenu';
     seen.settingsTile = /id="goSettings" class="ghost psBtn" data-settings/.test(menu) && /id="goDownloads" class="ghost psBtn" data-downloads/.test(menu); // T-379: under My status / Team now
     const foot = menu.slice(menu.lastIndexOf('<div class="menuFoot">'));
     seen.footOnlySignOut = /id="menuLogout"/.test(foot) && !/goSettings|goDownloads|data-settings|data-downloads/.test(foot) && !/menuDl/.test(page);
@@ -5147,7 +5148,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     try { require('vm').runInNewContext(fn + '\nmenuSections(); menuSections();', { document: { querySelectorAll: () => [a, b, c] } }); } catch (e) { seen.err = e.message; }
     seen.logic = a.hidden === false && b.hidden === true && c.hidden === true && a.writes === 0 && b.writes === 1 && c.writes === 1;
     seen.observed = /new MutationObserver\(menuSections\)\.observe\(\$\('menu'\), \{ subtree: true, attributes: true, attributeFilter: \['hidden'\] \}\);/.test(page);
-    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
+    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity, Rules) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
       Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
   }
@@ -6131,6 +6132,91 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         !!q && seen.during === 'waiting' && seen.after !== 'waiting' && !seen.waiting && seen.open === 0 && seen.late === 404 && jsTools.includes('ask_user') && nativeTools.includes('ask_user') && /bridge_question/.test(page) && /\/api\/work\/answer/.test(page),
         `while open ${seen.during} · after the stop ${seen.after} waiting ${JSON.stringify(seen.waiting)} · open ${seen.open} · late answer ${seen.late} · js tool ${jsTools.includes('ask_user')} native tool ${nativeTools.includes('ask_user')}`); }
   } else for (const [id, l] of [['R210', 'a question series reaches the page and the answers come back'], ['R211', 'an unanswered question takes the recommended answers'], ['R212', 'a question is asked in the session that asked'], ['R213', 'a long question polls; activity restarts the timeout'], ['R214', 'a stopped run ends its question']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  async function r660Check() { // R660-R666 (T-396): the team's rules and knowledge as hub data; the fake Claude's "RULETOOL" calls the rules tools like the team MCP relay
+    const ruleRun = async (tok, spec, opts = {}) => { const r = await chat(tok, 'RULETOOL ' + JSON.stringify(spec), opts); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return { ...v, events: r.events }; };
+    const rulesOf = async (tok, q = '') => (await call('/api/rules' + q, tok)).data || {};
+    const save = (tok, b) => call('/api/rules/save', tok, b);
+    // R660: the team laws come from LAWS.md once, everyone sees them, and every run gets them from the store
+    { const mine = await rulesOf(U), theirs = await rulesOf(D);
+      const law = (mine.rules || []).find((r) => /^Worktree law/.test(r.title));
+      const run = await ruleRun(U, { calls: [{ name: 'rules_list', args: { scope: 'team' } }], has: ['Team laws (VibeRoller Rules', law ? '[' + law.id + ']' : '-', 'rules_propose'] });
+      const listed = ((run.results || [])[0] || {}).result || {};
+      check('R660', 'the team laws are VibeRoller data (T-396): on first start they are imported from LAWS.md, one rule per law (the "Worktree law" is one, a team rule), every person sees them on the Rules page, a run\'s system prompt carries them from there with each one\'s id, its tools segment explains rules_list / rules_propose, rules_list answers the run, and Claude Code\'s private auto-memory is off for the run (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1); t-user is no editor, mills is one',
+        !!law && law.kind === 'rule' && law.scope === 'team' && (theirs.rules || []).some((r) => r.id === law.id) && mine.editor === false && theirs.editor === true
+        && run.has && Object.values(run.has).every(Boolean) && (listed.rules || []).some((r) => r.id === law.id) && run.noMemory === '1',
+        `law ${law ? law.id + ' ' + law.scope + '/' + law.kind : 'none'} of ${(mine.rules || []).length} · editors: t-user ${mine.editor}, mills ${theirs.editor} · the run's prompt ${JSON.stringify(run.has)} · rules_list ${(listed.rules || []).length} · auto-memory off "${run.noMemory}"`); }
+    // R661: an editor changes team rules directly with history; anyone else is refused; a stale edit is refused; a version comes back; a removed rule leaves the runs
+    { const seen = {};
+      seen.refused = (await save(U, { kind: 'rule', scope: 'team', title: 'R661 rule', text: 'R661 first text', why: 'try' })).status;
+      const made = await save(D, { kind: 'rule', scope: 'team', title: 'R661 rule', text: 'R661 first text', why: 'a test law' }); const id = made.data.id;
+      seen.inRun = (await ruleRun(U, { has: ['R661 first text'] })).has?.['R661 first text'];
+      seen.change = (await save(D, { id, text: 'R661 second text', why: 'clearer', baseRev: 1 })).data.rev;
+      seen.stale = (await save(A, { id, text: 'R661 stale text', baseRev: 1 })).status;
+      const read = (await call('/api/rules/read?id=' + id, U)).data; seen.hist = (read.history || []).map((h) => h.rev + ':' + h.text).join('|');
+      seen.back = (await call('/api/rules/revert', D, { id, rev: 1 })).data.text;
+      seen.removed = (await call('/api/rules/remove', D, { id, why: 'test over' })).data.deleted;
+      seen.gone = (await ruleRun(U, { has: ['R661 first text'] })).has?.['R661 first text'];
+      seen.tomb = ((await rulesOf(U, '?deleted=1')).rules || []).some((r) => r.id === id && r.deleted) && !((await rulesOf(U)).rules || []).some((r) => r.id === id);
+      check('R661', 'an editor of the rules (mills) adds and changes a team law directly and every run gets it at once; someone who is no editor (t-user) is refused (403); a change made on a stale copy is refused (409); every earlier version stays in the history (who, when, why) and can be brought back; a removed law leaves the runs but stays as a removed entry with its history',
+        seen.refused === 403 && made.status === 200 && seen.inRun === true && seen.change === 2 && seen.stale === 409 && seen.hist === '1:R661 first text' && seen.back === 'R661 first text' && seen.removed === true && seen.gone === false && seen.tomb,
+        `not an editor ${seen.refused} · made ${made.status} · in the run ${seen.inRun} · changed to rev ${seen.change} · stale ${seen.stale} · history ${seen.hist} · brought back "${seen.back}" · removed ${seen.removed}, still in the run ${seen.gone}, kept as removed ${seen.tomb}`); }
+    // R662: a personal rule is its owner's own: nobody else sees it and only their runs get it
+    { const made = await save(U, { kind: 'knowledge', scope: 'person', title: 'R662 mine', text: 'R662 personal text' }); const id = made.data.id;
+      const other = await rulesOf(D), read = await call('/api/rules/read?id=' + id, D);
+      const runs = [(await ruleRun(U, { has: ['R662 personal text'] })).has?.['R662 personal text'], (await ruleRun(D, { has: ['R662 personal text'] })).has?.['R662 personal text']];
+      const steal = await save(D, { id, text: 'taken over' });
+      check('R662', 'a personal rule or piece of knowledge is its owner\'s own (T-396): anyone may keep their own without an editor, nobody else sees it on the Rules page or can read or change it (404), and only the owner\'s runs are given it',
+        made.status === 200 && made.data.owner === 't-user' && !(other.rules || []).some((r) => r.id === id) && read.status === 404 && steal.status === 404 && runs[0] === true && runs[1] === false,
+        `saved ${made.status} owner ${made.data.owner} · listed for mills ${(other.rules || []).some((r) => r.id === id)} · read by mills ${read.status} · changed by mills ${steal.status} · in t-user's run ${runs[0]}, in mills' run ${runs[1]}`); }
+    // R663: the AI proposes; its person sees the approve pop-up in that session; nothing applies until an editor approves, who may switch the scope
+    { let ev = null;
+      const run = await ruleRun(U, { calls: [{ name: 'rules_propose', args: { kind: 'rule', scope: 'team', title: 'R663 proposal', text: 'R663 proposed text', why: 'the person asked' } }] }, { onEvent: (e) => { if (e.type === 'bridge_rule') ev = e; } });
+      const res = ((run.results || [])[0] || {}).result || {}; const id = res.id;
+      const seen = { listed: ((await call('/api/rules/proposals?session=' + (ev && ev.session), U)).data.proposals || []).some((p) => p.id === id) };
+      seen.agree = (await call('/api/rules/decide', U, { id, approve: true })).data.state;
+      seen.before = (await ruleRun(U, { has: ['R663 proposed text'] })).has?.['R663 proposed text'];
+      const done = (await call('/api/rules/decide', D, { id, approve: true, scope: 'project', project: 'VibeRoller', note: 'only here' })).data;
+      const rule = (await call('/api/rules/read?id=' + done.result, U)).data;
+      seen.after = (await ruleRun(U, { has: ['R663 proposed text', 'Rules of the project VibeRoller'] })).has || {};
+      seen.again = (await call('/api/rules/decide', D, { id, approve: false })).status;
+      check('R663', 'an AI never changes a rule itself (T-396): rules_propose records a proposal (by "<name> · Claude", ai), its person gets a bridge_rule pop-up in the session that proposed it (listed for that session) and the tool says it waits for a person; t-user agreeing to a team rule only endorses it (an editor still decides, nothing applies); mills approves it switched to a project rule of VibeRoller, and from then on runs in that project get it under the project\'s rules; a decided proposal is decided once (409)',
+        !!ev && ev.id === id && ev.proposal.title === 'R663 proposal' && res.ai === true && /· Claude$/.test(res.by || '') && /approves/.test(res.note || '') && seen.listed
+        && seen.agree === 'endorsed' && seen.before === false && done.state === 'approved' && rule.scope === 'project' && rule.project === 'VibeRoller'
+        && seen.after['R663 proposed text'] === true && seen.after['Rules of the project VibeRoller'] === true && seen.again === 409,
+        `pop-up ${ev ? ev.id + ' "' + ev.proposal.title + '"' : 'none'} · proposal by ${res.by} ai ${res.ai} · listed for the session ${seen.listed} · t-user agreed: ${seen.agree}, applied before ${seen.before} · mills: ${done.state} as ${rule.scope}/${rule.project} · in the run ${JSON.stringify(seen.after)} · decided again ${seen.again}`); }
+    // R664: switched to personal when approved, it is the proposer's own and their own approval applies it
+    { const run = await ruleRun(U, { calls: [{ name: 'rules_propose', args: { kind: 'rule', title: 'R664 short answers', text: 'R664 personal wish' } }] });
+      const id = (((run.results || [])[0] || {}).result || {}).id;
+      const d = (await call('/api/rules/decide', U, { id, approve: true, scope: 'person' })).data;
+      const rule = (await call('/api/rules/read?id=' + d.result, U)).data;
+      const inRun = (await ruleRun(U, { has: ['R664 personal wish'] })).has?.['R664 personal wish'];
+      const rejectByOther = (await call('/api/rules/decide', D, { id: (await call('/api/rules/propose', U, { title: 'R664 other', text: 'x' })).data.id, approve: false })).data.state;
+      check('R664', 'whoever approves a proposal may switch it between team, project and personal (T-396): switched to personal it becomes the proposer\'s own rule and their own approval applies it at once; an editor may turn down anyone\'s proposal',
+        d.state === 'approved' && rule.scope === 'person' && rule.owner === 't-user' && inRun === true && rejectByOther === 'rejected',
+        `decided ${d.state} as ${rule.scope} of ${rule.owner} · in the run ${inRun} · an editor turned another down: ${rejectByOther}`); }
+    // R665: Claude's private memory notes become proposals for review: admins only, each note once
+    { const dir = path.join(os.tmpdir(), 'vr-r665-' + process.pid); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'MEMORY.md'), '- [a](a.md)\n');
+      fs.writeFileSync(path.join(dir, 'r665-feedback.md'), '---\nname: r665-feedback\ndescription: R665 a found bug goes on the board\nmetadata:\n  type: feedback\n---\n\nPick it up next.\n');
+      fs.writeFileSync(path.join(dir, 'r665-fact.md'), '---\nname: r665-fact\ndescription: R665 tmp is a RAM disk\nmetadata:\n  type: project\n---\n\n16 GB.\n');
+      const refused = (await call('/api/rules/import-memory', D, { dir })).status;
+      const first = (await call('/api/rules/import-memory', A, { dir, project: 'VibeRoller' })).data.proposals || [];
+      const again = (await call('/api/rules/import-memory', A, { dir })).data.proposals || [];
+      const fb = first.find((p) => /found bug/.test(p.title)) || {}, fact = first.find((p) => /RAM disk/.test(p.title)) || {};
+      fs.rmSync(dir, { recursive: true, force: true });
+      check('R665', 'Claude\'s private memory notes are brought into VibeRoller as proposals to review (T-396): only an admin may import them (they are files on the hub\'s machine: mills, an editor, 403), the index MEMORY.md is skipped, a "feedback" note becomes a personal rule of the admin, a "project" note knowledge of the project, nothing applies until it is approved, and a note is proposed once',
+        refused === 403 && first.length === 2 && fb.kind === 'rule' && fb.scope === 'person' && fb.state === 'open' && fact.kind === 'knowledge' && fact.scope === 'project' && fact.project === 'VibeRoller' && again.length === 0,
+        `mills ${refused} · first import ${first.length}: ${first.map((p) => p.kind + '/' + p.scope).join(', ')} · again ${again.length}`); }
+    // R666: [static] the tools are offered by both MCP servers, and the page has the Rules screen and the pop-up
+    { const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
+      const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
+      const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
+      const want = ['rules_list', 'rules_read', 'rules_propose'];
+      check('R666', '[static] the rules tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Rules screen (rules.js, cached by the service worker) and shows the bridge_rule pop-up (T-396)',
+        want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
+        `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
+  }
+  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const askOnce = async (msg, after) => { let q = null; const seen = {};
@@ -10318,6 +10404,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       fs.writeFileSync(path.join(rootOf(n), 'config.json'), JSON.stringify(cfgOf(n, port, peer)));
       fs.writeFileSync(path.join(rootOf(n), 'sync.secret'), secret + '\n');
       fs.writeFileSync(path.join(rootOf(n), 'auth.json'), JSON.stringify(hashPassword('pw-r491-mills-01'))); // the same account on both, as a copy of live would have
+      fs.writeFileSync(path.join(base, n, 'LAWS.md'), '# Laws\n\nAbout them.\n\n## R667 law one\n\nOne.\n'); // R667: both import the same laws (as live and dev each have their checkout's)
     }
     const http = (port) => async (p, token, body, headers = {}) => {
       try { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: body !== undefined ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; } catch (e) { return { status: 0, data: { error: e.message } }; }
@@ -10352,6 +10439,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       // 3. a note written on dev appears on live
       await B('/api/notes/write', tB, { path: 'r491/from-dev.md', text: 'hello from dev\nline 2' });
       seen.note = !!(await until(async () => (await A('/api/notes/read?path=r491/from-dev.md', tA)).data.text === 'hello from dev\nline 2'));
+      // T-396 (R667, checked below): the rules travel too, and the laws both imported are one set, not two
+      { const ids = async (H2, tok) => (((await H2('/api/rules', tok)).data.rules) || []).map((r) => r.id).sort().join();
+        const laws = [await ids(A, tA), await ids(B, tB)];
+        const made = (await B('/api/rules/save', tB, { kind: 'knowledge', scope: 'team', title: 'R667 from dev', text: 'made on dev' })).data || {};
+        const came = !!(await until(async () => ((await A('/api/rules/read?id=' + made.id, tA)).data || {}).text === 'made on dev'));
+        const edit = (await A('/api/rules/save', tA, { id: made.id, text: 'changed on live', baseRev: 1 })).status;
+        const back = !!(await until(async () => ((await B('/api/rules/read?id=' + made.id, tB)).data || {}).text === 'changed on live'));
+        const same = await until(async () => { const x = [await ids(A, tA), await ids(B, tB)]; return x[0] === x[1] && x[0].split(',').length === 3 ? x[0] : ''; });
+        seen.rules = { laws, made: made.id, came, edit, back, same }; }
       // ... and a Work transcript saved on live (Past sessions) is in dev's list
       const arch = crypto.randomBytes(8).toString('hex');
       fs.mkdirSync(path.join(base, 'a', 'Archive'), { recursive: true });
@@ -10425,6 +10521,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.malformed.status === 200 && JSON.stringify(seen.malformed.refused) === '[1,2]' && seen.malformed.held === 1 && seen.malformed.have === 3 && seen.neverApplied
       && seen.gate.every((s) => s === 403) && seen.hello.name === 'live' && seen.sameSignIn && seen.tokenNotShared && seen.status.up === true && seen.status.peer === 'dev' && seen.status.refused && seen.quiet;
     check('R491', R491_LABEL, ok, JSON.stringify(seen));
+    const rl = seen.rules || {}, laws = rl.laws || [];
+    check('R667', 'the team\'s rules travel between live and dev (T-396): both hubs import the same LAWS.md under the same ids, so after pairing there is one set of laws, not two; a rule made on dev appears on live, a change made on live (revision 2) comes back to dev, and both end with the same rules',
+      !!laws[0] && laws[0].split(',').length === 2 && laws[0] === laws[1] && rl.came && rl.edit === 200 && rl.back && !!rl.same,
+      JSON.stringify(rl));
   }
   // R495: the bridge carries each account's device lock (two Rust hubs of their own, paired, as in R491). What a person sees:
   // the device they use on live signs in on dev; an admin's "allow one more device" on live lets the next new device in on dev,

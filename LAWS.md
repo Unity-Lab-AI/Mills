@@ -3,6 +3,11 @@
 Every Work run gets this file, followed by the host's own `CLAUDE.md` (the numbered hub laws 1–15, which predate this
 file and stay in force). These laws are in the repo, so every machine and every worktree has the same ones.
 
+Since 5.78.0 (T-396) the laws live in VibeRoller itself, on the **Rules** page: a hub imports this file once (one rule
+per law), and from then on the team changes them there, with history, and every AI the team uses (Claude, jcode,
+OpenRouter) gets them from there, with the project's rules and each person's own. This file stays as the record and as
+what the JavaScript fallback hub gives its runs; the Rules page's **Export team laws** writes the current laws for it.
+
 ## Worktree law: never build on a stale worktree
 
 Sponge, 2026-10-19: *"if our worktrees are stale, a law that needs to be followed is that we need to check if things are

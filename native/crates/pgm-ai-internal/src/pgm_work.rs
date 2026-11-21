@@ -398,7 +398,8 @@ pub async fn chat(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, prov: &Value, stat
         }
     }
     // the message as F.3 / F.8 take it: a run on the server gets the hub's MCP servers (this run's own secret) and system prompt
-    let mk = |secret: &str| { let (mcp, prompt) = w.pgm_extras(a, sx, wd, secret); json!({ "text": text, "target": target, "pair": pair, "mcp": mcp, "systemPrompt": prompt }) };
+    let rules = hub.rules_prompt(&a.username, &wd.project); // T-396: the same rules as a run here
+    let mk = |secret: &str| { let (mcp, prompt) = w.pgm_extras(a, sx, wd, secret, &rules); json!({ "text": text, "target": target, "pair": pair, "mcp": mcp, "systemPrompt": prompt }) };
     match begin(hub, a, sx, &sv, &s(prov, "id"), &pid, after, (dir, project, wd.branch.clone()), Some(&mk), started_by, banner) {
         Some((_, rx)) => Work::stream_of(rx),
         None => answer(409, json!({ "error": "Claude is already working. Stop it first." })),
