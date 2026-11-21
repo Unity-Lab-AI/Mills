@@ -332,6 +332,9 @@ async fn oa_upstream(hub: &Arc<dyn AiHub>, user: &str, p: &Value, path: &str, bo
         // OpenRouter (openrouter.rs): its fixed address, the entry's chain (each step's model on exactly its endpoint, the next
         // while one fails before it answers: a stream is peeked at for an error as its first event), usage with the cost, the
         // hub's referer and title; the switches go to the caller as x-vr-openrouter-switch, one line each (T-381)
+        // T-390: an entry with vr-auto-cheap gets its green choice first; with none, nothing is sent and the caller hears why
+        let asked = serde_json::from_slice::<Value>(&body).map(|b| s(&b, "model")).unwrap_or_default();
+        if let Err(e) = crate::openrouter::ensure_cheap(&**hub, p, &asked).await { return Err(err_resp(f, 503, &e)); }
         let (sent, lines) = tokio::select! { _ = cancel.woke() => return Err(err_resp(f, 499, "cancelled")), x = crate::openrouter::send_chain(&**hub, p, path, &body, &headers, stream) => x };
         if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); }
         let c = match sent { Ok(c) => c, Err(e) => return Err(err_resp(f, 502, &format!("OpenRouter could not be reached: {e}"))) };

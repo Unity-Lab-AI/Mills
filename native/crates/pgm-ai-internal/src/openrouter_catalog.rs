@@ -358,17 +358,27 @@ pub async fn models(hub: &Arc<dyn AiHub>, q: &str, f: ModelFilter) -> Result<Val
     Ok(v)
 }
 pub async fn zdr(hub: &dyn AiHub) -> Value {
-    if let Some(v) = cached("zdr", ENDPOINTS_TTL) { return v; }
-    match get(hub, "/endpoints/zdr").await { Ok(v) => { let d = v["data"].clone(); keep("zdr", &d); d } Err(_) => Value::Null } // without it every endpoint shows as "retains, may train"
+    zdr_within(hub, ENDPOINTS_TTL).await.unwrap_or(Value::Null) // without it every endpoint shows as "retains, may train"
+}
+/// The ZDR list (`GET /endpoints/zdr`), asked again when the cached one is older than `max_age`; Err = it cannot be had.
+pub async fn zdr_within(hub: &dyn AiHub, max_age: Duration) -> Result<Value, String> {
+    if let Some(v) = cached("zdr", max_age) { return Ok(v); }
+    let d = get(hub, "/endpoints/zdr").await?["data"].clone();
+    if !d.is_array() { return Err("OpenRouter's zero-retention list came in an unknown shape.".into()); }
+    keep("zdr", &d);
+    Ok(d)
 }
 /// OpenRouter's provider list (who they are, their policies, where they run); a day in the cache. Null when it cannot be had.
 pub async fn providers(hub: &dyn AiHub) -> Value {
     if let Some(v) = cached("providers", MODELS_TTL) { return v; }
     match get(hub, "/providers").await { Ok(v) => { let d = v["data"].clone(); keep("providers", &d); d } Err(_) => Value::Null }
 }
-async fn endpoints_raw(hub: &dyn AiHub, model: &str) -> Result<Value, String> {
+async fn endpoints_raw(hub: &dyn AiHub, model: &str) -> Result<Value, String> { endpoints_raw_within(hub, model, ENDPOINTS_TTL).await }
+/// A model's endpoints as OpenRouter answers them, asked again when the cached answer is older than `max_age`.
+pub async fn endpoints_raw_within(hub: &dyn AiHub, model: &str, max_age: Duration) -> Result<Value, String> {
+    if !model_ok(model) { return Err("A model is its OpenRouter id, author/slug (e.g. deepseek/deepseek-chat-v3.1).".into()); }
     let k = format!("ep:{model}");
-    match cached(&k, ENDPOINTS_TTL) { Some(v) => Ok(v), None => { let v = get(hub, &format!("/models/{model}/endpoints")).await?; keep(&k, &v); Ok(v) } }
+    match cached(&k, max_age) { Some(v) => Ok(v), None => { let v = get(hub, &format!("/models/{model}/endpoints")).await?; keep(&k, &v); Ok(v) } }
 }
 pub async fn endpoints(hub: &dyn AiHub, model: &str) -> Result<Value, String> {
     if !model_ok(model) { return Err("A model is its OpenRouter id, author/slug (e.g. deepseek/deepseek-chat-v3.1).".into()); }
@@ -409,7 +419,7 @@ fn start_deals(hub: Arc<dyn AiHub>) {
     });
 }
 
-/// `GET /api/openrouter/catalog/models?q=&deals=1&free=1&zdr=1&tools=1&reasoning=1&image=1&maxIn=&minContext=&sort=` and `GET /api/openrouter/catalog/endpoints?model=<author/slug>`:
+/// `GET /api/openrouter/catalog/models?q=&deals=1&free=1&zdr=1&tools=1&reasoning=1&image=1&maxIn=&minContext=&sort=`, `GET /api/openrouter/catalog/endpoints?model=<author/slug>` and `GET /api/openrouter/catalog/cheap?model=` (T-390):
 /// AI Admin's model and provider picker (everyone signed in since T-383: anyone may add a key of their own and pick its
 /// entries; the catalogue is OpenRouter's public one).
 pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, _a: &Account) -> Option<Resp> {
@@ -420,6 +430,8 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, _a: &Account) -> Option<Resp> 
             max_in: r.param("maxIn").and_then(|v| v.trim().parse::<f64>().ok()).filter(|x| x.is_finite() && *x >= 0.0), min_context: r.param("minContext").and_then(|v| v.trim().parse::<u64>().ok()),
             sort: Sort::named(&r.param("sort").unwrap_or_default()) }).await,
         "/api/openrouter/catalog/endpoints" => endpoints(&**hub, r.param("model").unwrap_or_default().trim()).await,
+        // T-390: vr-auto-cheap's choice for a model (the green endpoints in the order it uses them, and why)
+        "/api/openrouter/catalog/cheap" => crate::openrouter_cheap::view(&**hub, r.param("model").unwrap_or_default().trim()).await,
         _ => return Some(answer(404, json!({ "error": "Not found" }))),
     };
     Some(match got { Ok(v) => answer(200, v), Err(e) => answer(502, json!({ "error": e })) })

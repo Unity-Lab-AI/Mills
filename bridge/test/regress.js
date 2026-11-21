@@ -85,6 +85,7 @@ const L647 = { // T-381: AI Admin → Team OpenRouter (r647Check)
   R652: 'AI Admin\'s provider picker says everything OpenRouter does about each provider of a model (T-385): its deal with the price before it, its service tier, every other price and the tiered ones (above a prompt size, or by time of day), uptime over 5 minutes / 30 minutes / a day, limits and parameters, and who runs it (headquarters, datacenters, privacy policy); the model search can be only the models some provider gives a deal on, or only the free ones, and the page shows those facts as words',
   R653: 'each provider of a model shows its data policy from OpenRouter\'s API only (T-386): OpenRouter\'s three documented tiers as green (zero data retention), yellow (safety retention, never trained on) and red (may be kept and trained on, or unclear) with what each means, the hub never reading OpenRouter\'s website; the model search can be only the models with a zero-data-retention endpoint',
   R654: 'a key carries its models, each on the providers its owner ticked in their order (T-387): saved as the page builds them, people pick each by the model\'s id, a request goes to the first ticked provider and, when it is down, to the next one; a model allowed on any provider lets OpenRouter choose; nobody but the person who added the key may change its models (403, admins too); the model search filters by tools, reasoning, image input, input price and context and orders by price; the page says each model\'s providers in words',
+  R658: 'VR auto-cheap (T-390), for any model on a key: its requests go only to the model\'s green providers (no retention, no training), the cheapest first, never to a cheaper one that retains or may train, with OpenRouter\'s own zero-retention and no-data-collection switches on; when no green provider can be found nothing is sent and the caller is told why; the hub shows its current choice and rule (every 15 minutes, 5% counts as a tie that speed decides, input counted three times output), and the page says it in words',
   R650: 'the page: AI Admin searches models (words, filters, order) and ticks a model\'s providers by price, speed and data policy to allow them on a key, and changes them later; Work\'s picker names the team\'s entries This hub · OpenRouter and a person\'s own key by its name, and Work shows the OpenRouter line (for that key) only while the session on screen runs on an OpenRouter key',
 };
 const L637 = { // T-379: Site admin and AI Admin (siteRolesCheck)
@@ -9054,6 +9055,33 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
           && s654.search === 'deepseek/deepseek-chat-v3.1 | qwen/qwen3-coder,deepseek/deepseek-chat-v3.1 | qwen/qwen3-coder,qwen/qwen3-coder:free | qwen/qwen3-coder,qwen/qwen3-coder:free,anthropic/claude-sonnet-4.5';
         check('R654', L647.R654, ok654, JSON.stringify({ save: save.status, ...s654 }));
       }
+      // R658 (T-390): vr-auto-cheap on any model: only its green endpoints, the cheapest first; without one nothing is sent
+      {
+        const s658 = {};
+        const AA = require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8') + '\nAIADMIN', {});
+        const before = (((await call('/api/providers', A)).data.providers || []).find((x) => x.id === tp.id) || {}).pairs || [];
+        // deepseek's providers (the fake): Chutes is the cheapest but may train (red), SiliconFlow keeps for safety (yellow), DeepInfra keeps nothing (green)
+        const ds = AA.entryFor('deepseek/deepseek-chat-v3.1', 'DeepSeek auto', AA.AUTO_CHEAP), qw = AA.entryFor('qwen/qwen3-coder', 'Qwen auto', AA.AUTO_CHEAP);
+        const save = await call('/api/providers/update', A, { id: tp.id, pairs: [ds, qw] });
+        const kept = ((((await call('/api/providers', A)).data.providers || []).find((x) => x.id === tp.id) || {}).pairs || []);
+        s658.saved = kept.map((x) => x.id + ' ' + x.route + ' ' + JSON.stringify(x.providers)).join(' | ');
+        fakeOr.calls.length = 0;
+        const ask = await g('/v1/chat/completions', k.key, { model: 'deepseek/deepseek-chat-v3.1', messages: [{ role: 'user', content: 'hi r658' }] });
+        s658.ask = ask.status + ' ' + fakeOr.calls.map((c) => c.body.model + ' ' + JSON.stringify(c.body.provider)).join(' | ');
+        fakeOr.calls.length = 0; // qwen's providers cannot be read (the fake knows none): nothing may go out
+        const none = await g('/v1/chat/completions', k.key, { model: 'qwen/qwen3-coder', messages: [{ role: 'user', content: 'hi r658 none' }] });
+        s658.none = none.status + ' ' + fakeOr.calls.length + ' ' + /^vr-auto-cheap could not choose a provider for qwen\/qwen3-coder/.test((((none.json || {}).error) || {}).message || '');
+        const view = await call('/api/openrouter/catalog/cheap?model=deepseek/deepseek-chat-v3.1', U);
+        s658.view = view.status + ' ' + ((view.data || {}).picks || []).map((x) => x.route).join(',') + ' ' + JSON.stringify((view.data || {}).rule);
+        s658.page = AA.entryLine(ds) + ' | ' + AA.cheapLine(view.data || {});
+        await call('/api/providers/update', A, { id: tp.id, pairs: before }); // the earlier entries back for what follows
+        check('R658', L647.R658, save.status === 200 && s658.saved === 'deepseek/deepseek-chat-v3.1 vr-auto-cheap [] | qwen/qwen3-coder vr-auto-cheap []'
+          && s658.ask === '200 deepseek/deepseek-chat-v3.1 {"order":["deepinfra/fp4"],"allow_fallbacks":false,"zdr":true,"data_collection":"deny"}'
+          && s658.none === '503 0 true'
+          && s658.view === '200 deepinfra/fp4 {"refreshMin":15,"nearPercent":5,"inputWeight":3,"greenOnly":true}'
+          && /^DeepSeek auto: VR auto-cheap: the cheapest green provider \(no retention, no training\), checked every 15 minutes; within 5% of the cheapest, the fastest \| Now DeepInfra \(deepinfra\/fp4\): \$0\.42\/M blended(, 80 tok\/s)? \(1 green, as of just now\)\.$/.test(s658.page),
+          JSON.stringify({ save: save.status, ...s658 }));
+      }
       // R649: the team key's limits for everyone together, and what is left (the ledger already holds the earlier checks' spend:
       // everything is measured from it)
       const tq = '/api/openrouter/team?key=' + encodeURIComponent(tp.id);
@@ -9076,7 +9104,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && near(w1('fiveHour').spentUsd, r2(base('fiveHour') + 0.06)) && w1('fiveHour').over === true && w1('week').over === false && w1('month').over === false
         && cr.totalUsd === 30 && cr.usedUsd === 5 && cr.leftUsd === 25 && cr.from === 'management key' && seen.key === 15 && seen.mgmtHidden,
         JSON.stringify(seen));
-    } catch (e) { if (e.stopAfter) throw e; for (const id of ['R647', 'R652', 'R653', 'R648', 'R654', 'R649']) if (!seen[id]) check(id, L647[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen)); }
+    } catch (e) { if (e.stopAfter) throw e; for (const id of ['R647', 'R652', 'R653', 'R648', 'R654', 'R658', 'R649']) if (!seen[id]) check(id, L647[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen)); }
     finally {
       // the team limits back to the defaults and no management key: the settings file goes (the hub reads it on every request;
       // setting wide limits through the route would be refused while the hub still holds the key's own limit of 15 for a minute)

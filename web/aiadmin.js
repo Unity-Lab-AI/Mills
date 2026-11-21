@@ -206,24 +206,40 @@ const AIADMIN = (() => {
   // its name. It is saved as the hub's entry (id = the model's id, its providers the steps of one chain), so the hub, the API
   // and the Jcode PGM Server route it as before. An older entry made of several models is still shown, and may be removed.
   const stepsOf = (e) => (Array.isArray(e.steps) && e.steps.length ? e.steps : [{ model: e.model, provider: (e.providers || [])[0] || '', label: '' }]);
+  // T-390: vr-auto-cheap, the hub's own choice: the model's cheapest green (no retention, no training) provider, checked every ~15 min
+  const AUTO_CHEAP = 'vr-auto-cheap';
+  const AUTO_WORDS = 'VR auto-cheap: the cheapest green provider (no retention, no training), checked every 15 minutes; within 5% of the cheapest, the fastest';
   /** An entry as the key's models show it: its model, its providers in order (empty = any), whether it is an older chain. */
   function entryView(e) {
     const steps = stepsOf(e).map((s) => ({ model: s.model || e.model, provider: s.provider || '', label: s.label || '' }));
-    const older = steps.some((s) => s.model !== steps[0].model);
-    const any = !older && steps.every((s) => !s.provider);
-    return { id: e.id, name: e.label || e.id, model: steps[0].model, providers: any ? [] : steps.filter((s) => s.provider).map((s) => ({ route: s.provider, label: s.label })), any, older, steps };
+    const auto = e.route === AUTO_CHEAP;
+    const older = !auto && steps.some((s) => s.model !== steps[0].model);
+    const any = !auto && !older && steps.every((s) => !s.provider);
+    return { id: e.id, name: e.label || e.id, model: auto ? e.model : steps[0].model, providers: any || auto ? [] : steps.filter((s) => s.provider).map((s) => ({ route: s.provider, label: s.label })), any, older, auto, steps };
   }
-  /** What the key saves for a model and the providers ticked for it, in their order (none: any provider). */
+  /** What the key saves for a model and the providers ticked for it, in their order (none: any provider; AUTO_CHEAP: vr-auto-cheap). */
   function entryFor(model, name, picks) {
-    const ps = (picks || []).filter((x) => x && x.route);
     const label = (name || '').trim() || model;
+    if (picks === AUTO_CHEAP) return { id: model, label, model, route: AUTO_CHEAP, providers: [], allowFallbacks: false };
+    const ps = (picks || []).filter((x) => x && x.route);
     return ps.length ? { id: model, label, model, steps: ps.map((x) => ({ model, provider: x.route, label: x.label || '' })) } : { id: model, label, model, providers: [], allowFallbacks: true };
   }
   /** One allowed model in words: "DeepSeek V4 Flash: Relace, then DeepInfra (fp8)" or "…: any provider (OpenRouter chooses)". */
   function entryLine(e) {
     const v = entryView(e);
+    if (v.auto) return v.name + ': ' + AUTO_WORDS;
     if (v.older) return v.name + ' (an older chain): ' + v.steps.map((s) => s.label || s.model + (s.provider ? ' via ' + s.provider : '')).join(', then ');
     return v.name + ': ' + (v.any ? 'any provider (OpenRouter chooses)' : v.providers.map((x) => x.label || x.route).join(', then '));
+  }
+  /** vr-auto-cheap's choice in words: "now DeepInfra (fp4): $0.125/M blended, 50% off, 80 tok/s; then Chutes, Novita (3 green, as of 2 min ago)". */
+  function cheapLine(d) {
+    const c = d.chosen; if (!c) return 'No green provider for this model right now: nothing is sent.';
+    const bits = [perM(c.blendedPerM) + '/M blended'];
+    if (c.discount) bits.push(Math.round(c.discount * 100) + '% off');
+    if (c.tpsP50) bits.push(Math.round(c.tpsP50) + ' tok/s');
+    const rest = (d.picks || []).slice(1).map((p) => p.provider || p.route);
+    const age = d.ageSec >= 60 ? Math.round(d.ageSec / 60) + ' min ago' : 'just now';
+    return 'Now ' + (c.provider || c.route) + ' (' + c.route + '): ' + bits.join(', ') + (rest.length ? '; then ' + rest.join(', ') : '') + ' (' + (d.picks || []).length + ' green, as of ' + age + ').';
   }
   function modelsBox(prov, again, edit, adder) {
     const f = mk('div', 'orEntries'); f.append(mk('h4', '', 'Models on this key'));
@@ -242,7 +258,12 @@ const AIADMIN = (() => {
       const rn = mk('button', 'ghost', 'Rename'); rn.type = 'button'; rn.onclick = () => { const n = name.value.trim(); if (!n) return; const list = entries.slice(); list[ei] = { ...e, label: n }; save(list, 'Renamed.'); };
       head.append(name, rn, confirmButton('Remove model', () => save(entries.filter((_, i) => i !== ei), 'Removed.')), mk('small', 'status', v.model));
       card.append(head);
-      if (v.older || v.any) card.append(mk('div', 'status', v.older ? entryLine(e) : 'Any provider (OpenRouter chooses).'));
+      if (v.auto) {
+        card.append(mk('div', 'status', AUTO_WORDS + '.'));
+        const now = mk('div', 'status'), look = mk('button', 'ghost', 'Show its choice now'); look.type = 'button';
+        look.onclick = async () => { now.textContent = 'Asking…'; try { now.textContent = cheapLine(await json('/api/openrouter/catalog/cheap?model=' + encodeURIComponent(v.model))); } catch (er) { now.textContent = er.message; } };
+        card.append(look, now);
+      } else if (v.older || v.any) card.append(mk('div', 'status', v.older ? entryLine(e) : 'Any provider (OpenRouter chooses).'));
       else {
         const ol = mk('ol', 'orSteps');
         v.providers.forEach((pv, pi) => {
@@ -353,10 +374,13 @@ const AIADMIN = (() => {
       const name = mk('input'); name.placeholder = 'Its name in the dropdown'; name.value = m.name; name.maxLength = 60; name.setAttribute('aria-label', 'The model\'s name in the dropdown');
       const allow = mk('button', '', ''); allow.type = 'button';
       const anyB = mk('button', 'ghost', 'Allow any provider'); anyB.type = 'button'; anyB.title = 'OpenRouter chooses among all of this model\'s providers';
+      const greens = (d.endpoints || []).filter((e) => e.data === 'zdr').length;
+      const autoB = mk('button', 'ghost', 'VR auto-cheap (green only)'); autoB.type = 'button'; autoB.title = AUTO_WORDS + '. ' + greens + ' of its providers are green now.'; autoB.disabled = !greens;
       const finish = (ps) => { done(d.model.id || m.id, name.value.trim() || m.name, ps); p.remove(); };
       allow.onclick = () => { if (picks.length) finish(picks); };
       anyB.onclick = () => finish([]);
-      const acts = mk('div', 'row'); acts.append(name, allow, anyB); prov.append(acts);
+      autoB.onclick = () => finish(AUTO_CHEAP);
+      const acts = mk('div', 'row'); acts.append(name, allow, anyB, autoB); prov.append(acts);
       const COLS = 12;
       const paint = () => {
         allow.textContent = picks.length ? 'Allow the ' + picks.length + ' ticked provider' + (picks.length === 1 ? '' : 's') : 'Tick providers to allow'; allow.disabled = !picks.length;
@@ -453,5 +477,5 @@ const AIADMIN = (() => {
     }
     box.append(t, note);
   }
-  return { open, myKeys, endpointFacts, modelLine, entryView, entryFor, entryLine, searchQuery };
+  return { open, myKeys, endpointFacts, modelLine, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP };
 })();
