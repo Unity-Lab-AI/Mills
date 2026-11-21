@@ -81,6 +81,23 @@ process.stdin.on('end', async () => {
     while (r.ok && r.result && r.result.pending) r = await tool({ poll: r.result.id, ...(poll ? { pollSec: 1 } : {}) });
     out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'ASK:' + JSON.stringify(r) }] } });
   }
+  // "RULETOOL <json>" (T-396): { calls: [{ name, args }], has: ["text", …] }: calls the rules tools through the team relay one
+  // after another and prints their results, which of the texts its system prompt holds, and whether Claude's auto-memory is off.
+  if (input.includes('RULETOOL')) {
+    const env = JSON.parse(fs.readFileSync(opt('--mcp-config'), 'utf8')).mcpServers.team.env;
+    // the spec is the rest of its line (the hub may add lines of its own to a message, such as the worktree's freshness)
+    let spec = {}; try { spec = JSON.parse(input.slice(input.indexOf('RULETOOL') + 8).split('\n')[0].trim() || '{}'); } catch { spec = {}; }
+    const results = [];
+    for (const c of spec.calls || []) {
+      results.push(await fetch(env.MILLS_BRIDGE + '/internal/team', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mills-Internal': env.MILLS_INTERNAL, 'X-Mills-Account': env.MILLS_ACCOUNT },
+        body: JSON.stringify({ name: c.name, args: c.args || {}, ...(env.MILLS_SESSION ? { session: env.MILLS_SESSION } : {}) }),
+      }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message })));
+    }
+    const sys = opt('--append-system-prompt') || '';
+    const has = Object.fromEntries((spec.has || []).map((t) => [t, sys.includes(t)]));
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'RULE:' + JSON.stringify({ results, has, noMemory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || '' }) }] } });
+  }
   // "PLANDRAFT" (T-279): a planner run shows a draft through the team relay's plan_draft and prints the result (the hub writes it once approved).
   // "PLANTOPIC=<word>" names the plan; "PLANCHANGE=T-n" adds a change to that existing task (tied to the 1st parent when "PLANCHANGEPARENT");
   // "PLANDIRECT" first tries task_create itself (refused for a planner); "PLANTWICE": when the person asks for a change, drafts again.
@@ -375,7 +392,7 @@ process.stdin.on('end', async () => {
   const fjW = (() => { try { return fs.readFileSync(path.join(fjDir, 'fj'), 'utf8'); } catch { return ''; } })();
   const fjKeys = (() => { const d = (fjW.match(/(?:XDG_DATA_HOME|APPDATA)='([^']+)'/) || [])[1]; if (!d) return ''; try { const k = JSON.parse(fs.readFileSync(path.join(d, ...(process.platform === 'win32' ? ['forgejo-cli', 'forgejo-cli', 'data'] : ['forgejo-cli']), 'keys.json'), 'utf8')); return Object.entries(k.hosts || {}).map(([h, v]) => `${h}=${v.type}`).join('+'); } catch { return 'nokeys'; } })();
   if (finalAnswer) out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: finalAnswer }], ...(usage ? { usage: { input_tokens: 4000, cache_read_input_tokens: 45000, cache_creation_input_tokens: 5000, output_tokens: 300 } } : {}) } });
-  else out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: `echo: ${input} | model=${model} | cwd=${process.cwd()} | cfg=${process.env.CLAUDE_CONFIG_DIR || ''} | key=${(process.env.ANTHROPIC_API_KEY || '').slice(0, 12)} | fj=${process.env.FORGEJO_LOGIN || ''}:${process.env.FORGEJO_TOKEN ? 'tok' : ''}:${process.env['GIT_CONFIG_KEY_' + ((Number(process.env.GIT_CONFIG_COUNT) || 1) - 1)] || ''} | fjw=${/made by VibeRoller/.test(fjW) ? 'wrapper:' + fjKeys : ''} | relay=${relay} | wt=${(opt('--allowedTools') || '').split(',').filter((t) => /worktree\.js/.test(t) && !/node bridge\/worktree\.js/.test(t)).join(';')} | adddir=${opt('--add-dir') || ''} | sysvolatile=${/\d+ min ago|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(opt('--append-system-prompt') || '')} | syslaw=${/Worktree law/.test(opt('--append-system-prompt') || '')} | sysnone=${/NO PROJECT/.test(opt('--append-system-prompt') || '')}` }],
+  else out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: `echo: ${input} | model=${model} | cwd=${process.cwd()} | cfg=${process.env.CLAUDE_CONFIG_DIR || ''} | key=${(process.env.ANTHROPIC_API_KEY || '').slice(0, 12)} | fj=${process.env.FORGEJO_LOGIN || ''}:${process.env.FORGEJO_TOKEN ? 'tok' : ''}:${process.env['GIT_CONFIG_KEY_' + ((Number(process.env.GIT_CONFIG_COUNT) || 1) - 1)] || ''} | fjw=${/made by VibeRoller/.test(fjW) ? 'wrapper:' + fjKeys : ''} | relay=${relay} | wt=${(opt('--allowedTools') || '').split(',').filter((t) => /worktree\.js/.test(t) && !/node bridge\/worktree\.js/.test(t)).join(';')} | adddir=${opt('--add-dir') || ''} | sysvolatile=${/\d+ min ago|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(opt('--append-system-prompt') || '')} | syslaw=${/Worktree law: never build on a stale worktree\. [^\n]*Before changing anything, check it:/.test(opt('--append-system-prompt') || '')} | sysnone=${/NO PROJECT/.test(opt('--append-system-prompt') || '')}` }],
     ...(usage ? { usage: { input_tokens: 4000, cache_read_input_tokens: 45000, cache_creation_input_tokens: 5000, output_tokens: 300 } } : {}) } });
   // "FULLECHO" in the prompt: answer with the whole prompt (lets the runner see exactly what the room agent was given)
   // "MULTIRESULT" (T-319): extra empty turns, each ending in its own result with its own uuid (a real run does this when background work

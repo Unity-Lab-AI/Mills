@@ -7,6 +7,45 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.78.0 — 2026-11-21
+
+MINOR: **Rules: what every AI of the team follows and knows, as VibeRoller data the team sees and manages** (T-396, Sponge:
+"if we are creating, modifying, removing, or simply looking at those rules or laws, we need the ability to look at those
+laws, and manage those laws, as well as the ability to talk to you and manage those … not just claude").
+
+### Added
+- **The Rules page** (menu, AI): rules and knowledge (facts, how-tos), each for the team, one project or one person
+  (personal ones are seen by their owner only). Filters, search, the text in markdown, its history (every earlier version
+  with who, when and why; "Bring back" restores one), removal (kept with its history), Export team laws (markdown, the
+  copy kept as LAWS.md). Stored in `VibeRoller/Rules/rules.json` (pgm-collab-internal `rules`, one record per rule), the
+  routes `/api/rules/*`, every change in the security log.
+- **Who changes what**: the editors (config `rulesEditors`, by default sponge, mills and gee, and every admin) change
+  team and project rules directly; everyone keeps their own personal rules; anyone else proposes. A change made on a
+  stale copy is refused (409).
+- **Proposals**: anyone, or their AI, proposes adding, changing or removing a rule. An AI never changes a rule itself:
+  its `rules_propose` puts an approve card in that Work session (`bridge_rule`), where the person may switch its kind and
+  scope (team / project / personal) before approving; someone who is no editor agreeing to a team rule endorses it and
+  an editor still decides; switched to personal it is the proposer's own and their approval applies it. The session is
+  told when it is decided (`bridge_rule_decided`); open proposals are on the Rules page too.
+- **Every engine gets the same rules**: a Work run's system prompt carries the team laws and knowledge from the store
+  (with each one's id), then that project's rules and the person's own, for Claude Code runs (here and on AI hosts),
+  Jcode PGM runs and Work through the Jcode PGM Server (OpenRouter). Its tools: `rules_list`, `rules_read`,
+  `rules_propose` (team MCP and the native host's list alike); the tools segment tells the AI to propose instead of
+  keeping rules privately.
+- **Claude Code's private auto-memory is off in Work runs** (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, also sent to AI hosts in
+  the run's environment, so a host that has not updated has it off too). Admins bring old memory notes in as proposals
+  to review (Import Claude's memory…; feedback notes become personal rules, project notes project knowledge, each once).
+- **Live and dev share the rules** over the data bridge (kind `rules`, per record, the newer revision wins, the loser kept
+  aside). The deploy snapshot, the data pack, the dev setup and the trial copy carry `Rules/`.
+
+### Compatibility
+- A hub imports its LAWS.md once (one rule per `## ` law, the same ids on every hub, so live and dev get one set);
+  LAWS.md stays in the repo as the record and as what the JavaScript fallback hub gives its runs (it has no rules tools
+  and says so). Without any team rules in the store a run keeps its LAWS.md. New data only (`Rules/`), nothing changed.
+- R660 to R666 (the laws imported and in every run, auto-memory off, editors and history, personal rules, an AI's
+  proposal with the pop-up and the scope switch, the memory import, the tools and the page) and R667 (the rules travel
+  between two paired hubs) check it; unit tests in pgm-collab-internal.
+
 ## 5.77.0 — 2026-11-21
 
 MINOR: **the board puts the most important and the oldest tasks first** (T-391, Sponge: "filtering first by priority

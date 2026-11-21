@@ -67,7 +67,7 @@ git -C "$DAPP" fetch -q origin develop
 # 2. the data (once: after that the bridge keeps it in step)
 if [ ! -f "$DEV/.seeded" ]; then
   LIST=''
-  for p in bridge/auth.json bridge/state.json bridge/work.json bridge/work-current.json bridge/api-keys.json bridge/hub-state.json bridge/release-key.json bridge/hub-signing.key bridge/usage.json bridge/assistant.json bridge/providers.json bridge/forgejo.json bridge/forgejo-users.json bridge/server-owners.json bridge/ai-hosts.json bridge/unity.json bridge/gateway bridge/profiles bridge/profiles-deleted Chat Archive Board Notes Avatars Images Api Hyperwork; do
+  for p in bridge/auth.json bridge/state.json bridge/work.json bridge/work-current.json bridge/api-keys.json bridge/hub-state.json bridge/release-key.json bridge/hub-signing.key bridge/usage.json bridge/assistant.json bridge/providers.json bridge/forgejo.json bridge/forgejo-users.json bridge/server-owners.json bridge/ai-hosts.json bridge/unity.json bridge/gateway bridge/profiles bridge/profiles-deleted Chat Archive Board Notes Rules Avatars Images Api Hyperwork; do
     [ -e "$LAPP/$p" ] && LIST="$LIST $p"
   done
   # shellcheck disable=SC2086
