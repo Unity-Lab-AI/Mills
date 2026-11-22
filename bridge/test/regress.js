@@ -1650,9 +1650,10 @@ async function run() {
   if (RUST_HUB) {
     const r181 = await chat(A, 'cache check r181', { fresh: true });
     const e181 = texts(r181.events);
-    check('R181', 'the Work system prompt is cache-stable: the same bytes every run (no relative time, no timestamp in it); the worktree law stays in it and the volatile freshness check result travels with the message',
-      /sysvolatile=false/.test(e181) && /syslaw=true/.test(e181),
-      `echo "${(e181.match(/sysvolatile=[a-z]+ \| syslaw=[a-z]+/) || [''])[0]}"`);
+    // T-401: the team laws lead it, so every teammate's prompt starts with the same cached bytes; the person follows
+    check('R181', 'the Work system prompt is cache-stable: the same bytes every run (no relative time, no timestamp in it), led by the team laws that every teammate shares, with the person after them; the worktree law stays in it and the volatile freshness check result travels with the message',
+      /sysvolatile=false/.test(e181) && /syslaw=true/.test(e181) && /syslead=true/.test(e181),
+      `echo "${(e181.match(/sysvolatile=[a-z]+ \| syslaw=[a-z]+/) || [''])[0]} ${(e181.match(/syslead=[a-z]+/) || ['syslead missing'])[0]}"`);
   } else skip('R181', 'the Work system prompt is cache-stable', 'the Rust hub\'s Work: --rust-hub runs it');
   // The token library in the hub (R185, 5.9.0): an answer outside Work (the /v1 API) goes through the usage ledger, the
   // provider's cached tokens normalised, and /api/usage shows them as `answers` with the cache hit ratio.

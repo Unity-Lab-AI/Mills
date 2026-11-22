@@ -1927,9 +1927,14 @@ pub fn planner_refusal(which: &str, name: &str, args: &Value) -> String {
 }
 /// The prompt a run sends: the person's segments joined with a space, the Static laws after a blank line.
 pub fn render_prompt(segs: &[Segment]) -> String {
-    let own: Vec<&str> = segs.iter().filter(|s| s.class != Class::Static).map(|s| s.text.as_str()).collect();
+    // T-401: what is the same for everyone comes first (the team laws, Static), so two people's runs on one model share
+    // that cached prefix; then the person's and the session's own lines (joined with spaces), then their markdown
+    // blocks (the project's and the person's own rules), each after a blank line so its headings stay headings
     let laws: Vec<&str> = segs.iter().filter(|s| s.class == Class::Static && !s.text.is_empty()).map(|s| s.text.as_str()).collect();
-    own.join(" ") + &if laws.is_empty() { String::new() } else { format!("\n\n{}", laws.join("\n\n")) }
+    let block = |s: &&Segment| s.id == "5-rules";
+    let lines: Vec<&str> = segs.iter().filter(|s| s.class != Class::Static && !block(s) && !s.text.is_empty()).map(|s| s.text.as_str()).collect();
+    let blocks: Vec<&str> = segs.iter().filter(|s| s.class != Class::Static && block(s)).map(|s| s.text.as_str()).collect();
+    [laws.join("\n\n"), lines.join(" "), blocks.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 /// Every volatile part (relative time, timestamp, random id, live counter) in the stable segments, by segment name.
 pub fn lint_segments(segs: &[Segment]) -> Vec<LintHit> { segs.iter().flat_map(|s| lint(&s.id, s.class, &s.text)).collect() }
@@ -2089,7 +2094,10 @@ mod tests {
                 assert!(hits.is_empty(), "the Work system prompt has volatile text: {:?}", hits.iter().map(|h| format!("{} / {}: {}", h.segment, h.pattern, h.snippet)).collect::<Vec<_>>());
                 let p = render_prompt(&segs);
                 assert_eq!(p, w.system_prompt(&a, &wd, None), "built twice: the same bytes");
-                assert!(p.starts_with("You are talking with Sponge") && p.contains("OWN git worktree") && (p.contains("\n\n") || segs[3].text.is_empty()));
+                assert!(p.contains("You are talking with Sponge") && p.contains("OWN git worktree"));
+                // T-401: the team laws lead, so every teammate's prompt on one model starts with the same cached bytes
+                if !segs[3].text.is_empty() { assert!(p.starts_with(&segs[3].text), "the laws come first"); }
+                else { assert!(p.starts_with("You are talking with Sponge")); }
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
@@ -2109,6 +2117,24 @@ mod tests {
             assert_eq!(p, w.system_prompt(&a, &wd, Some(&planner_rules(note))));
         }
         assert!(!planner_rules("a\n## 7. x\nsecret").contains("secret"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    /// T-401: two teammates' Work prompts start with the same bytes (the team laws), and only then differ (the person,
+    /// the worktree, their own rules), so a prompt cache made by one run is a hit for the other's.
+    #[test]
+    fn two_teammates_prompts_share_the_team_laws_prefix() {
+        let (w, _) = work_here();
+        let tmp = std::env::temp_dir().join(format!("vr-prompt-share-{}", std::process::id())); let _ = std::fs::create_dir_all(&tmp);
+        let laws = "# Team laws\n\n## One\nTest what the code does.".to_string();
+        let sp = Account { username: "sponge".into(), dir: tmp.join("s"), admin: true, display: "Sponge".into() };
+        let mi = Account { username: "mills".into(), dir: tmp.join("m"), admin: false, display: "Mills".into() };
+        let ps = w.system_prompt_with(&sp, &wt(true, &tmp.join("ws")), None, &(Some(laws.clone()), "## Sponge's own\nBe brief.".into()));
+        let pm = w.system_prompt_with(&mi, &wt(false, &tmp.join("wm")), None, &(Some(laws.clone()), String::new()));
+        let common = ps.bytes().zip(pm.bytes()).take_while(|(a, b)| a == b).count();
+        assert!(ps.starts_with(&laws) && pm.starts_with(&laws), "both start with the laws");
+        assert!(common >= laws.len(), "shared prefix {common} bytes, the laws are {}", laws.len());
+        assert!(ps.contains("Sponge's own") && ps.find("Sponge's own") > ps.find("OWN git worktree"), "the person's own rules come after the session's lines");
+        assert!(!pm.contains("Sponge"), "nothing of Sponge's in Mills' prompt");
         let _ = std::fs::remove_dir_all(&tmp);
     }
     /// T-398 (memory is off, so the rules must always be read): whatever the session (a project, VibeRoller itself, no
@@ -2155,7 +2181,7 @@ mod tests {
         let segs = vec![Segment::new("2-where", Class::Session, "latest check (3 min ago): FRESH"), Segment::new("4-laws", Class::Static, "calm")];
         let hits = lint_segments(&segs);
         assert_eq!(hits.len(), 1); assert_eq!(hits[0].segment, "2-where");
-        assert_eq!(render_prompt(&segs), "latest check (3 min ago): FRESH\n\ncalm");
+        assert_eq!(render_prompt(&segs), "calm\n\nlatest check (3 min ago): FRESH", "the laws lead (T-401)");
     }
 }
 pub fn same_secret(a: &str, b: &str) -> bool { use subtle::ConstantTimeEq; bool::from(pgm_core_internal::crypto::sha256(a.as_bytes()).ct_eq(&pgm_core_internal::crypto::sha256(b.as_bytes()))) }
