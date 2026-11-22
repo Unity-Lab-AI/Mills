@@ -7,6 +7,71 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.80.0 — 2026-11-22
+
+MINOR: **the prompt cache over time** (T-400, phase 0 of the cache plan T-399, team note plans/pgm-cache-proxy.md). It
+measures, so that every later phase can be checked against real numbers. MINOR because it is a new data file, a new API
+and a new section on AI Admin.
+
+### Added
+- **The cache ledger** (`bridge/cache-ledger.jsonl`, the Rust hub's alone, kept 40 days, gitignored).
+  - One line per answered request: when, whose, which session, which engine, which model, and the usage (paid, read
+    from the cache, written to it, output).
+  - It is fed from every Work run's requests, Claude Code and Jcode PGM alike (`work-claude`, `work-jcode`). A message
+    Claude Code repeats on its content blocks is counted once.
+  - It is also fed from every answer outside Work (the hub's own OpenRouter / OpenAI / Anthropic calls, the `/v1`
+    gateway, the agents, Unity, the Jcode PGM Server's charges), under their provider kind.
+- **`GET /api/cache-stats?by=engine|model|session|day|person&days=1–40&team=1`**
+  - A person sees their own requests; with `team=1` an admin sees the whole team, and anyone else still sees only their
+    own.
+  - It returns, per group and in total:
+    - the hit ratio = read / (paid + read + write), the write share and the output share;
+    - the cost per request, in input-token equivalents, with the same requests' cost with no cache next to it;
+    - the pauses between a session's requests (< 1 min … > 1 h) and the expiries (pauses longer than the cache's
+      5 minutes);
+    - keep-warm played on the same timeline, two ways: always (one ping per 5 min, at most 12 per pause), and the
+      plan's rule (ping only while the person's own pauses make a request within 5 more minutes likely enough to pay).
+- **AI Admin → Yours → Prompt cache**: that view as a table.
+  - Group it by engine, model, session, day or person, over the last day, 7 days or 30 days.
+  - An admin can switch to the whole team.
+  - An older hub without the API hides the section.
+- **`pgm-context-internal::cachestats`** (also pgm-libs 5.31.2 and Jcode PGM 1.1.3, library law): the numbers above as
+  library code. Jcode PGM's `/context cache` shows the same view over its own ledger.
+
+### Fixed
+- **OpenRouter's cache writes count as writes** (`ledger::parse_usage`). Until now they were counted as paid input, so
+  the write share read 0 on every OpenRouter session. Checked by `openrouters_cache_writes_are_writes_not_paid_input`,
+  which failed first.
+
+### Measured (open question 1 of the plan)
+- With memory off, as in Work, Claude Code's tools and its own system prompt are byte-identical for every person and
+  folder. The folder and environment travel in the first user message.
+- Its cache markers sit after block #1 (the tools and the base text, about 12k tokens: shared by the whole team) and
+  after block #2. Block #2 ends with our appended prompt and so holds the person.
+- Teammates on the Claude path share everything up to block #1. On the paths we shape ourselves (jcode, OpenRouter), the
+  team laws are shared once they get a marker of their own: phase 7 (T-408).
+
+### Checks
+- R672: a Work run's request reaches `/api/cache-stats` for its person, an admin sees the team by person, and someone
+  who is not an admin never sees the team.
+- `the_cache_ledger_counts_each_request_once_and_shows_each_person_their_own`: repeats, empty requests and the 40-day
+  pruning.
+- 8 `cachestats` checks.
+
+## 5.79.2 — 2026-11-22
+
+PATCH: **the hub's copies of two libraries are the same as pgm-libs and Jcode PGM again** (T-411, library law; found
+while working on T-401).
+
+### Fixed
+- **`pgm-context-internal::replay`** gains replay serving (`ServedAnswer`, `REPLAYED_MARKER`, `serve_answer`). It was
+  written in Jcode PGM first and pushed back to pgm-libs, but never reached `native/crates`.
+- **`pgm-orchestrator-internal`** gains `AttemptOrigin` (who drove an attempt: the model or the host) and the
+  provenance of local models' context windows, from the same push-back.
+- Both are add-only: no hub code changes behaviour, and old orchestrator state files read as before (`origin`
+  defaults to Model).
+- `diff -r` now shows no difference for either crate across the hub, pgm-libs 5.31.1 and Jcode PGM's `pgm/libs`.
+
 ## 5.79.1 — 2026-11-22
 
 PATCH: **we stop breaking our own prompt cache** (T-401, phase 1 of the cache plan T-399, team note

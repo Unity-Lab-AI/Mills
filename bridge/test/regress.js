@@ -554,7 +554,7 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
@@ -2224,6 +2224,18 @@ async function run() {
   const uPartial = (await call('/api/usage', A)).data;
   await chat(A, 'brand new session', { fresh: true });
   const uFresh = (await call('/api/usage', A)).data;
+  // T-400: the cache ledger behind the cache view over time (the Rust hub's): the USAGE run above is one request in it
+  if (RUST_HUB) {
+    const cs = (await call('/api/cache-stats?by=engine&days=7', A)).data || {};
+    const csTeam = (await call('/api/cache-stats?by=person&days=7&team=1', A)).data || {};
+    const csUser = (await call('/api/cache-stats?by=person&team=1', U)).data || {};
+    const g = (cs.groups || []).find((x) => x.key === 'work-claude');
+    const people = (csTeam.groups || []).map((x) => x.key);
+    check('R672', 'the prompt cache over time (T-400): a Work run\'s request lands in the cache ledger with its person, session and engine, so the person sees it in /api/cache-stats (45 000 of its 54 000 input tokens read from the cache), an admin sees the whole team by person, and someone who is not an admin asking for the team sees only their own requests',
+      cs.ok === true && cs.team === false && !!g && g.stats.usage.cache_read >= 45000 && g.stats.usage.cache_read % 45000 === 0 && Math.abs(g.stats.hit_ratio - 45000 / 54000) < 0.01 && g.stats.sessions >= 1
+      && csTeam.team === true && people.includes('t-admin') && csUser.team === false && (csUser.groups || []).every((x) => x.key === 't-user'),
+      `mine ${JSON.stringify(g ? { turns: g.stats.turns, read: g.stats.usage.cache_read, hit: g.stats.hit_ratio } : cs).slice(0, 160)} · team ${csTeam.team} [${people.join(',')}] · t-user asking for the team: team ${csUser.team} [${(csUser.groups || []).map((x) => x.key).join(',')}]`);
+  } else skip('R672', 'the prompt cache over time', 'the Rust hub\'s: --rust-hub runs it');
   const in2h = uAfter.five_hour && uAfter.five_hour.resetsAt - Date.now();
   check('R52', 'usage: windows estimated before Claude reports them, then Claude\'s utilization + reset time; context 54k/200k per account + session, cleared by a new session',
     uBefore.five_hour && uBefore.five_hour.source === 'estimate' && uBefore.seven_day && uBefore.seven_day.resetsAt > Date.now()
@@ -9742,7 +9754,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seen.screens = screens.length; seen.noWayBack = screens.filter((m) => !/<button class="ghost back" data-back>/.test(m[2]) || !/<b[^>]*>[^<]+<\/b>/.test(m[2])).map((m) => m[1]);
     seen.back = /document\.querySelectorAll\('\[data-back\]'\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => showScreen\('menu'\); \}\);/.test(page);
     seen.close = /\$\('settings'\)\.onclick = \(e\) => \{ if \(e\.target\.id === 'settings' && !\$\('settings'\)\.classList\.contains\('asPage'\)\) \$\('closeSettings'\)\.click\(\); \};/.test(page) // the modal; the page (T-380) has its own way back && /if \(e\.key !== 'Escape'[^\n]*\$\('settings'\)\.hidden[^\n]*\n\s*\$\('closeSettings'\)\.click\(\);/.test(page);
-    const ok = pjs.status === 200 && !seen.missing.length && seen.groups >= 13 && !seen.headless && seen.aiGroups === 'AI source,My AIs,My OpenRouter,My AI hosts' && seen.appGroups === 'Appearance,Desktop Unity' && seen.workGroups === 'Chat and Work,My projects,When the AI asks' && seen.soundGroups === 'Sounds,Read aloud,Calls and voice clips'
+    const ok = pjs.status === 200 && !seen.missing.length && seen.groups >= 13 && !seen.headless && seen.aiGroups === 'AI source,My AIs,My OpenRouter,Prompt cache,My AI hosts' && seen.appGroups === 'Appearance,Desktop Unity' && seen.workGroups === 'Chat and Work,My projects,When the AI asks' && seen.soundGroups === 'Sounds,Read aloud,Calls and voice clips'
       && seen.connGroups === 'API access,Signed-in devices,My machines,My Forgejo'
       && !!body && !seen.saveIds.length && seen.saved === 200 && seen.kept === '42,classic,130,mine,true,15,7,high,nord,true'
       && !!M && seen.empty === '111 11 11' && seen.echo === '- - 10' && seen.voice === '- 11 11' && seen.style === '001 - -' && seen.nothing === '- - - none'

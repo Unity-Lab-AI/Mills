@@ -1584,6 +1584,8 @@
         <div id="provBox" class="provBox"></div></section>
       <section class="setGroup" id="sgOpenRouter"><h3>My OpenRouter</h3><p class="setHint">Your OpenRouter keys and your month. A key of your own shows in the AI dropdown under its name; keep it to yourself or put it into the team's keys. The team's keys cost money, so each person has a monthly budget on them (US dollars, counted from what OpenRouter charges for each answer); at the cap they stop until the 1st. You can also let a Work session fall back to an OpenRouter model when its Claude host is offline or at its cap.</p>
         <div id="orBox" class="apiBox"></div></section>
+      <section class="setGroup" id="sgCache"><h3>Prompt cache</h3><p class="setHint">How much of what your AIs read came from the provider's cache, over the last days: per engine, model, session or day. "Expiries" are pauses longer than the cache lives (5 minutes), after which the next request writes it again; "keep-warm" says what pinging during those pauses would have saved or cost (always, or only when your own pauses make it likely to pay). Costs are in input-token equivalents.</p>
+        <div id="cacheBox" class="apiBox"></div></section>
       <section class="setGroup"><h3>My AI hosts</h3><p class="setHint">Your own computers lending their AI to this VibeRoller: your Claude login for Work and the API, local models, Unity's engines. Each host has a nickname and a UUID; make one here, download the AI Host package with its config inside, unzip it on that computer and run it. It connects out; no port opens at home. Only the people you list may use it.</p>
         <div id="hostBox" class="apiBox"></div></section>
     </div>

@@ -19,7 +19,8 @@ impl Usage {
 
 /// Reads a provider's usage object. The shape says which provider it is:
 /// - Anthropic: `input_tokens` (uncached), `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`
-/// - OpenAI: `prompt_tokens` (cached included), `completion_tokens`, `prompt_tokens_details.cached_tokens`
+/// - OpenAI: `prompt_tokens` (cached included), `completion_tokens`, `prompt_tokens_details.cached_tokens`; OpenRouter
+///   adds `prompt_tokens_details.cache_write_tokens` (also included in `prompt_tokens`)
 /// - Gemini: `promptTokenCount` (cached included), `candidatesTokenCount`, `cachedContentTokenCount`
 /// - OpenRouter: the OpenAI shape, sometimes with `cache_discount` (ignored here: a price matter)
 /// None when the object has none of these.
@@ -29,8 +30,9 @@ pub fn parse_usage(usage: &Value) -> Option<Usage> {
         return Some(Usage { input: n(&usage["input_tokens"]), output: n(&usage["output_tokens"]), cache_read: n(&usage["cache_read_input_tokens"]), cache_write: n(&usage["cache_creation_input_tokens"]) });
     }
     if usage.get("prompt_tokens").is_some() {
-        let cached = n(&usage["prompt_tokens_details"]["cached_tokens"]);
-        return Some(Usage { input: n(&usage["prompt_tokens"]).saturating_sub(cached), output: n(&usage["completion_tokens"]), cache_read: cached, cache_write: 0 });
+        // OpenRouter also says what an Anthropic-style model wrote into the cache (inside prompt_tokens too, T-400)
+        let (cached, written) = (n(&usage["prompt_tokens_details"]["cached_tokens"]), n(&usage["prompt_tokens_details"]["cache_write_tokens"]));
+        return Some(Usage { input: n(&usage["prompt_tokens"]).saturating_sub(cached + written), output: n(&usage["completion_tokens"]), cache_read: cached, cache_write: written });
     }
     if usage.get("promptTokenCount").is_some() {
         let cached = n(&usage["cachedContentTokenCount"]);
@@ -112,6 +114,14 @@ mod tests {
         assert_eq!(g, Usage { input: 100, output: 20, cache_read: 900, cache_write: 0 });
         assert!(parse_usage(&json!({ "tokens": 5 })).is_none());
         assert!((a.hit_ratio() - 900.0 / 1050.0).abs() < 1e-9);
+    }
+
+    /// T-400: OpenRouter tells what an Anthropic-style model wrote into the cache (`cache_write_tokens`, inside
+    /// `prompt_tokens`); counted as paid input it hid every write (a write share of 0 on every OpenRouter session).
+    #[test]
+    fn openrouters_cache_writes_are_writes_not_paid_input() {
+        let u = parse_usage(&json!({ "prompt_tokens": 12000, "completion_tokens": 30, "prompt_tokens_details": { "cached_tokens": 1000, "cache_write_tokens": 10000 }, "cost": 0.04 })).unwrap();
+        assert_eq!(u, Usage { input: 1000, output: 30, cache_read: 1000, cache_write: 10000 });
     }
 
     #[test]

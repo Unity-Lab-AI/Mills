@@ -594,6 +594,12 @@ impl Work {
             let st = sessions::sstate(self, a, sx); let mut ctx = st["ctx"].clone(); let before = ctx.clone();
             crate::usage::note_context(&mut ctx, &ev, st["claudeSessionId"].as_str().unwrap_or(""));
             if ctx != before { sessions::supdate(self, a, sx, |m| { m.insert("ctx".into(), ctx); }); }
+            // T-400: the request into the cache ledger (when, whose, which session and harness, the model, the usage)
+            if t == "assistant" { if let Some(u) = pgm_context_internal::ledger::parse_usage(&ev["message"]["usage"]) {
+                let harness = if s(&st, "sessionHarness").is_empty() { "claude".to_string() } else { s(&st, "sessionHarness") };
+                let model = ev["message"]["model"].as_str().filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| s(&st, "model"));
+                usage.note_turn(pgm_context_internal::cachestats::Row { at_ms: now_ms(), person: a.username.clone(), session: sx.sid.clone(), engine: format!("work-{harness}"), model, usage: u, usd: None }, ev["message"]["id"].as_str().unwrap_or(""));
+            } }
         }
         if t == "result" {
             if let Some(r) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&sx.key) { r.answered = true; }
@@ -1512,6 +1518,8 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
         "/api/work/plans" if get => answer(200, json!({ "plans": w.open_plans(a, &r.param("session").unwrap_or_default()) })),
         "/api/work/questions" if get => answer(200, json!({ "questions": w.open_questions(a, &r.param("session").unwrap_or_default()) })),
         "/api/usage" if get => answer(200, w.usage_status_of(&**hub, a, &r.param("session").unwrap_or_default())),
+        // T-400: the cache view over time (the person's own; the team's for an admin with team=1)
+        "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7))),
         "/api/model" if post => {
             let b = r.json(); let Some(sx) = sess(&b) else { return Some(no_session()) }; let st = sessions::sstate(w, a, &sx); let ai = hub.ai();
             let want = if b.get("provider").is_none() { s(&st, "provider") } else { s(&b, "provider") };
