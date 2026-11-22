@@ -554,12 +554,16 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }], aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}), appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, gistId: '', worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }], aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+    // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
+    // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
+    mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
+    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, gistId: '', worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
   // a stand-in for the server's Linux accounts (R159): t-user has one and linked it (its ~/uploaded_files exists and the
   // hub may write it); t-admin has none
@@ -717,10 +721,248 @@ function reTestSetup() {
   }
   RE_T.why = why;
 }
+// R673 to R679 (T-412): MCP connectors, as an AI site (Claude, ChatGPT …) and a linked computer use them: over HTTP against
+// the scratch Rust hub. U = t-user (not an admin), A = t-admin (the hub's admin, so an admin of every team)
+async function mcpConnectorChecks(U, A) {
+  const mreq = async (method, p, { headers = {}, body, token } = {}) => {
+    const form = typeof body === 'string';
+    try {
+      const r = await fetch(H + p, { method, redirect: 'manual', headers: { ...(body !== undefined ? { 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: body === undefined ? undefined : form ? body : JSON.stringify(body) });
+      const text = await r.text(); let data = {}; try { data = JSON.parse(text); } catch {}
+      return { status: r.status, data, text, h: (k) => r.headers.get(k) || '' };
+    } catch (e) { return { status: 0, data: {}, text: e.message, h: () => '' }; }
+  };
+  // a request with its own Host header (fetch will not send one): the connector's own host name
+  const hostReq = (host, method, p, body, headers = {}) => new Promise((resolve) => {
+    const data = body === undefined ? '' : JSON.stringify(body);
+    const q = require('http').request({ host: '127.0.0.1', port: PORT, method, path: p, headers: { host, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), ...headers } }, (res) => { let t = ''; res.on('data', (c) => { t += c; }); res.on('end', () => { let d = {}; try { d = JSON.parse(t); } catch {} resolve({ status: res.statusCode, data: d, h: (k) => res.headers[k] || '' }); }); });
+    q.on('error', (e) => resolve({ status: 0, data: { error: e.message }, h: () => '' })); q.end(data);
+  });
+  const rpc = (url, msg, token) => mreq('POST', url, { body: msg, token, headers: { Accept: 'application/json, text/event-stream' } });
+  const mc = (p, t, b) => call('/api/mcp/' + p, t, b);
+  const INIT = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'regress' } } };
+  const made = [];
+  const mk = async (t, b) => { const r = await mc('connectors', t, b); if (r.data && r.data.connector) made.push(r.data.connector.id); return r; };
+  const pathOf = (u) => String(u || '').replace(/^https?:\/\/[^/]+/, '');
+  const secOf = (u) => String(u || '').split('/').pop();
+  const b64url = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  try {
+    // ---- R673: making connectors, the secrets shown once
+    const list0 = await mc('connectors', U);
+    const unsigned = await call('/api/mcp/connectors');
+    const pc = await mk(U, { name: 'My laptop', kind: 'pc' });
+    const sv = await mk(U, { name: 'Server one', kind: 'server' });
+    const dup = await mc('connectors', U, { name: 'my LAPTOP', kind: 'pc' });
+    for (let i = 0; i < 3; i++) await mk(U, { name: 'Filler ' + i, kind: 'pc', url: false });
+    const sixth = await mc('connectors', U, { name: 'One too many', kind: 'pc' });
+    const list1 = (await mc('connectors', U)).data || {};
+    const storeFile = path.join(SCRATCH, 'Mcp', 'connectors.json');
+    const store = fs.existsSync(storeFile) ? fs.readFileSync(storeFile, 'utf8') : '';
+    const ps = (pc.data && pc.data.secrets) || {}, ss = (sv.data && sv.data.secrets) || {};
+    const secrets = [secOf(ps.url), ps.linkCode, secOf(ss.url)].filter(Boolean);
+    const pid = ((pc.data || {}).connector || {}).id || '', sid = ((sv.data || {}).connector || {}).id || '';
+    const mine1 = (list1.mine || []).find((c) => c.id === pid) || {};
+    check('R673', 'MCP connectors (T-412): everyone makes their own, each with a random id and the name they will know it by; the secret URL and (for a computer) the link code with its command are shown once, when it is made, never in the list, and the store keeps only their hashes; a name is one per person, the 6th connector is refused (5 each), the list says its own host address, and nobody signed out gets in',
+      list0.status === 200 && unsigned.status === 401 && pc.status === 200 && sv.status === 200 && /^[0-9a-f]{8}$/.test(pid) && /\/mcp\/[0-9a-f]{8}\/[0-9a-f]{48}$/.test(ps.url || '') && /^jcodepgm mcp link --hub \S+ --code [0-9a-f]{12}$/.test(ps.linkCommand || '') && !ss.linkCode
+      && dup.status === 409 && sixth.status === 429 && (list1.mine || []).length === 5 && secrets.length === 3 && secrets.every((s) => !JSON.stringify(list1).includes(s) && !store.includes(s)) && store.includes(pid) && mine1.hostUrl === `https://${pid}-mcp.mcp.test`,
+      `list ${list0.status} unsigned ${unsigned.status} pc ${pc.status} ${JSON.stringify(ps).slice(0, 200)} server ${sv.status} dup ${dup.status} sixth ${sixth.status} mine ${(list1.mine || []).length} secrets ${secrets.length} in list/store ${secrets.map((s) => JSON.stringify(list1).includes(s) + '/' + store.includes(s))} host ${mine1.hostUrl}`);
+
+    // ---- R674: the secret URL is MCP (Streamable HTTP), answered by the hub where it can be
+    const url = pathOf(ps.url);
+    const init = await rpc(url, INIT);
+    const odd = await rpc(url, { ...INIT, params: { ...INIT.params, protocolVersion: '1999-01-01' } });
+    const note = await rpc(url, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    const plist = await rpc(url, { jsonrpc: '2.0', id: 2, method: 'prompts/list' });
+    const names = (((plist.data || {}).result || {}).prompts || []).map((p) => p.name);
+    const rules = await rpc(url, { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'team-rules' } });
+    const rtext = ((((rules.data || {}).result || {}).messages || [])[0] || {}).content || {};
+    const batch = await rpc(url, [{ jsonrpc: '2.0', id: 4, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/x' }, { jsonrpc: '2.0', id: 5, method: 'nope/nope' }]);
+    const unlinked = await rpc(url, { jsonrpc: '2.0', id: 6, method: 'tools/list' });
+    const get = await mreq('GET', url);
+    const wrong = await rpc(url.replace(/[0-9a-f]$/, (c) => (c === '0' ? '1' : '0')), INIT);
+    const nobody = await rpc('/mcp/00000000/' + '0'.repeat(48), INIT);
+    const regen = await mc('connectors/regenerate', U, { id: pid, what: 'url' });
+    const url1 = pathOf(((regen.data || {}).secrets || {}).url);
+    const oldUrl = await rpc(url, INIT), newUrl = await rpc(url1, INIT);
+    const off = await mc('connectors/update', U, { id: pid, url: false });
+    const offUrl = await rpc(url1, INIT);
+    const ir = (init.data || {}).result || {};
+    const bd = Array.isArray(batch.data) ? batch.data : [];
+    check('R674', 'a connector\'s secret URL is an MCP server an AI site can add: initialize answers the protocol version it asked for (an unknown one gets the hub\'s) with tools and prompts and a session id, a notification gets 202, a batch gets one answer per request, the prompts are the team\'s rules, tools of a computer that was never linked say how to link it, GET says POST only; a wrong secret or an unknown connector is 404, a new URL stops the old one at once, and a URL switched off stops working',
+      init.status === 200 && ir.protocolVersion === '2025-06-18' && ir.capabilities && ir.capabilities.tools && ir.capabilities.prompts && /^[0-9a-f]{32}$/.test(init.h('mcp-session-id')) && ((odd.data || {}).result || {}).protocolVersion === '2025-06-18'
+      && note.status === 202 && names.includes('about') && names.includes('team-rules') && /law|rule/i.test(rtext.text || '') && bd.length === 2 && bd[0].id === 4 && bd[1].id === 5 && bd[1].error && bd[1].error.code === -32601
+      && ((unlinked.data || {}).error || {}).code === -32001 && /jcodepgm mcp link/.test(((unlinked.data || {}).error || {}).message || '') && get.status === 405
+      && wrong.status === 404 && nobody.status === 404 && regen.status === 200 && oldUrl.status === 404 && newUrl.status === 200 && off.status === 200 && offUrl.status === 404,
+      `init ${init.status} ${ir.protocolVersion} session ${init.h('mcp-session-id').length} odd ${((odd.data || {}).result || {}).protocolVersion} note ${note.status} prompts ${names} rules ${(rtext.text || '').length}b batch ${JSON.stringify(bd).slice(0, 160)} unlinked ${JSON.stringify(unlinked.data).slice(0, 160)} get ${get.status} wrong ${wrong.status} nobody ${nobody.status} regen ${regen.status} old ${oldUrl.status} new ${newUrl.status} off ${offUrl.status}`);
+
+    // ---- R675: a computer links once with its code, then answers calls through its long poll (no port forwarded)
+    const code = ps.linkCode || '';
+    const badClaim = await call('/api/mcp/link/claim', null, { code: 'ffffffffffff', device: 'x' });
+    const claim = await call('/api/mcp/link/claim', null, { code, device: 'regress box' });
+    const again = await call('/api/mcp/link/claim', null, { code, device: 'x' });
+    const lh = { 'x-mcp-link': (claim.data || {}).token || '' };
+    const badPoll = await mreq('POST', '/mcp-link/poll', { headers: { 'x-mcp-link': 'f'.repeat(48) }, body: { wait: 0 } });
+    const on = await mc('connectors/update', U, { id: pid, url: true });
+    const url2 = pathOf(((on.data || {}).secrets || {}).url);
+    const notRunning = await rpc(url2, { jsonrpc: '2.0', id: 7, method: 'tools/list' }); // linked, but it never asked for calls
+    const p1 = mreq('POST', '/mcp-link/poll', { headers: lh, body: { wait: 20 } });
+    await sleep(300);
+    const callP = rpc(url2, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'read', arguments: { file_path: 'a "q" é.txt', n: [1, 2] } } });
+    const got = await p1;
+    const c0 = ((got.data || {}).calls || [])[0] || {};
+    const rep = await mreq('POST', '/mcp-link/reply', { headers: lh, body: { rid: c0.rid, msg: { jsonrpc: '2.0', id: (c0.msg || {}).id, result: { content: [{ type: 'text', text: 'from the laptop' }], isError: false } } } });
+    const answered = await callP;
+    const p2 = mreq('POST', '/mcp-link/poll', { headers: lh, body: { wait: 20 } });
+    await sleep(200);
+    const callP2 = rpc(url2, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'bash', arguments: { command: 'rm -rf /' } } });
+    const c2 = (((await p2).data || {}).calls || [])[0] || {};
+    await mreq('POST', '/mcp-link/reply', { headers: lh, body: { rid: c2.rid, msg: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'refused: a destructive command' } } } });
+    const answered2 = await callP2;
+    const stray = await mreq('POST', '/mcp-link/reply', { headers: lh, body: { rid: 'nope', msg: {} } });
+    const view = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === pid) || {};
+    const relink = await mc('connectors/regenerate', U, { id: pid, what: 'link' });
+    const deadPoll = await mreq('POST', '/mcp-link/poll', { headers: lh, body: { wait: 0 } });
+    const a1 = (((answered.data || {}).result || {}).content || [])[0] || {};
+    check('R675', 'a connector on someone\'s own computer: the link code is traded once for the computer\'s own token (a wrong or used code is refused), a tool call from the AI site waits for the computer\'s long poll and comes back with its answer (the arguments arrive exactly), an error the computer gives (its safety refusing a command) comes back as the error, a linked computer that is not asking says it is not connected, the page sees it online with its name, and a new link code ends the old link',
+      badClaim.status === 404 && claim.status === 200 && claim.data.id === pid && ((claim.data.token || '').length === 48) && again.status === 404 && badPoll.status === 401
+      && ((notRunning.data || {}).error || {}).code === -32001 && /not connected/.test(((notRunning.data || {}).error || {}).message || '')
+      && (c0.msg || {}).method === 'tools/call' && ((((c0.msg || {}).params || {}).arguments) || {}).file_path === 'a "q" é.txt' && rep.status === 200 && a1.text === 'from the laptop'
+      && ((answered2.data || {}).error || {}).code === -32602 && /destructive/.test(((answered2.data || {}).error || {}).message || '') && stray.status === 404
+      && view.linked === true && view.online === true && view.linkDevice === 'regress box' && relink.status === 200 && /^[0-9a-f]{12}$/.test(((relink.data || {}).secrets || {}).linkCode || '') && deadPoll.status === 401,
+      `claim ${badClaim.status}/${claim.status}/${again.status} badPoll ${badPoll.status} notRunning ${JSON.stringify(notRunning.data).slice(0, 120)} call ${JSON.stringify(c0).slice(0, 200)} reply ${rep.status} answered ${JSON.stringify(answered.data).slice(0, 120)} error ${JSON.stringify(answered2.data).slice(0, 120)} stray ${stray.status} view ${view.linked}/${view.online}/${view.linkDevice} relink ${relink.status} dead ${deadPoll.status}`);
+
+    // ---- R676: OAuth 2.1 (what Claude, ChatGPT, Gemini … do when you add the connector's plain address)
+    const base = '/mcp/' + pid;
+    const noTok = await rpc(base, INIT);
+    const wa = noTok.h('www-authenticate');
+    const metaUrl = (wa.match(/resource_metadata="([^"]+)"/) || [])[1] || '';
+    const prm = await mreq('GET', pathOf(metaUrl));
+    const asm = await mreq('GET', '/.well-known/oauth-authorization-server');
+    const badReg = await mreq('POST', '/mcp-oauth/register', { body: { client_name: 'Evil', redirect_uris: ['http://evil.example/cb'] } });
+    const reg = await mreq('POST', '/mcp-oauth/register', { body: { client_name: 'Regress AI', redirect_uris: ['https://ai.example/cb'] } });
+    const cid = (reg.data || {}).client_id || '';
+    const verifier = crypto.randomBytes(40).toString('hex');
+    const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+    const authz = (extra = {}) => mreq('GET', '/mcp-oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: cid, redirect_uri: 'https://ai.example/cb', code_challenge: challenge, code_challenge_method: 'S256', state: 'st8', resource: H + base, ...extra }).toString());
+    const askCode = async (who) => {
+      const a = await authz(); const pend = (a.h('location').match(/#mcp-authorize=([0-9a-f]+)/) || [])[1] || '';
+      const d = await mc('oauth/decide', who, { id: pend, approve: true });
+      const loc = new URL((d.data || {}).redirect || 'https://x/');
+      return { a, pend, d, code: loc.searchParams.get('code') || '', state: loc.searchParams.get('state') };
+    };
+    const unknownClient = await authz({ client_id: 'mcp-nope' }), badRedirect = await authz({ redirect_uri: 'https://other.example/cb' }), noPkce = await authz({ code_challenge_method: 'plain' });
+    const a0 = await authz(); const pend0 = (a0.h('location').match(/#mcp-authorize=([0-9a-f]+)/) || [])[1] || '';
+    const pendU = await mc('oauth/pending?id=' + pend0, U), pendA = await mc('oauth/pending?id=' + pend0, A);
+    const decA = await mc('oauth/decide', A, { id: pend0, approve: true }); // an admin may not use someone's personal connector
+    const decU = await mc('oauth/decide', U, { id: pend0, approve: true });
+    const loc0 = new URL((decU.data || {}).redirect || 'https://x/');
+    const tok = (b) => mreq('POST', '/mcp-oauth/token', { body: new URLSearchParams(b).toString() });
+    const badVer = await tok({ grant_type: 'authorization_code', code: loc0.searchParams.get('code') || '', redirect_uri: 'https://ai.example/cb', client_id: cid, code_verifier: 'x'.repeat(50) });
+    const reuse = await tok({ grant_type: 'authorization_code', code: loc0.searchParams.get('code') || '', redirect_uri: 'https://ai.example/cb', client_id: cid, code_verifier: verifier });
+    const k1 = await askCode(U);
+    const t1 = await tok({ grant_type: 'authorization_code', code: k1.code, redirect_uri: 'https://ai.example/cb', client_id: cid, code_verifier: verifier });
+    const AT = (t1.data || {}).access_token || '', RT = (t1.data || {}).refresh_token || '';
+    const withTok = await rpc(base, INIT, AT);
+    const otherConn = await rpc('/mcp/' + sid, INIT, AT);
+    const t2 = await tok({ grant_type: 'refresh_token', refresh_token: RT, client_id: cid });
+    const t2again = await tok({ grant_type: 'refresh_token', refresh_token: RT, client_id: cid });
+    const AT2 = (t2.data || {}).access_token || '';
+    const withTok2 = await rpc(base, INIT, AT2);
+    const revoke = await mc('connectors/regenerate', U, { id: pid, what: 'oauth' });
+    const afterRevoke = await rpc(base, INIT, AT2);
+    const oauthOff = await mc('connectors/update', U, { id: pid, oauth: false });
+    const offNoTok = await rpc(base, INIT);
+    await mc('connectors/update', U, { id: pid, oauth: true });
+    const asd = asm.data || {};
+    check('R676', 'a connector\'s plain address signs in with OAuth 2.1: without a token it answers 401 naming its protected-resource metadata, which names this hub as the authorization server (register, authorize, token, S256); an AI app registers itself (an unsafe redirect is refused), the person is sent to the page to approve (an unknown app, a redirect it did not register, or no S256 PKCE is refused), only someone who may use the connector can approve, the code works once and only with its PKCE verifier, the token works on that connector and no other, a refresh token is used once, regenerating its sign-in throws every token out, and switched off it does not answer at all',
+      noTok.status === 401 && metaUrl === `${H}/.well-known/oauth-protected-resource/mcp/${pid}` && prm.status === 200 && prm.data.resource === H + base && (prm.data.authorization_servers || [])[0] === H
+      && asd.authorization_endpoint === H + '/mcp-oauth/authorize' && asd.token_endpoint === H + '/mcp-oauth/token' && asd.registration_endpoint === H + '/mcp-oauth/register' && (asd.code_challenge_methods_supported || []).join() === 'S256'
+      && badReg.status === 400 && reg.status === 201 && /^mcp-[0-9a-f]{24}$/.test(cid) && unknownClient.status === 400 && badRedirect.status === 400 && noPkce.status === 302 && /error=invalid_request/.test(noPkce.h('location')) && /^https:\/\/ai\.example\/cb\?/.test(noPkce.h('location'))
+      && a0.status === 302 && !!pend0 && a0.h('location') === `${H}/#mcp-authorize=${pend0}` && pendU.status === 200 && pendU.data.client === 'Regress AI' && pendU.data.redirectHost === 'ai.example' && (pendU.data.usable || []).map((c) => c.id).join() === pid && (pendA.data.usable || []).length === 0
+      && decA.status === 403 && decU.status === 200 && loc0.origin + loc0.pathname === 'https://ai.example/cb' && loc0.searchParams.get('state') === 'st8' && badVer.status === 400 && badVer.data.error === 'invalid_grant' && reuse.status === 400
+      && t1.status === 200 && t1.data.token_type === 'Bearer' && AT.length === 48 && RT.length === 48 && withTok.status === 200 && otherConn.status === 401 && /invalid_token/.test(otherConn.h('www-authenticate'))
+      && t2.status === 200 && t2again.status === 400 && withTok2.status === 200 && revoke.status === 200 && afterRevoke.status === 401 && oauthOff.status === 200 && offNoTok.status === 404,
+      `401 ${noTok.status} meta ${metaUrl} prm ${prm.status} ${prm.data.resource} as ${asm.status} reg ${badReg.status}/${reg.status} authz ${unknownClient.status}/${badRedirect.status}/${noPkce.status} ${a0.status} ${a0.h('location')} pending ${pendU.status} ${JSON.stringify(pendU.data).slice(0, 160)} A ${(pendA.data.usable || []).length} decide ${decA.status}/${decU.status} code ${badVer.status}/${reuse.status}/${t1.status} use ${withTok.status} other ${otherConn.status} refresh ${t2.status}/${t2again.status}/${withTok2.status} revoke ${afterRevoke.status} off ${offNoTok.status}`);
+
+    // ---- R677: a team's connectors: its admins make them, anyone else in it asks, an admin decides; everyone in it may sign in
+    const team = (list1.teams || [])[0] || {};
+    const req = await mk(U, { name: 'Team box', kind: 'server', scope: 'team', team: team.id });
+    const rid = ((req.data || {}).connector || {}).id || '';
+    const teamPc = await mc('connectors', A, { name: 'Team laptop', kind: 'pc', scope: 'team', team: team.id });
+    const notIn = await mc('connectors', U, { name: 'Elsewhere', kind: 'server', scope: 'team', team: 'no-such-team' });
+    const reqsA = ((await mc('connectors', A)).data || {}).requests || [];
+    const uDecide = await mc('requests/decide', U, { id: rid, approve: true });
+    const dec = await mc('requests/decide', A, { id: rid, approve: true });
+    const teamU = (((await mc('connectors', U)).data || {}).team || []).find((c) => c.id === rid) || {};
+    const uUpd = await mc('connectors/update', U, { id: rid, name: 'mine now' }), uDel = await mc('connectors/delete', U, { id: rid });
+    const turl = pathOf(((dec.data || {}).secrets || {}).url);
+    const tinit = await rpc(turl, INIT);
+    const tpend = (((await authz({ resource: H + '/mcp/' + rid })).h('location')).match(/#mcp-authorize=([0-9a-f]+)/) || [])[1] || '';
+    const tdec = await mc('oauth/decide', U, { id: tpend, approve: true });
+    const direct = await mk(A, { name: 'Admin made', kind: 'server', scope: 'team', team: team.id });
+    const req2 = await mk(U, { name: 'Withdrawn', kind: 'server', scope: 'team', team: team.id });
+    const withdraw = await mc('connectors/delete', U, { id: ((req2.data || {}).connector || {}).id });
+    const req3 = await mk(U, { name: 'Refused', kind: 'server', scope: 'team', team: team.id });
+    const refuse = await mc('requests/decide', A, { id: ((req3.data || {}).connector || {}).id, approve: false });
+    const gone3 = !(((await mc('connectors', A)).data || {}).requests || []).some((c) => c.id === ((req3.data || {}).connector || {}).id);
+    check('R677', 'team connectors: someone in a team who is not its admin asks for one and gets no secret yet; its admins see the request and decide (the asker cannot), a yes makes it work and shows the admin its secret URL once, everyone in the team sees it without the details and may sign in to it with OAuth, but only its admins change or delete it; an admin\'s own is active at once, a request can be withdrawn by its asker or refused, a team connector is never a computer, and nobody makes one for a team they are not in',
+      !!team.id && req.status === 200 && req.data.connector.state === 'requested' && !(req.data.secrets || {}).url && teamPc.status === 400 && notIn.status === 403 && reqsA.some((c) => c.id === rid) && uDecide.status === 403
+      && dec.status === 200 && dec.data.connector.state === 'active' && /\/mcp\/[0-9a-f]{8}\/[0-9a-f]{48}$/.test((dec.data.secrets || {}).url || '') && teamU.id === rid && teamU.manage === false && teamU.calls === undefined
+      && uUpd.status === 403 && uDel.status === 403 && tinit.status === 200 && tdec.status === 200 && /code=/.test((tdec.data || {}).redirect || '')
+      && direct.status === 200 && direct.data.connector.state === 'active' && withdraw.status === 200 && refuse.status === 200 && gone3,
+      `team ${team.id} req ${req.status} ${(req.data.connector || {}).state} pc ${teamPc.status} notIn ${notIn.status} requests ${reqsA.length} uDecide ${uDecide.status} decide ${dec.status} ${JSON.stringify(dec.data.secrets || {}).slice(0, 80)} seen ${teamU.id === rid}/${teamU.manage}/${teamU.calls} upd/del ${uUpd.status}/${uDel.status} init ${tinit.status} oauth ${tdec.status} direct ${direct.status} withdraw ${withdraw.status} refuse ${refuse.status} ${gone3}`);
+
+    // ---- R678: a server connector's own container (the RE test image; the real one runs jcodepgm mcp serve)
+    if (RE_T.ok) {
+      const prefix = RE_T.prefix.replace('pgm-re-', 'pgm-mcp-');
+      const ctrs = () => (podman(['ps', '--filter', 'name=' + prefix, '--format', '{{.Names}}'], RE_T.env).stdout || '').split('\n').filter(Boolean);
+      const netOf = (n) => (podman(['inspect', '-f', '{{.HostConfig.NetworkMode}}', n], RE_T.env).stdout || '').trim();
+      const surl = pathOf(ss.url);
+      const before = ctrs().length;
+      const tl = await rpc(surl, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      const running = ctrs();
+      const tc = await rpc(surl, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { x: 'héllo "q"' } } });
+      const tcText = ((((tc.data || {}).result || {}).content || [])[0] || {}).text || '';
+      const net0 = running[0] ? netOf(running[0]) : '';
+      const wrote = running[0] ? podman(['exec', running[0], 'sh', '-c', 'echo kept > /work/ws/r678.txt && echo $HOME'], RE_T.env) : {};
+      const onHost = fs.existsSync(path.join(SCRATCH, 'Mcp', sid, 'work', 'r678.txt'));
+      let idleGone = false; for (let i = 0; i < 40 && !idleGone; i++) { await sleep(500); idleGone = ctrs().length === 0; }
+      const back = await rpc(surl, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
+      const again2 = ctrs();
+      const kept = again2[0] ? (podman(['exec', again2[0], 'cat', '/work/ws/r678.txt'], RE_T.env).stdout || '').trim() : '';
+      await mc('connectors/update', U, { id: sid, network: true });
+      const stoppedForNet = ctrs().length === 0;
+      await rpc(surl, { jsonrpc: '2.0', id: 4, method: 'tools/list' });
+      const net1 = ctrs()[0] ? netOf(ctrs()[0]) : '';
+      const del = await mc('connectors/delete', U, { id: sid });
+      const afterDel = await rpc(surl, INIT);
+      check('R678', 'a server connector runs its tools in a container of its own: nothing runs until the first call, which starts one (no network by default) and answers the tools inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
+        before === 0 && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && running.length === 1 && /x.*h.llo/.test(tcText) && net0 === 'none'
+        && (wrote.stdout || '').trim() === '/work/home' && onHost && idleGone && back.status === 200 && again2.length === 1 && again2[0] !== running[0] && kept === 'kept'
+        && stoppedForNet && net1 && net1 !== 'none' && del.status === 200 && ctrs().length === 0 && !fs.existsSync(path.join(SCRATCH, 'Mcp', sid)) && afterDel.status === 404,
+        `before ${before} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
+    } else skip('R678', 'a server connector\'s own container (T-412)', RE_T.why);
+
+    // ---- R679: the connector's own host name (<id>-mcp.<domain>, once the wildcard DNS points at the hub)
+    const hn = `${pid}-mcp.mcp.test`;
+    const hInit = await hostReq(hn, 'POST', '/' + secOf(((on.data || {}).secrets || {}).url), INIT);
+    const hNo = await hostReq(hn, 'POST', '/', INIT);
+    const hPrm = await hostReq(hn, 'GET', '/.well-known/oauth-protected-resource');
+    const hOther = await hostReq('0badc0de-mcp.mcp.test', 'POST', '/' + '0'.repeat(48), INIT);
+    const hPage = await hostReq(hn, 'GET', '/index.html');
+    check('R679', 'a connector also answers on its own host name: the secret URL works as https://<id>-mcp.<domain>/<secret>, its plain address asks for OAuth naming its own metadata there, that metadata names the host as the resource, an unknown connector\'s host name is 404, and nothing else of the hub (the page) is served on it',
+      hInit.status === 200 && ((hInit.data || {}).result || {}).serverInfo && hNo.status === 401 && new RegExp(`resource_metadata="https://${hn}/.well-known/oauth-protected-resource"`).test(hNo.h('www-authenticate')) && hPrm.status === 200 && hPrm.data.resource === `https://${hn}` && hOther.status === 404 && hPage.status === 404,
+      `init ${hInit.status} no-token ${hNo.status} ${hNo.h('www-authenticate')} prm ${hPrm.status} ${hPrm.data.resource} other ${hOther.status} page ${hPage.status}`);
+  } finally {
+    for (const id of made) { await mc('connectors/delete', U, { id }); await mc('connectors/delete', A, { id }); }
+  }
+}
 function reTestCleanup() {
   if (!RE_T.ok) return;
-  const left = (podman(['ps', '-a', '--filter', 'name=' + RE_T.prefix, '--format', '{{.Names}}'], RE_T.env).stdout || '').split('\n').filter(Boolean);
-  if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
+  for (const prefix of [RE_T.prefix, RE_T.prefix.replace('pgm-re-', 'pgm-mcp-')]) { // the RE copies, the MCP connectors' (T-412)
+    const left = (podman(['ps', '-a', '--filter', 'name=' + prefix, '--format', '{{.Names}}'], RE_T.env).stdout || '').split('\n').filter(Boolean);
+    if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
+  }
   podman(['rmi', '-f', RE_T.image], RE_T.env);
   try { fs.rmSync(RE_T.dir, { recursive: true, force: true }); } catch {}
 }
@@ -991,7 +1233,7 @@ async function run() {
   // covering code that moved out of index.html into its own file.
   const indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
   const EDITOR_FILES = ['editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js']; // the visual editor foundation (T-205), loaded after the page script
-  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'rules.js', 'app.js'];
+  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'rules.js', 'mcp.js', 'app.js'];
   const html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
   const inlineStart = indexHtml.indexOf('<script>') + 8, inlineEnd = indexHtml.indexOf('</script>', inlineStart);
   try { new Function(indexHtml.slice(inlineStart, inlineEnd)); } catch (e) { pageOk = false; pageErr = 'page: ' + e.message; }
@@ -1024,6 +1266,7 @@ async function run() {
   if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
   if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
+  if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
   if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
@@ -5146,7 +5389,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const secs = [...menu.matchAll(/<section class="menuSec" data-menusec="(\w+)" aria-label="([^"]+)">\s*<h2>([^<]+)<\/h2>\s*<div class="choices">([\s\S]*?)<\/div>\s*<\/section>/g)]
       .map((m) => ({ key: m[1], title: m[3], tiles: [...m[4].matchAll(/<button (?:id="(\w+)" class="tile"|class="tile" id="(\w+)")/g)].map((t) => t[1] || t[2]) }));
     seen.sections = secs.map((x) => x.title + ':' + x.tiles.join('+')).join(' | ');
-    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goTools | AI:goAgents+goAssist+goRules | Administration:goAdmin+goAiAdmin+goPgmMenu';
+    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goTools | AI:goAgents+goAssist+goRules+goMcp | Administration:goAdmin+goAiAdmin+goPgmMenu';
     seen.settingsTile = /id="goSettings" class="ghost psBtn" data-settings/.test(menu) && /id="goDownloads" class="ghost psBtn" data-downloads/.test(menu); // T-379: under My status / Team now
     const foot = menu.slice(menu.lastIndexOf('<div class="menuFoot">'));
     seen.footOnlySignOut = /id="menuLogout"/.test(foot) && !/goSettings|goDownloads|data-settings|data-downloads/.test(foot) && !/menuDl/.test(page);
@@ -5161,7 +5404,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     try { require('vm').runInNewContext(fn + '\nmenuSections(); menuSections();', { document: { querySelectorAll: () => [a, b, c] } }); } catch (e) { seen.err = e.message; }
     seen.logic = a.hidden === false && b.hidden === true && c.hidden === true && a.writes === 0 && b.writes === 1 && c.writes === 1;
     seen.observed = /new MutationObserver\(menuSections\)\.observe\(\$\('menu'\), \{ subtree: true, attributes: true, attributeFilter: \['hidden'\] \}\);/.test(page);
-    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity, Rules) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
+    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
       Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
   }
@@ -5769,6 +6012,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const left = ctrs(); if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
     }
   } else for (const id of ['R341', 'R342', 'R343', 'R344', 'R345']) skip(id, 'REA tools inside a container (T-254: re_tools, re_call, re_skill, owner only, closes on stop)', RE_T.why);
+  if (RUST_HUB) await mcpConnectorChecks(U, A);
+  else for (const id of ['R673', 'R674', 'R675', 'R676', 'R677', 'R678', 'R679']) skip(id, 'MCP connectors (T-412)', 'the Rust hub\'s: --rust-hub runs it');
   // R485 (T-255): a workflow's `rea` node is REA through the same RE containers as the re_* tools (no second way in): the
   // run starts its owner's copy, puts a file in, calls REA's tool, takes the file out, and the copy is gone afterwards
   const L485 = 'a workflow with a rea node runs a REA step as its owner: a copy of the RE image starts, the file goes in, REA\'s tool answers with the run\'s arguments, the file comes back out, and no container is left afterwards; the owner\'s RE list is empty again';

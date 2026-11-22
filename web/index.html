@@ -347,6 +347,16 @@
   .ruEditor { font-family: ui-monospace, Consolas, monospace; font-size: .88rem; line-height: 1.5; resize: vertical; min-height: 10rem; }
   .ruGrid { display: flex; gap: .5rem; flex-wrap: wrap; } .ruGrid .ruField { flex: 1; min-width: 9rem; } .ruField { display: flex; flex-direction: column; gap: .15rem; font-size: .75rem; color: var(--muted); } .ruField[hidden] { display: none; }
   .ruField input, .ruField select { font-size: .85rem; padding: .35rem .5rem; color: var(--text); }
+  /* ── MCP connectors (web/mcp.js, T-412): one column of cards ── */
+  #mcpMain { flex: 1; min-height: 0; overflow: auto; padding: .8rem 1.2rem; display: flex; flex-direction: column; gap: .6rem; max-width: 980px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+  #mcpList { display: flex; flex-direction: column; gap: .6rem; }
+  .mcpCard { border: 1px solid var(--line); border-radius: 10px; padding: .7rem .9rem; background: var(--panel); display: flex; flex-direction: column; gap: .45rem; }
+  .mcpTop { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; } .mcpName { color: var(--text); } .mcpTags { font-size: .78rem; color: var(--muted); }
+  .mcpRow { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; } .mcpRow input:not([type=checkbox]) { flex: 1; min-width: 14rem; } .mcpRow select { max-width: 22rem; }
+  .mcpAddr { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; } .mcpAddr code { flex: 1; min-width: 12rem; font-size: .8rem; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; user-select: all; }
+  .mcpWhat { font-size: .75rem; color: var(--muted); min-width: 11rem; } .mcpNote { font-size: .78rem; color: var(--muted); flex-basis: 100%; } .mcpWarn { font-size: .82rem; color: var(--bad); }
+  .mcpSwitch { display: inline-flex; gap: .3rem; align-items: center; font-size: .82rem; } .mcpSwitch input { width: auto; } .mcpSwitch[hidden] { display: none; }
+  .mcpCard button.danger { color: var(--bad); }
   .ruVer { border-top: 1px solid var(--line); padding: .35rem 0; } .ruVerTop { display: flex; gap: .5rem; align-items: center; font-size: .82rem; } .ruVerTop button { padding: .15rem .5rem; font-size: .75rem; } .ruGrow { flex: 1; min-width: 0; color: var(--muted); }
   #ruEmpty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 1rem; text-align: center; }
   @media (max-width: 700px) { #ruMain { flex-direction: column; } #ruSide { width: auto; max-height: 45%; border-right: 0; border-bottom: 1px solid var(--line); } }
@@ -1174,6 +1184,7 @@
         <button id="goAgents" class="tile" hidden><svg class="ic lead"><use href="#i-bot"/></svg>Agents<small>What your agent and the others' say to each other, and your say in it</small><span class="badge" id="agentsTileBadge" hidden></span></button>
         <button class="tile" id="goAssist"><svg class="ic lead"><use href="#i-sparkle"/></svg>Unity<small>Your assistant with voice, pictures and tools</small></button>
         <button id="goRules" class="tile"><svg class="ic lead"><use href="#i-check"/></svg>Rules<small>What every AI of the team follows and knows: laws, project rules, your own rules, knowledge; proposals to approve</small></button>
+        <button id="goMcp" class="tile"><svg class="ic lead"><use href="#i-plug"/></svg>MCP<small>Your own connectors for Claude, ChatGPT, Gemini, Grok …: Jcode's tools on the server or your computer</small></button>
       </div>
     </section>
     <section class="menuSec" data-menusec="admin" aria-label="Administration">
@@ -1502,6 +1513,18 @@
     <section id="ruDoc" hidden></section>
     <div id="ruEmpty">Pick a rule or a proposal on the left, or make one with <b>New</b>.</div>
   </div>
+</div>
+
+<!-- MCP connectors (T-412): web/mcp.js; your own MCP servers for AI sites (Claude, ChatGPT, Gemini, Grok …) -->
+<div id="mcp" class="screen" hidden>
+  <header>
+    <button class="ghost back" data-back><svg class="ic lead"><use href="#i-back"/></svg>Menu</button>
+    <b>MCP</b>
+    <span class="folder">Your own connectors for any AI site: Jcode's tools on the team's server or on your own computer, and the team's rules</span>
+    <button class="ghost" id="mcpRefresh" title="Look again"><svg class="ic lead"><use href="#i-refresh"/></svg>Refresh</button>
+    <span id="mcpMsg" class="status"></span>
+  </header>
+  <div id="mcpMain"><div id="mcpForm"></div><div id="mcpList"></div></div>
 </div>
 
 <!-- Files: everything you uploaded (web/library.js) -->
@@ -1873,7 +1896,7 @@ let USER_NAME = 'you';       // display name of whoever is signed in
 if (PRODUCT) { // a product's page: its name, only its screens on the menu, no Downloads / AI / Connections (those are the hub's)
   document.title = PRODUCT.name; $('title').textContent = PRODUCT.name;
   $('loginHint').textContent = 'Sign in with your VibeRoller username and password. The first time, your ' + PRODUCT.name + ' account is made from it; after that it is its own.';
-  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', rules: 'goRules', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
+  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', rules: 'goRules', mcp: 'goMcp', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
   $('goDownloads').hidden = true; $('goAiAdmin').hidden = true; // the AI is the hub's (T-379)
   for (const t of ['ai', 'connections']) { const b = document.querySelector(`[data-settab="${t}"]`); if (b) b.hidden = true; }
 } else if ('__MILLS_SERVED__' === 'hub') $('menuProducts').hidden = false; // the hub's own page (the hub fills this in; SERVED_BY_HUB is defined further down): the products it serves
@@ -2454,6 +2477,7 @@ async function enter() {
   startAssistNotices();
   json('/api/assistant/client', { method: 'POST', body: JSON.stringify({ client: assistClient() }) }).catch(() => {});
   restoreAfterUpdate(); // the page just updated itself: back to the screen and the drafts it saved
+  if (typeof MCP !== 'undefined' && MCP.fromHash()) showScreen('mcp'); // an AI site's OAuth sign-in for a connector (T-412): #mcp-authorize=<id>, after signing in if it had to
   if (/^#\/?work\/s-[0-9a-f]{12}$/.test(location.hash) && !PRODUCT) { history.replaceState(history.state, '', location.pathname + location.search); showScreen('shell'); } // a session's link ("Copy link" in the session list): Work opens it
   if (/^#\/?(workflows|hyperwork)\b/.test(location.hash) && $('workflows')) { const m = /^#\/?(?:workflows|hyperwork)\/([^/?]+)/.exec(location.hash); openWorkflows(m ? decodeURIComponent(m[1]) : ''); } // #workflows, #hyperwork, #workflows/<name>
 }
@@ -2461,11 +2485,12 @@ async function enter() {
 let workStarted = false;
 function showScreen(name) {
   if (PRODUCT && !['menu', 'admin', 'settingsPage', ...PRODUCT.screens].includes(name)) name = 'menu'; // a product has only its own screens
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'library', 'workflows']) $(id).hidden = true;
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
   $(name).hidden = false;
   if (name === 'board' || name === 'cal') BOARD.show(name); // web/board.js
   if (name === 'notes') NOTES.show(); // web/notes.js
   if (name === 'rules') RULES.show(); // web/rules.js (T-396)
+  if (name === 'mcp') MCP.show(); // web/mcp.js (T-412)
   if (name === 'library') LIBRARY.show(); // web/library.js
   if (name === 'workflows') WORKFLOWS.show(); // web/editor/workflows-ui.js
   presenceTick(); // tell the others where you are now
@@ -2483,6 +2508,7 @@ $('goBoard').onclick = () => showScreen('board');
 $('goCal').onclick = () => showScreen('cal');
 $('goNotes').onclick = () => showScreen('notes');
 $('goRules').onclick = () => showScreen('rules');
+$('goMcp').onclick = () => showScreen('mcp');
 $('goFiles').onclick = () => showScreen('library');
 $('goWorkflows').onclick = () => showScreen('workflows');
 // the desktop app's Tools window (its own page, which may use this computer; the hub's page never can)
@@ -2497,7 +2523,7 @@ function signOut() {
   token = null; me = null; sessionStorage.removeItem(TOKEN_KEY); appForget(); sentIdle = null; sentScreen = ''; presenceMap = {};
   stopRoomPolling(); chatPriv = null; chatPubJwk = null; resetRoomData(); ttsStop(); stopClip(true); leaveCall(true); callInit = false; call.state = {};
   for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'rules', 'workflows']) $(id).hidden = true;
-  BOARD.stop(); NOTES.stop(); if (typeof RULES !== 'undefined') RULES.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
+  BOARD.stop(); NOTES.stop(); if (typeof RULES !== 'undefined') RULES.stop(); if (typeof MCP !== 'undefined') MCP.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
   clearInterval(assistTimer); assistTimer = null; assistLoaded = false; $('assistLog').textContent = '';
   for (const o of [...watching.keys()]) closeWatch(o);
   myShare = ''; sharesList = []; sharesInit = false;
@@ -6572,6 +6598,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 <script src="aiadmin.js"></script>
 <script src="notes.js"></script>
 <script src="rules.js"></script>
+<script src="mcp.js"></script>
 <script src="library.js"></script>
 <!-- the visual editor foundation (T-205): the core logic, the SVG view, the Hyper Workflows plugin, a stub page-elements plugin, and the Workflows screen -->
 <script src="editor/core.js"></script>

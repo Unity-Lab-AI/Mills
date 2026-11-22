@@ -17,7 +17,7 @@ mod runtime;
 
 pub use exchange::Area;
 pub use mcp::{McpError, McpSession};
-pub use runtime::{Cli, ExecEnd, Flavour, Found, Proc, RunSpec, Runtime, Stream};
+pub use runtime::{Cli, ExecEnd, Flavour, Found, Mount, Proc, RunSpec, Runtime, Stream};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -79,6 +79,11 @@ pub struct StartOpts {
     /// another image than the configured one (the hub never passes this)
     pub image: Option<String>,
 }
+
+/// What a program adds to its own copies ([`Manager::start_with`]): more bind mounts (a workspace that outlives the
+/// copy, a read-only tool) and environment. People never pass these; the exchange folders stay the only shared ones.
+#[derive(Clone, Debug, Default)]
+pub struct Extra { pub mounts: Vec<Mount>, pub env: Vec<(String, String)> }
 
 /// What to run inside.
 #[derive(Clone, Debug)]
@@ -155,7 +160,7 @@ impl Config {
     }
 }
 
-struct Item { sb: Sandbox, saved: u64 }
+struct Item { sb: Sandbox, saved: u64, extra: Extra }
 #[derive(Default)]
 struct Inner { items: Vec<Item>, gone: VecDeque<Sandbox>, orphans: Vec<Orphan> }
 /// One MCP session per running copy (opened on first use, closed when the copy is stopped or gone).
@@ -181,6 +186,9 @@ impl Manager {
     /// A manager with its own clock (tests).
     pub fn with_clock(rt: Box<dyn Runtime>, cfg: Config, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Manager { Manager { rt, cfg, inner: Mutex::default(), clock: Box::new(clock), mcp: McpPool::default() } }
     pub fn config(&self) -> &Config { &self.cfg }
+    /// Delete a folder a program mounted into its copies ([`Extra`]): files the copy's own user wrote there need the
+    /// engine's user mapping to go (rootless Podman).
+    pub fn purge_dir(&self, dir: &std::path::Path) { self.rt.purge_dir(dir) }
     pub fn runtime_name(&self) -> &str { self.rt.name() }
     fn now(&self) -> u64 { (self.clock)() }
     fn lock(&self) -> MutexGuard<'_, Inner> { self.inner.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -209,8 +217,13 @@ impl Manager {
 
     /// Ask for a copy. It starts at once when fewer than `max_concurrent` run, else it is queued (state `queued`, with
     /// its place in line); a slot freeing starts the next in line, first come first served.
-    pub fn start(&self, who: &Actor, purpose: &str, o: &StartOpts) -> Result<Sandbox> {
+    pub fn start(&self, who: &Actor, purpose: &str, o: &StartOpts) -> Result<Sandbox> { self.start_with(who, purpose, o, Extra::default()) }
+
+    /// [`Manager::start`] with a program's own mounts and environment (checked here: a bad one is refused, 400).
+    pub fn start_with(&self, who: &Actor, purpose: &str, o: &StartOpts, extra: Extra) -> Result<Sandbox> {
         if o.network && !self.cfg.allow_network { return Err(Error::new(403, "Copies with a network are switched off on this hub.")); }
+        for m in &extra.mounts { m.check().map_err(|e| Error::new(400, e))?; }
+        if let Some((k, _)) = extra.env.iter().find(|(k, v)| !runtime::env_ok(k, v)) { return Err(Error::new(400, format!("{k} cannot be set in a copy."))); }
         let image = o.image.clone().unwrap_or_else(|| self.cfg.image.clone());
         let id = {
             let mut g = self.lock();
@@ -219,7 +232,7 @@ impl Manager {
             while g.items.iter().any(|i| i.sb.id == id) || self.dir(&id).exists() { id = pgm_core_internal::crypto::random_hex(4); }
             let now = self.now();
             let purpose: String = purpose.chars().filter(|c| !c.is_control()).take(200).collect();
-            g.items.push(Item { saved: 0, sb: Sandbox { name: self.name(&id), id: id.clone(), owner: who.user.clone(), purpose, image, state: State::Queued, network: o.network, created: now, last_active: now, started: None, queue_position: None, idle_hours: 0.0, idle: false, adopted: false, error: None } });
+            g.items.push(Item { saved: 0, extra, sb: Sandbox { name: self.name(&id), id: id.clone(), owner: who.user.clone(), purpose, image, state: State::Queued, network: o.network, created: now, last_active: now, started: None, queue_position: None, idle_hours: 0.0, idle: false, adopted: false, error: None } });
             id
         };
         self.pump();
@@ -233,15 +246,15 @@ impl Manager {
                 let mut g = self.lock();
                 let active = g.items.iter().filter(|i| i.sb.state != State::Queued).count();
                 if active >= self.cfg.max_concurrent { return; }
-                match g.items.iter_mut().find(|i| i.sb.state == State::Queued) { Some(i) => { i.sb.state = State::Starting; i.sb.clone() } None => return }
+                match g.items.iter_mut().find(|i| i.sb.state == State::Queued) { Some(i) => { i.sb.state = State::Starting; (i.sb.clone(), i.extra.clone()) } None => return }
             };
-            self.launch(next);
+            self.launch(next.0, next.1);
         }
     }
 
-    fn launch(&self, sb: Sandbox) {
+    fn launch(&self, sb: Sandbox, extra: Extra) {
         let dir = self.dir(&sb.id);
-        let spec = RunSpec { name: sb.name.clone(), image: sb.image.clone(), network: sb.network, cpus: self.cfg.cpus.clone(), memory: self.cfg.memory.clone(), pids_limit: self.cfg.pids_limit, cap_add: self.cfg.cap_add.clone(), in_dir: dir.join("in"), out_dir: dir.join("out") };
+        let spec = RunSpec { name: sb.name.clone(), image: sb.image.clone(), network: sb.network, cpus: self.cfg.cpus.clone(), memory: self.cfg.memory.clone(), pids_limit: self.cfg.pids_limit, cap_add: self.cfg.cap_add.clone(), in_dir: dir.join("in"), out_dir: dir.join("out"), mounts: extra.mounts, env: extra.env };
         let made = std::fs::create_dir_all(&dir).and_then(|_| { protect(&dir); std::fs::create_dir_all(&spec.in_dir)?; std::fs::create_dir_all(&spec.out_dir)?; exchange::open_up(&spec.in_dir, true); exchange::open_up(&spec.out_dir, true); Ok(()) }).map_err(|e| format!("could not make the exchange folder: {e}"));
         let res = made.and_then(|_| self.rt.run(&spec));
         let mut g = self.lock();
@@ -412,6 +425,18 @@ impl Manager {
             "content": [{ "type": "text", "text": head }] }))
     }
 
+    /// Any JSON-RPC request to the copy's MCP server, its `result` unchanged (no size cap): for a program that relays
+    /// MCP as it is (the hub's MCP connectors forward `tools/list` and `tools/call`). Owner only.
+    pub fn mcp_request(&self, who: &Actor, id: &str, method: &str, params: Value, timeout_sec: Option<u64>) -> Result<Value> {
+        if method.is_empty() || method.len() > 200 { return Err(Error::new(400, "Give the method.")); }
+        let s = self.running_owned(who, id)?;
+        self.touch(id);
+        let m = self.mcp_session(id, &s)?;
+        let r = m.request(method, params, self.mcp_timeout(timeout_sec)).map_err(Self::mcp_err);
+        self.touch(id);
+        r
+    }
+
     /// The skill text inside the image (REA's long workflow skill): SKILL.md by default, or a file under `references/`
     /// (`file`); the answer lists the other files. Read from the copy, never from the host.
     pub fn skill(&self, who: &Actor, id: &str, file: &str) -> Result<Value> {
@@ -523,7 +548,7 @@ impl Manager {
             match meta {
                 Some(m) if f.running && m["owner"].as_str().is_some() => {
                     let last = m["lastActive"].as_u64().unwrap_or(0);
-                    g.items.push(Item { saved: last, sb: Sandbox { id: id.clone(), name: f.name.clone(), owner: m["owner"].as_str().unwrap_or("").into(), purpose: m["purpose"].as_str().unwrap_or("").into(), image: m["image"].as_str().unwrap_or(&self.cfg.image).into(), state: State::Running, network: m["network"].as_bool().unwrap_or(false),
+                    g.items.push(Item { saved: last, extra: Extra::default(), sb: Sandbox { id: id.clone(), name: f.name.clone(), owner: m["owner"].as_str().unwrap_or("").into(), purpose: m["purpose"].as_str().unwrap_or("").into(), image: m["image"].as_str().unwrap_or(&self.cfg.image).into(), state: State::Running, network: m["network"].as_bool().unwrap_or(false),
                         created: m["created"].as_u64().unwrap_or(last), last_active: last, started: m["started"].as_u64(), queue_position: None, idle_hours: 0.0, idle: false, adopted: true, error: None } });
                     adopted += 1;
                 }

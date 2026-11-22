@@ -22,6 +22,7 @@ mod traits;
 pub mod auth;
 pub mod board;
 pub mod chat;
+pub mod connectors;
 pub mod downloads;
 pub mod releases;
 pub mod downloads_text;
@@ -114,6 +115,8 @@ pub struct Modules {
     pub releases: releases::Releases,
     pub gateway: gateway::Gateway,
     pub re: Arc<re::Re>,
+    /// MCP connectors (T-412): a person's or a team's own MCP server for AI sites
+    pub mcp: Arc<connectors::Connectors>,
     pub hyperwork: hyperwork::Hyperwork,
     /// live or dev, and which background jobs run here (T-327)
     pub instance: Instance,
@@ -143,7 +146,7 @@ impl Modules {
         let knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
         Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
             rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
-            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
+            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
     pub fn mills_dir(&self) -> std::path::PathBuf { self.mills.clone() }
     /// config publicUrl when it is an https address, else this machine (bridge/server.js PUBLIC_URL)
@@ -331,6 +334,7 @@ pub fn start_background(hub: &Arc<Hub>) {
     chat::start(hub);
     unity_brain::start(hub);
     re::start(hub);
+    connectors::start(hub);
     sync::start(hub);
     // the notes changed: pages hear it through the chat's long poll (the JavaScript hub's)
     // the board's archive (T-190): done tasks to the archive after config board.archiveAfterHours (48), archived ones
@@ -428,6 +432,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     if let Some(t) = r.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) {
         if hub.mods.auth.devices.is_machine_token(t) && !machine_token_may(p) { return answer(403, json!({ "error": "A linked machine's token reaches only /api/machine/ (poll, reply, unlink)." })); }
     }
+    // MCP connectors (T-412): the AI sites' MCP endpoint and OAuth, a linked computer's poll (no session: their own secrets)
+    if let Some(x) = connectors::early(hub, r).await { return x; }
     // the front itself: who answers here (for the tools and the regression suite; nothing private)
     if p == "/__vr-front" { return Routed::Answer(jresp(200, &json!({ "front": "vr-hub", "version": crate::VERSION, "modules": native_modules(), "alone": hub.alone() }))); }
     // the data bridge's hub-to-hub routes (T-324): the other hub on this machine only, with the shared secret
@@ -661,6 +667,7 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
             if let Some(x) = profile::route(hub, r, &acc) { return x; } // profiles, prefs, pictures
             if let Some(x) = admin::route(hub, r, &acc).await { return x; } // the admin's accounts, My Forgejo
             if let Some(x) = re::route(hub, r, &acc).await { return x; } // the RE containers (T-303): everyone on the team
+            if let Some(x) = connectors::route(hub, r, &acc).await { return x; } // MCP connectors (T-412): everyone
             if let Some(x) = gateway::admin(hub, r, &acc) { return x; } // the admin's gateway products
             if let Some(x) = downloads::route(hub, r, &acc.username) { return x; } // the Download panel
             if let Some(x) = releases::route(hub, r).await { return x; } // the products' releases (T-250)
