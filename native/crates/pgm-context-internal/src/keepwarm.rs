@@ -3,7 +3,9 @@
 //! prefix at αr and keeps it one more TTL; it saves a rewrite (αw − αr) only when a real request comes in that time. So:
 //! - ping only while the chance of a next request within one more TTL is above αr / (αw − αr) (8.7 % for Anthropic's
 //!   5 minutes), the chance learned from the session's own pauses ([`crate::cachestats::arrival_odds`]);
-//! - never more than `max_pings` per pause (the write-up's N < αw / αr ceiling: 12), never past a daily budget;
+//! - never more than `max_pings` per pause (the write-up's N < αw / αr ceiling: 12), and never past `max_warm_ms` of
+//!   idle (Sponge, 2026-11-22: keep-warm is for short pauses, about 15 minutes; a longer one lets the cache go), never
+//!   past a daily budget;
 //! - only the latest request of a session (the deepest warm branch: an older branch is a prefix of it, so it stays
 //!   warm too), and only where the policy is on: off on a subscription login until the window weights say a cached
 //!   read is cheap there ([`crate::cachestats::window_weights`]), on for API keys and OpenRouter.
@@ -17,6 +19,8 @@ pub struct Policy {
     pub enabled: bool,
     pub ttl_ms: u64,
     pub max_pings: u32,
+    /// How long after its last request a session is kept warm at most (15 minutes: two pings on a 5-minute cache).
+    pub max_warm_ms: u64,
     /// Pings a day, over every session (a hard stop on spend).
     pub daily_pings: u32,
     /// How long before the expiry a ping goes (network and queueing take seconds).
@@ -25,7 +29,7 @@ pub struct Policy {
     pub min_history: usize,
 }
 impl Default for Policy {
-    fn default() -> Policy { Policy { enabled: false, ttl_ms: 300_000, max_pings: 12, daily_pings: 500, lead_ms: 20_000, min_history: 5 } }
+    fn default() -> Policy { Policy { enabled: false, ttl_ms: 300_000, max_pings: 12, max_warm_ms: 900_000, daily_pings: 500, lead_ms: 20_000, min_history: 5 } }
 }
 
 /// What keep-warm knows of one session: when its latest request was, the pauses it has shown, the pings since.
@@ -61,7 +65,9 @@ pub fn decide(s: &Session, rates: &Rates, p: &Policy, pings_today: u32) -> Decis
     if s.last_request_ms == 0 { return Decision::Stop("no request yet"); }
     let Some(threshold) = rates.ping_threshold() else { return Decision::Stop("a cached read costs as much as a write: nothing to save") };
     let k = s.pings_since + 1;
-    if k > p.max_pings { return Decision::Stop("the ceiling of pings for one pause"); }
+    if k > crate::cachestats::warm_pings(p.max_warm_ms, p.ttl_ms, p.max_pings) {
+        return Decision::Stop(if k > p.max_pings { "the ceiling of pings for one pause" } else { "kept warm as long as it may be: the cache goes after this pause" });
+    }
     if pings_today >= p.daily_pings { return Decision::Stop("today's ping budget is spent"); }
     if s.gaps_ms.len() < p.min_history { return Decision::Stop("too few pauses seen to tell"); }
     let odds = arrival_odds(&s.gaps_ms, p.ttl_ms, k);
@@ -108,6 +114,20 @@ mod tests {
         assert_eq!(decide(&s, &claude(), &on(), 0), Decision::PingAt(s.last_request_ms + 300_000 - 20_000));
         let mut after = s.clone(); after.on_ping();
         assert_eq!(decide(&after, &claude(), &on(), 0), Decision::Stop("a next request is not likely enough to pay"), "nobody came back after 10 minutes: no second ping");
+    }
+
+    /// Sponge 2026-11-22: keep-warm is for short pauses (about 15 minutes), not forever
+    #[test]
+    fn a_pause_is_kept_warm_fifteen_minutes_at_most() {
+        // back after 6–7 minutes half the time, after 11–12 the other half: a ping at 5 and one at 10 minutes both pay
+        let s = session(&[400, 700, 420, 750, 380, 720]);
+        assert!(matches!(decide(&s, &claude(), &on(), 0), Decision::PingAt(_)));
+        let mut one = s.clone(); one.on_ping();
+        assert_eq!(decide(&one, &claude(), &on(), 0), Decision::PingAt(s.last_request_ms + 600_000 - 20_000));
+        let mut two = one.clone(); two.on_ping();
+        assert_eq!(decide(&two, &claude(), &on(), 0), Decision::Stop("kept warm as long as it may be: the cache goes after this pause"), "15 minutes reached");
+        let hour = Policy { max_warm_ms: 3_600_000, ..on() };
+        assert_eq!(decide(&two, &claude(), &hour, 0), Decision::Stop("a next request is not likely enough to pay"), "with an hour allowed, the odds decide");
     }
 
     #[test]
