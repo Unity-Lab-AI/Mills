@@ -62,7 +62,10 @@ const home = process.env.JCODE_HOME || '';
     process.exit(1);
   }
   const overlay = home && fs.existsSync(path.join(home, 'prompt-overlay.md')) ? 'overlay:yes' : 'overlay:no';
-  const text = `jcode-answer model=${model} provider=${provider} cwd=${process.cwd()} resume=${resume ? 'yes' : 'no'} ${overlay}${extra}`;
+  // T-398: whether the overlay carries the team laws (the hub's Rules), and whether the turn came with a knowledge lookup
+  const laws = home && /Team laws \(VibeRoller Rules/.test((() => { try { return fs.readFileSync(path.join(home, 'prompt-overlay.md'), 'utf8'); } catch { return ''; } })()) ? 'laws:yes' : 'laws:no';
+  const looked = message.includes('[Knowledge looked up for this message') ? ' looked:yes' : '';
+  const text = `jcode-answer model=${model} provider=${provider} cwd=${process.cwd()} resume=${resume ? 'yes' : 'no'} ${overlay} ${laws}${looked}${extra}`;
   out({ type: 'text_delta', text });
   out({ type: 'tokens', input: 120, output: 30, cache_read_input: 0, cache_creation_input: 0, ...(base ? { cost: 0.02 } : {}) });
   out({ type: 'done', session_id: session, provider, model, text, usage: { input: 120, output: 30 } });

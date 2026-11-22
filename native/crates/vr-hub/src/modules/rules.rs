@@ -5,8 +5,10 @@
 //! - GET  /api/rules → { ver, editor, rules, proposals } (`?kind=&scope=&project=&q=&deleted=1`)
 //! - GET  /api/rules/read?id= → the rule with its history · GET /api/rules/proposals?session=&all=1
 //! - GET  /api/rules/export → the team laws as markdown (the copy kept as LAWS.md)
+//! - GET  /api/rules/prompt?project= → { ver, team, scoped }: what a run of this person in that project is told
+//!   (T-397: Jcode PGM outside Work reads it with its `hub login` device token, like every route here)
 //! - POST /api/rules/save { id?, kind, scope, project, owner, title, text, why, baseRev } · /remove { id, why }
-//!   · /revert { id, rev, why } · /reorder { id, before } · /propose { action, id, …draft, why }
+//!   · /revert { id, rev, why } · /reorder { id, before } · /propose { action, id, …draft, why, agent }
 //!   · /decide { id, approve, kind, scope, project, title, text, note } · /import-memory { dir, project } (admins)
 pub use pgm_collab_internal::rules::*;
 use serde_json::{json, Value};
@@ -46,6 +48,12 @@ pub fn http(hub: &Arc<Hub>, r: &Req, u: &str) -> Routed {
         ("GET", "/api/rules/read") => res(st.get(u, &r.param("id").unwrap_or_default())),
         ("GET", "/api/rules/proposals") => answer(200, json!({ "proposals": st.proposals(u, r.param("all").as_deref() != Some("1"), &r.param("session").unwrap_or_default()) })),
         ("GET", "/api/rules/export") => answer(200, json!({ "markdown": st.export_markdown() })),
+        // T-397: what a run outside Work is told (Jcode PGM signed in with `hub login`, its device token): the same
+        // text a Work run of this person in `project` gets; `team` is null when the hub keeps no team rules
+        ("GET", "/api/rules/prompt") => {
+            let (team, scoped) = st.prompt(u, &r.param("project").unwrap_or_default());
+            answer(200, json!({ "ver": st.version(), "team": team, "scoped": scoped, "tools": ["rules_list", "rules_read", "rules_propose"] }))
+        }
         ("POST", p) => {
             let b = r.json();
             let s = |k: &str| b[k].as_str().unwrap_or("").trim().to_string();
@@ -55,7 +63,13 @@ pub fn http(hub: &Arc<Hub>, r: &Req, u: &str) -> Routed {
                 "/api/rules/remove" => { let out = st.remove(&me, &s("id"), &s("why")); logged(u, "rules.remove", &out); res(out) }
                 "/api/rules/revert" => { let out = st.revert(&me, &s("id"), b["rev"].as_i64().unwrap_or(0), &s("why")); logged(u, "rules.revert", &out); res(out) }
                 "/api/rules/reorder" => res(st.reorder(&me, &s("id"), &s("before"))),
-                "/api/rules/propose" => { let out = st.propose(&me, &s("action"), &s("id"), Draft::from(&b), &s("why"), "", ""); logged(u, "rules.propose", &out); res(out) }
+                "/api/rules/propose" => {
+                    // T-397: an AI outside Work (Jcode PGM on a PC) proposes through here, naming itself (`agent`):
+                    // marked as an AI's proposal, "<name> · <agent>"; it can never be more than a proposal
+                    let agent: String = s("agent").chars().filter(|c| c.is_alphanumeric() || " .-_".contains(*c)).take(30).collect();
+                    let who_p = if agent.trim().is_empty() { me.clone() } else { Who { actor: format!("{} · {}", hub.mods.name_of(u), agent.trim()), ai: true, ..me.clone() } };
+                    let out = st.propose(&who_p, &s("action"), &s("id"), Draft::from(&b), &s("why"), "", ""); logged(u, "rules.propose", &out); res(out)
+                }
                 "/api/rules/decide" => {
                     let out = st.decide(&me, &s("id"), b["approve"].as_bool().unwrap_or(false), Draft::from(&b), &s("note"));
                     logged(u, "rules.decide", &out);

@@ -1022,7 +1022,7 @@ async function run() {
   if (process.argv.includes('--only-r627') && RUST_HUB) await r627Check(); // development: just R627 to R633 (with --stop-after R633)
   if (process.argv.includes('--only-r606') && RUST_HUB) await r606Check(); // development: just R606 to R612 (with --stop-after R612)
   if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
-  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R666 (with --stop-after R666)
+  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -1537,9 +1537,9 @@ async function run() {
     const back = await chat(A, 'back to claude r180');
     const backText = texts(back.events);
     await call('/api/providers/remove', A, { id: jView.id });
-    check('R180', 'Jcode PGM as a Work harness: an admin adds a jcode provider (a jcodepgm binary on the hub; refused for a non-admin, a relative home refused); picking it runs Work through `jcodepgm run --ndjson` in the worktree with the asked model and provider profile, a private jcode home per person carrying the hub\'s MCP servers (the pc tool answers through them) and the system prompt as the prompt overlay; the events reach the page in its shape (init, assistant text + tool_use, tool_result, result) and the run ends 0; the next message resumes the same jcode session; an error is a failed result and a non-zero end; switching back to Claude never resumes a jcode session',
+    check('R180', 'Jcode PGM as a Work harness (its prompt overlay carries the team laws from the Rules store, T-398): an admin adds a jcode provider (a jcodepgm binary on the hub; refused for a non-admin, a relative home refused); picking it runs Work through `jcodepgm run --ndjson` in the worktree with the asked model and provider profile, a private jcode home per person carrying the hub\'s MCP servers (the pc tool answers through them) and the system prompt as the prompt overlay; the events reach the page in its shape (init, assistant text + tool_use, tool_result, result) and the run ends 0; the next message resumes the same jcode session; an error is a failed result and a non-zero end; switching back to Claude never resumes a jcode session',
       jNotAdmin.status === 400 && jBadHome.status === 400 && !!jView.id && jView.harness === 'jcode' && pickJ.status === 200 && pickJ.data.provider === jView.id
-      && init1.harness === 'jcode' && /^fakej-/.test(init1.session_id || '') && /jcode-answer model=claude-haiku-5-5 provider=viberoller/.test(t1) && /resume=no/.test(t1) && /overlay:yes/.test(t1) && /MCP:\{"ok":true/.test(t1)
+      && init1.harness === 'jcode' && /^fakej-/.test(init1.session_id || '') && /jcode-answer model=claude-haiku-5-5 provider=viberoller/.test(t1) && /resume=no/.test(t1) && /overlay:yes/.test(t1) && /laws:yes/.test(t1) && /MCP:\{"ok":true/.test(t1)
       && toolUse && toolRes && res1.is_error === false && res1.harness === 'jcode' && done1.code === 0
       && /resume=yes/.test(t2) && resF.is_error === true && /fake failure/.test(resF.result || '') && doneF.code === 1
       && jMcp.mcpServers && jMcp.mcpServers.pc && jMcp.mcpServers.board && jMcp.mcpServers.team && /Worktree law/.test(jOverlay)
@@ -6163,9 +6163,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // R662: a personal rule is its owner's own: nobody else sees it and only their runs get it
     { const made = await save(U, { kind: 'knowledge', scope: 'person', title: 'R662 mine', text: 'R662 personal text' }); const id = made.data.id;
       const other = await rulesOf(D), read = await call('/api/rules/read?id=' + id, D);
-      const runs = [(await ruleRun(U, { has: ['R662 personal text'] })).has?.['R662 personal text'], (await ruleRun(D, { has: ['R662 personal text'] })).has?.['R662 personal text']];
+      // knowledge is in the prompt as an index line (its id and title, T-398); its text comes with a message it matters for
+      const line = `[${id}] R662 mine`;
+      const runs = [(await ruleRun(U, { has: [line] })).has?.[line], (await ruleRun(D, { has: [line] })).has?.[line]];
       const steal = await save(D, { id, text: 'taken over' });
-      check('R662', 'a personal rule or piece of knowledge is its owner\'s own (T-396): anyone may keep their own without an editor, nobody else sees it on the Rules page or can read or change it (404), and only the owner\'s runs are given it',
+      check('R662', 'a personal rule or piece of knowledge is its owner\'s own (T-396): anyone may keep their own without an editor, nobody else sees it on the Rules page or can read or change it (404), and only the owner\'s runs are given it (a piece of knowledge as its index line)',
         made.status === 200 && made.data.owner === 't-user' && !(other.rules || []).some((r) => r.id === id) && read.status === 404 && steal.status === 404 && runs[0] === true && runs[1] === false,
         `saved ${made.status} owner ${made.data.owner} · listed for mills ${(other.rules || []).some((r) => r.id === id)} · read by mills ${read.status} · changed by mills ${steal.status} · in t-user's run ${runs[0]}, in mills' run ${runs[1]}`); }
     // R663: the AI proposes; its person sees the approve pop-up in that session; nothing applies until an editor approves, who may switch the scope
@@ -6207,16 +6209,69 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       check('R665', 'Claude\'s private memory notes are brought into VibeRoller as proposals to review (T-396): only an admin may import them (they are files on the hub\'s machine: mills, an editor, 403), the index MEMORY.md is skipped, a "feedback" note becomes a personal rule of the admin, a "project" note knowledge of the project, nothing applies until it is approved, and a note is proposed once',
         refused === 403 && first.length === 2 && fb.kind === 'rule' && fb.scope === 'person' && fb.state === 'open' && fact.kind === 'knowledge' && fact.scope === 'project' && fact.project === 'VibeRoller' && again.length === 0,
         `mills ${refused} · first import ${first.length}: ${first.map((p) => p.kind + '/' + p.scope).join(', ')} · again ${again.length}`); }
+    // R668: outside Work (T-397): Jcode PGM signed in with `hub login` (a device token) reads what a Work run of its person is
+    // told, and proposes as an AI under its own name
+    { const s = await call('/api/device/start', null, { client: 'jcodepgm', device: 'r668 laptop' });
+      await call('/api/device/approve', U, { userCode: s.data.userCode });
+      const got = (await call('/api/device/poll', null, { deviceCode: s.data.deviceCode })).data, tok = got.token;
+      const pr = await call('/api/rules/prompt?project=VibeRoller', tok);
+      const prop = await call('/api/rules/propose', tok, { kind: 'knowledge', scope: 'team', title: 'R668 from jcode', text: 'R668 text', why: 'learned it', agent: 'Jcode PGM' });
+      const anon = await call('/api/rules/prompt', null);
+      const gone = await call('/api/devices/revoke', tok, { id: got.deviceId }); // the device leaves t-user's list again (R237 counts it)
+      check('R668', 'Jcode PGM outside Work gets the team\'s rules too (T-397): with its `hub login` device token GET /api/rules/prompt?project= answers what a Work run of that person in that project is told (the team laws, and their own personal rule), POST /api/rules/propose with agent "Jcode PGM" records an AI\'s proposal by "<name> · Jcode PGM" that waits for a person; without a sign-in nothing (401)',
+        pr.status === 200 && /Worktree law/.test(pr.data.team || '') && /R662 mine/.test(pr.data.scoped || '') && prop.status === 200 && prop.data.ai === true && / · Jcode PGM$/.test(prop.data.by || '') && prop.data.state === 'open' && anon.status === 401 && gone.status === 200,
+        `prompt ${pr.status}: team ${(pr.data.team || '').length} chars, scoped has the personal one ${/R662 mine/.test(pr.data.scoped || '')} · proposal ${prop.status} by ${prop.data.by} ai ${prop.data.ai} ${prop.data.state} · signed out ${anon.status} · device revoked ${gone.status}`); }
+    // R669 (T-398): memory is off, so the rules are always read: every kind of session gets the team laws and the person's own rules
+    { const planner = (await call('/api/work/sessions/new', U, { title: 'r669 planner', background: true, mode: 'planner' })).data.id;
+      const none = (await call('/api/work/sessions/new', U, { title: 'r669 none', background: true, none: true })).data.id;
+      const want = ['Team laws (VibeRoller Rules', 'R664 personal wish'];
+      const seen = {};
+      for (const [what, sid] of [['main', ''], ['planner', planner], ['no project', none]]) {
+        const r = await ruleRun(U, { has: want }, sid ? { session: sid } : {});
+        seen[what] = want.every((t) => r.has && r.has[t]) && r.noMemory === '1';
+      }
+      for (const sid of [planner, none]) if (sid) await call('/api/work/sessions/delete', U, { id: sid });
+      check('R669', 'memory is off, so the rules are always read (T-398): a run in the main session, in a planner session and in a session with no project each has the team laws and the person\'s own rules in its prompt, and Claude Code\'s private memory off',
+        seen.main === true && seen.planner === true && seen['no project'] === true, JSON.stringify(seen)); }
+    // R670 (T-398): the knowledge that matters for a message comes with it, looked up for it; nothing for an unrelated one
+    { const k = (await save(D, { kind: 'knowledge', scope: 'team', title: 'R670 Frobnicator calibration', text: 'The frobnicator is calibrated every Tuesday by the night shift; log it in the calibration book.' })).data;
+      // the spec line has no words of its own to match ({"lookup":1}); the question is the message's second line
+      const ask = async (question) => { const r = await chat(U, 'RULETOOL {"lookup":1}\n' + question); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); try { return JSON.parse(t.slice(5)).looked || {}; } catch { return {}; } };
+      const got = await ask('When do we calibrate the frobnicator, and who does it?');
+      const got2 = await ask('zebra pineapple quantum yodel');
+      const idx = (await ruleRun(U, { has: ['R670 Frobnicator calibration', 'calibrated every Tuesday'] })).has || {};
+      check('R670', 'knowledge comes with the message it matters for (T-398): a question about the frobnicator is given the team\'s piece of knowledge about it ("[Knowledge looked up for this message …]" naming it) in the turn, an unrelated message is given nothing, and the prompt itself holds the piece\'s title in the knowledge index but not its text (the cached prompt stays the same)',
+        got.block === true && (got.ids || []).includes(k.id) && got2.block === false && idx['R670 Frobnicator calibration'] === true && idx['calibrated every Tuesday'] === false,
+        `asked: ${JSON.stringify(got)} (the piece ${k.id}) · unrelated: ${JSON.stringify(got2)} · the prompt: ${JSON.stringify(idx)}`); }
+    // R671 (T-398): the lookup searches the vault (its Obsidian structure) and the team notes too
+    { const vault = path.join(SCRATCH, 'projects', 'PsyGraphMedia-Vault', '_repo');
+      const put = (rel, text) => { const f = path.join(vault, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+      put('Concepts/Used/Quasar drive.md', '---\ntype: concept\ntitle: Quasar drive\naliases: [QD]\ntags:\n  - type/concept\n---\n\n# Quasar drive\n\nThe quasar drive spins the [[Hyperflux coil]] to move the station.\n');
+      put('Concepts/Used/Hyperflux coil.md', '---\ntype: concept\ntitle: Hyperflux coil\n---\n\n# Hyperflux coil\n\nReplace the coil every 300 hours of running; the spare is in bay 4.\n');
+      put('Templates/Concept.md', '---\ntype: concept\n---\n# Quasar drive template\n');
+      await call('/api/notes/write', U, { path: 'r671/plan.md', text: '# Zephyr migration\n\nThe zephyr migration is planned for spring.\n' });
+      await save(D, { kind: 'knowledge', scope: 'team', title: 'R671 bump', text: 'nothing much' }); // a store change: the next lookup rebuilds the index (the vault and notes are re-read every 30 s anyway)
+      const q = async (tok, query) => (await call('/api/knowledge/search?q=' + encodeURIComponent(query), tok)).data.hits || [];
+      const typo = await q(U, 'quasr drvie'), coil = await q(U, 'quasar drive'), note = await q(U, 'zephyr migration'), tmpl = await q(U, 'quasar drive template');
+      const read = await call('/api/knowledge/read?id=' + encodeURIComponent('vault:Concepts/Used/Hyperflux coil.md'), U);
+      const mine = await q(U, 'R662 mine personal'), theirs = await q(D, 'R662 mine personal');
+      const run = await ruleRun(U, { calls: [{ name: 'knowledge_search', args: { q: 'hyperflux coil spare' } }, { name: 'knowledge_read', args: { id: 'notes:r671/plan.md' } }] });
+      const [rs, rr] = (run.results || []).map((x) => x || {});
+      check('R671', 'the lookup searches the PsyGraphMedia-Vault and the team notes too (T-398): a typo still finds the vault\'s note, a hit lifts the note it [[links]] to, the vault\'s templates are not searched, a team note is found by its words, knowledge_read gives a whole document, a personal piece of knowledge is found by its owner only, and a run has knowledge_search / knowledge_read',
+        (typo[0] || {}).id === 'vault:Concepts/Used/Quasar drive.md' && coil.some((h) => h.id === 'vault:Concepts/Used/Hyperflux coil.md') && !tmpl.some((h) => /Templates\//.test(h.id))
+        && (note[0] || {}).id === 'notes:r671/plan.md' && read.status === 200 && /bay 4/.test(read.data.text || '') && mine.some((h) => h.title === 'R662 mine') && !theirs.some((h) => h.title === 'R662 mine')
+        && rs.ok === true && (rs.result.hits || []).some((h) => /Hyperflux coil/.test(h.title)) && rr.ok === true && /spring/.test(rr.result.text || ''),
+        `typo → ${(typo[0] || {}).id} · quasar → ${coil.map((h) => h.id).join(', ')} · template hits ${tmpl.filter((h) => /Templates\//.test(h.id)).length} · zephyr → ${(note[0] || {}).id} · read ${read.status} · mine ${mine.some((h) => h.title === 'R662 mine')} theirs ${theirs.some((h) => h.title === 'R662 mine')} · run: search ${rs.ok} read ${rr.ok}`); }
     // R666: [static] the tools are offered by both MCP servers, and the page has the Rules screen and the pop-up
     { const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
       const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
       const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-      const want = ['rules_list', 'rules_read', 'rules_propose'];
+      const want = ['rules_list', 'rules_read', 'rules_propose', 'knowledge_search', 'knowledge_read'];
       check('R666', '[static] the rules tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Rules screen (rules.js, cached by the service worker) and shows the bridge_rule pop-up (T-396)',
         want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
         `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const askOnce = async (msg, after) => { let q = null; const seen = {};

@@ -291,8 +291,10 @@ impl Rules {
         Ok(p)
     }
 
-    /// What a run of `user` in `project` is given: the team's rules and knowledge (the same for everyone, so a
-    /// provider's prompt cache can hit), and the project's and the person's own. `None` when the store has no team
+    /// What a run of `user` in `project` is given: the team's rules in full and an index of its knowledge (the same for
+    /// everyone, so a provider's prompt cache can hit), and the project's and the person's own. Rules are always read
+    /// whole; knowledge can grow large, so the prompt names each piece (id and title) and its text comes with a
+    /// message it matters for (the hub's lookup, T-398) or with `knowledge_read`. `None` when the store has no team
     /// rules at all (the caller then keeps its LAWS.md fallback).
     pub fn prompt(&self, user: &str, project: &str) -> (Option<String>, String) {
         let d = self.lock();
@@ -305,25 +307,40 @@ impl Rules {
             for r in rs { out.push_str(&format!("\n## {} [{}]\n\n{}\n", s(r, "title"), s(r, "id"), r["text"].as_str().unwrap_or("").trim())); }
             out
         };
+        let index = |head: &str, rs: &[&Value]| -> String {
+            if rs.is_empty() { return String::new(); }
+            let mut out = format!("# {head}\n\n");
+            for r in rs { out.push_str(&format!("- [{}] {}\n", s(r, "id"), s(r, "title"))); }
+            out
+        };
         let team_rules = pick("rule", "team", &|_| true);
         let team = if team_rules.is_empty() { None } else {
             let head = "Team laws (VibeRoller Rules: the team manages them on the Rules page; rules_list / rules_read show them, rules_propose proposes a change, a person approves it)";
-            Some([block(head, &team_rules), block("Team knowledge", &pick("knowledge", "team", &|_| true))].into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n"))
+            Some([block(head, &team_rules), index("Team knowledge (an index: the text of a piece comes with a message it matters for, or with knowledge_read; knowledge_search looks through it, the vault and the team notes)", &pick("knowledge", "team", &|_| true))].into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n"))
         };
         let in_project = |r: &Value| !project.is_empty() && r["project"].as_str().map(|p| p.eq_ignore_ascii_case(project)).unwrap_or(false);
         let mine = |r: &Value| r["owner"] == json!(user);
         let scoped = [
             block(&format!("Rules of the project {project}"), &pick("rule", "project", &in_project)),
-            block(&format!("Knowledge of the project {project}"), &pick("knowledge", "project", &in_project)),
+            index(&format!("Knowledge of the project {project} (an index, as above)"), &pick("knowledge", "project", &in_project)),
             block(&format!("{user}'s own rules (personal: only their runs get them)"), &pick("rule", "person", &mine)),
-            block(&format!("{user}'s own knowledge"), &pick("knowledge", "person", &mine)),
+            index(&format!("{user}'s own knowledge (an index, as above)"), &pick("knowledge", "person", &mine)),
         ].into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n");
         (team, scoped)
     }
     /// The team laws as one markdown file (the record kept in the repo: LAWS.md).
     pub fn export_markdown(&self) -> String {
-        let (team, _) = self.prompt("", "");
-        team.unwrap_or_default()
+        let d = self.lock();
+        let mut laws: Vec<&Value> = d["rules"].as_object().map(|m| m.values().filter(|r| !r["deleted"].as_bool().unwrap_or(false) && r["kind"] == json!("rule") && r["scope"] == json!("team")).collect()).unwrap_or_default();
+        laws.sort_by(|a, b| a["order"].as_f64().unwrap_or(0.0).total_cmp(&b["order"].as_f64().unwrap_or(0.0)));
+        let mut out = "# VibeRoller team laws\n".to_string();
+        for r in laws { out.push_str(&format!("\n## {}\n\n{}\n", s(r, "title"), r["text"].as_str().unwrap_or("").trim())); }
+        out
+    }
+    /// Every live piece of knowledge and every live rule (with who may see it: `owner` for a personal one), for the
+    /// lookup's index (T-398).
+    pub fn entries(&self) -> Vec<Value> {
+        self.lock()["rules"].as_object().map(|m| m.values().filter(|r| !r["deleted"].as_bool().unwrap_or(false)).map(|r| json!({ "id": r["id"], "kind": r["kind"], "scope": r["scope"], "project": r["project"], "owner": r["owner"], "title": r["title"], "text": r["text"] })).collect()).unwrap_or_default()
     }
 
     /// Claude Code's private memory notes (`*.md` with a front matter of name / description / metadata.type) as
@@ -487,7 +504,10 @@ mod tests {
         assert_eq!(mine["owner"], "bob");
         assert!(r.list("ann", &json!({})).iter().all(|x| x["owner"] != "bob"));
         assert_eq!(r.get("ann", mine["id"].as_str().unwrap()).unwrap_err().status, 404);
-        assert!(r.prompt("bob", "").1.contains("Bob uses vim.") && !r.prompt("ann", "").1.contains("vim"));
+        // knowledge is an index in the prompt (its text comes with the messages it matters for, T-398)
+        let bobs = r.prompt("bob", "").1;
+        assert!(bobs.contains(&format!("- [{}] My editor", mine["id"].as_str().unwrap())) && !bobs.contains("Bob uses vim."), "{bobs}");
+        assert!(!r.prompt("ann", "").1.contains("My editor"));
         // a change on a stale copy is refused; history keeps every version and brings one back
         r.put(&who("mills", true, false), &id, draft("", "", "", "Never deploy on Fridays or weekends."), "weekends too", Some(1)).unwrap();
         assert_eq!(r.put(&who("gee", true, false), &id, draft("", "", "", "x"), "", Some(1)).unwrap_err().status, 409);

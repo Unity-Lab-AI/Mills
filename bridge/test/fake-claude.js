@@ -96,7 +96,12 @@ process.stdin.on('end', async () => {
     }
     const sys = opt('--append-system-prompt') || '';
     const has = Object.fromEntries((spec.has || []).map((t) => [t, sys.includes(t)]));
-    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'RULE:' + JSON.stringify({ results, has, noMemory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || '' }) }] } });
+    // T-398: which texts the turn itself carries (the knowledge looked up for the message travels with it)
+    const turn = input.slice(input.indexOf('\n') + 1 || input.length); // not the spec line itself
+    const inputHas = Object.fromEntries((spec.inputHas || []).map((t) => [t, turn.includes(t)]));
+    // "lookup": whether the turn came with a knowledge lookup at all (a spec without words of its own to match)
+    const looked = spec.lookup ? { block: turn.includes('[Knowledge looked up for this message'), ids: [...turn.matchAll(/\n- \[([^\]]+)\] /g)].map((m) => m[1]) } : undefined;
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'RULE:' + JSON.stringify({ results, has, inputHas, looked, noMemory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || '' }) }] } });
   }
   // "PLANDRAFT" (T-279): a planner run shows a draft through the team relay's plan_draft and prints the result (the hub writes it once approved).
   // "PLANTOPIC=<word>" names the plan; "PLANCHANGE=T-n" adds a change to that existing task (tied to the 1st parent when "PLANCHANGEPARENT");

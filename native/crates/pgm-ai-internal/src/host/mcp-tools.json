@@ -1444,6 +1444,55 @@
    }
   },
   {
+   "name": "knowledge_search",
+   "description": "Look something up in what the team knows: the team's knowledge (VibeRoller's Rules page), the rules, the PsyGraphMedia-Vault (projects, libraries, concepts, decisions, tasks, changelogs) and the team notes. A lookup by keywords (typos forgiven), by meaning and through the vault's [[links]], best first, each hit with its id, where it is, its best passage and why it matched. Use it before you guess about the team's projects, decisions or ways of working.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string",
+      "description": "What to look for, in words (a question is fine)."
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many hits (default 8, at most 20)."
+     },
+     "sources": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "knowledge",
+        "rules",
+        "vault",
+        "notes"
+       ]
+      },
+      "description": "Only these sources (default: all): knowledge = the team's knowledge (Rules page), rules = the rules, vault = the PsyGraphMedia-Vault, notes = the team notes."
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "knowledge_read",
+   "description": "One document from the knowledge lookup whole: a vault note, a team note, a rule or a piece of knowledge, by the id knowledge_search (or a [Knowledge looked up …] block) gave.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "e.g. vault:Concepts/Used/End-to-end encryption.md, notes:plans/dev-hub.md, R-1a2b3c"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
    "name": "re_start",
    "description": "Start your own throw-away RE container: a fresh copy of the pre-set-up base image (REA, Ghidra, JDK, Frida, LLDB, ADB, process capture), used for reverse engineering, running untrusted samples and risky analysis. Anyone may start one, no approval. At most 3 run at once on the hub; more wait in a queue (state queued, poll re_status). No network unless network is true. Data goes in with re_put (/work/in) and out with re_get (/work/out). It stays until you call re_stop, which deletes it and its files entirely: always stop it when the work is done.",
    "inputSchema": {

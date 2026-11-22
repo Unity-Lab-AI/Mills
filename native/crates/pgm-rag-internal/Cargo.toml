@@ -1,0 +1,13 @@
+[package]
+name = "pgm-rag-internal"
+description = "PGM_Rag_Internal (PsyGraphMediaRetrievalInternal): looking things up in a team's own knowledge without a language model: Obsidian-style notes (front-matter, headings, wiki links, tags), BM25F, typo matching, latent semantic analysis, rank fusion, the link graph, a relevance floor, MMR, snippets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

@@ -505,7 +505,7 @@ impl Work {
         if self.forgejo_rec(u).map(|r| !s(&r, "token").is_empty()).unwrap_or(false) { parts.push(format!("Forgejo ({}): {name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).", self.forgejo_url())); }
         parts.push("Reverse engineering: re_start gives you a throw-away container with REA and the RE tools; its answer says what to call next. Stop it with re_stop when done.".into());
         parts.push("Team notes (markdown files in folders, shared by everyone): notes_list (with a search), notes_read, notes_write (path like \"plans/next-week.md\"; whole text), notes_delete (only when asked). Good for plans, meeting notes, decisions, how-tos.".into());
-        parts.push(format!("Rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): the team laws, this project's rules and {name}'s own rules in this prompt come from there, each with its id ([R-…]). rules_list / rules_read show them (with their history), and the open proposals. When {name} asks you to remember something, sets a rule, corrects how you work, or you learn something the team should keep (a fact, a how-to), propose it with rules_propose (action add / change / remove; kind rule or knowledge; scope team, project or person; a one-line title, the text, why). {name} gets an approve pop-up and may switch its scope; it applies only once a person approves it. Never keep rules in a private memory or a file of your own: nobody else would see them."));
+        parts.push(format!("Rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): the team laws, this project's rules and {name}'s own rules in this prompt come from there, each with its id ([R-…]). rules_list / rules_read show them (with their history), and the open proposals. When {name} asks you to remember something, sets a rule, corrects how you work, or you learn something the team should keep (a fact, a how-to), propose it with rules_propose (action add / change / remove; kind rule or knowledge; scope team, project or person; a one-line title, the text, why). {name} gets an approve pop-up and may switch its scope; it applies only once a person approves it. Never keep rules in a private memory or a file of your own: nobody else would see them. The rules are in this prompt whole; knowledge is listed by id and title (an index), and the pieces that matter for a message come with it, looked up by VibeRoller (\"[Knowledge looked up for this message …]\": the team's knowledge, the PsyGraphMedia-Vault, the team notes). knowledge_search looks for more in all three, knowledge_read gives a whole document by its id; look things up before you guess."));
         parts.push(format!("The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as \"{name} · Claude\", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about."));
         parts.push(agents_rules(name));
         vec![
@@ -1068,6 +1068,9 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
 
 ---
 {ctx}") };
+        // T-398: the knowledge that matters for this message comes along, as with every other engine
+        let looked = hub.knowledge_for_turn(&a.username, &wd.project, &message);
+        let text = if looked.is_empty() { text } else { format!("{text}\n\n{looked}") };
         // target "server" = continue on the server even while jcode on the person's computer has it (it hands its work over first)
         let target = if s(&b, "target") == "server" { "server" } else { "auto" };
         return crate::pgm_work::chat(hub, a, &sx, &prov, &state_model0, &wd, &text, target, fb_line.as_deref(), &test_started_by(&b).unwrap_or_else(|| a.username.clone()), srv).await;
@@ -1085,6 +1088,9 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let text = wm["text"].as_str().unwrap_or(&message).to_string();
     let mut input = if context.is_empty() { text } else { format!("{text}\n\n---\n{context}") };
     { let note = w.fresh_note(a, &wd); if !note.is_empty() { input.push_str("\n\n"); input.push_str(&note); } }
+    // T-398: the knowledge that matters for this message (the team's, the vault's, the team notes'), looked up for it;
+    // it travels with the turn, so the cached system prompt stays the same
+    { let looked = hub.knowledge_for_turn(&a.username, &wd.project, &message); if !looked.is_empty() { input.push_str("\n\n"); input.push_str(&looked); } }
     if !source.is_empty() { ai.usage.note_activity(&source); }
     let (tx, rx) = mpsc::unbounded_channel();
     let run_id = pgm_core_internal::crypto::random_hex(8);
@@ -1250,6 +1256,10 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
         if name.starts_with("notes_") { return hub.notes_tool(&name, &args, &hub.name_of(account)); }
         if name.starts_with("re_") { return hub.re_tool(&name, &args, &a).await; } // T-303: the RE containers
         if name.starts_with("rules_") { return w.rules(hub, &a, b, &name, &args); } // T-396: the team's rules and knowledge
+        if name.starts_with("knowledge_") { // T-398: the knowledge lookup (the team's knowledge, the vault, the team notes)
+            let project = sessions::resolve(&a, &s(b, "session")).and_then(|sx| w.session_wt(&a, &sx).ok()).map(|wd| wd.project).unwrap_or_default();
+            return hub.knowledge_tool(&name, &args, &a, &project);
+        }
         match name.as_str() {
             "ask_user" => return w.ask(&a, b, &args).await, // T-245: a question series for the person of the run
             "plan_draft" => return w.plan_draft(&a, b, &args).await, // T-279: the planner's draft; the hub writes it once the person approved
@@ -2099,6 +2109,32 @@ mod tests {
             assert_eq!(p, w.system_prompt(&a, &wd, Some(&planner_rules(note))));
         }
         assert!(!planner_rules("a\n## 7. x\nsecret").contains("secret"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    /// T-398 (memory is off, so the rules must always be read): whatever the session (a project, VibeRoller itself, no
+    /// project, a planner), the prompt carries the team laws whole in place of LAWS.md and the project's and the
+    /// person's own rules after them; the prompt is still the same bytes when built again.
+    #[test]
+    fn every_kind_of_session_is_given_the_teams_rules_whole_and_the_persons_own() {
+        let (w, _) = work_here();
+        let tmp = std::env::temp_dir().join(format!("vr-prompt-rules-{}", std::process::id())); let _ = std::fs::create_dir_all(&tmp);
+        let a = Account { username: "sponge".into(), dir: tmp.clone(), admin: false, display: "Sponge".into() };
+        let rules = (Some("# Team laws (VibeRoller Rules …)\n\n## Worktree law [R-1]\n\nCheck first, always.".to_string()), "# sponge's own rules\n\n## Short [R-2]\n\nBe brief.".to_string());
+        let mut none = wt(false, &tmp); none.project = NO_PROJECT.into();
+        let planner = planner_rules("");
+        for (what, wd, plan) in [("a project", wt(false, &tmp), None), ("VibeRoller", wt(true, &tmp), None), ("no project", none, None), ("a planner", wt(true, &tmp), Some(planner.as_str()))] {
+            let segs = w.system_segments_with(&a, &wd, plan, &rules);
+            let laws = segs.iter().find(|s| s.id == "4-laws").unwrap_or_else(|| panic!("{what}: no laws segment"));
+            assert_eq!(laws.text, rules.0.clone().unwrap(), "{what}: the store's laws stand in for LAWS.md");
+            let own = segs.iter().find(|s| s.id == "5-rules").unwrap_or_else(|| panic!("{what}: no own rules"));
+            assert!(own.text.contains("Be brief.") && matches!(own.class, Class::Session), "{what}");
+            assert!(lint_segments(&segs).is_empty(), "{what}");
+            assert_eq!(render_prompt(&segs), w.system_prompt_with(&a, &wd, plan, &rules), "{what}: the same bytes");
+        }
+        // without rules in the store (an older hub's data, the JavaScript fallback), LAWS.md stays
+        let segs = w.system_segments_with(&a, &wt(true, &tmp), None, &(None, String::new()));
+        assert_eq!(segs.iter().find(|s| s.id == "4-laws").map(|s| s.text.clone()), Some(w.hub_laws()));
+        assert!(!segs.iter().any(|s| s.id == "5-rules"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
     #[test]
