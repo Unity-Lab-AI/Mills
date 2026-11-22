@@ -29,12 +29,12 @@ pub mod spend;
 pub mod tier;
 pub mod windows;
 
-pub use attempts::{next_attempt, Attempt, AttemptOutcome, NextStep, Timeline, Unit};
+pub use attempts::{next_attempt, Attempt, AttemptOrigin, AttemptOutcome, NextStep, Timeline, Unit};
 pub use catalog::{
     correct_context_window, is_local_provider, is_media_model, prove_free, CatalogEntry,
 };
 pub use dispatch::{DispatchError, Plan};
-pub use local::{local_roster, merge_local, LocalModel, LocalRoster};
+pub use local::{local_roster, merge_local, LocalModel, LocalRoster, LocalWorkerInfo, WindowProvenance};
 pub use windows::{apply_catalog_windows, ProviderCatalog, WindowReport};
 pub use route_error::{classify_route_error, needs_context_at_least, RouteError};
 pub use spend::{cost_micros, SpendLedger, Usage, WorkerSpend};

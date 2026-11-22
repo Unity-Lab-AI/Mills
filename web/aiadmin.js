@@ -19,6 +19,36 @@ const AIADMIN = (() => {
     $id('agHosts').hidden = !see;
     if (see) loadGlobal(manage);
     renderSource(); renderProviders(); renderOrBudget(); renderHosts(); // yours: the page's own (index.html)
+    renderCache(manage);
+  }
+
+  // ── Prompt cache over time (T-400): GET /api/cache-stats?by=&days=&team=1 (team: admins; an older hub: a 404 → hidden) ──
+  const CACHE = { by: 'engine', days: 7, team: false };
+  async function renderCache(canTeam) {
+    const box = $id('cacheBox'), sg = $id('sgCache'); if (!box) return;
+    let d; try { d = await json('/api/cache-stats?by=' + CACHE.by + '&days=' + CACHE.days + (CACHE.team ? '&team=1' : '')); } catch { if (sg) sg.hidden = true; return; }
+    if (sg) sg.hidden = false;
+    box.textContent = '';
+    const bar = mk('div', 'row');
+    const pick = (label, opts, key) => { const s = mk('select'); s.setAttribute('aria-label', label); for (const [v, t] of opts) { const o = mk('option', '', t); o.value = String(v); s.append(o); } s.value = String(CACHE[key]); s.onchange = () => { CACHE[key] = key === 'days' ? Number(s.value) : s.value; renderCache(canTeam); }; return s; };
+    bar.append(pick('Group by', [['engine', 'By engine'], ['model', 'By model'], ['session', 'By session'], ['day', 'By day'], ['person', 'By person']], 'by'), pick('Days', [[1, 'Last day'], [7, 'Last 7 days'], [30, 'Last 30 days']], 'days'));
+    // the hub shows the team's only to an admin (d.team says what came back)
+    if (canTeam) { const l = mk('label'), cb = mk('input'); cb.type = 'checkbox'; cb.checked = CACHE.team; cb.onchange = () => { CACHE.team = cb.checked; renderCache(canTeam); }; l.append(cb, ' The whole team'); bar.append(l); }
+    box.append(bar);
+    const pct = (x) => (100 * (x || 0)).toFixed(1) + ' %', n = (x) => Math.round(x || 0).toLocaleString();
+    const kw = (k) => (k.net >= 0 ? '+' : '') + n(k.net) + (k.pings ? ' (' + k.pings + ' pings)' : '');
+    const a = d.all || {};
+    box.append(mk('div', 'status', (a.turns ? `${n(a.turns)} requests in ${n(a.sessions)} sessions: ${pct(a.hit_ratio)} read from the cache, ${pct(a.write_share)} written to it, output ${pct(a.output_share)} of the cost; ${n(a.cost_per_turn)} per request (without a cache: ${n(a.turns ? a.uncached / a.turns : 0)}); ${n(a.expiries)} expiries.` : 'No requests in these days yet.') + (d.team ? ' (the whole team)' : '')));
+    if (!a.turns) return;
+    const t = mk('table', 'apiTable'), head = mk('tr');
+    for (const h of [d.by, 'requests', 'from cache', 'written', 'per request', 'pauses <1m / 1-5 / 5-15 / 15-60 / >1h', 'expiries', 'keep-warm always', 'keep-warm rule']) head.append(mk('th', '', h));
+    t.append(head);
+    for (const g of d.groups || []) {
+      const s = g.stats, tr = mk('tr');
+      for (const v of [g.key, n(s.turns), pct(s.hit_ratio), pct(s.write_share), n(s.cost_per_turn), (s.gaps || []).join(' / '), n(s.expiries), kw(s.keep_warm_always), kw(s.keep_warm_rule)]) tr.append(mk('td', '', v));
+      t.append(tr);
+    }
+    box.append(t);
   }
   async function loadGlobal(manage) {
     let d; try { d = await json('/api/admin/ai'); } catch (e) { d = { error: e.message }; }

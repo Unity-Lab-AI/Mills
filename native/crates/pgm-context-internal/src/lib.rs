@@ -35,6 +35,7 @@
 //! Each arrives behind a switch with the ledger measuring it first.
 
 pub mod assembly;
+pub mod cachestats;
 pub mod ledger;
 pub mod replay;
 pub mod repomap;

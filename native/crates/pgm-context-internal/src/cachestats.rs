@@ -1,0 +1,292 @@
+//! The cache view over time (VibeRoller T-400, phase 0 of plans/pgm-cache-proxy.md): real turns on a timeline (when,
+//! whose, which session, which engine, which model, what the usage was), summed per session / person / team / engine,
+//! with what the cost model of the plan (§ 2) needs:
+//! - hit ratio = read / (paid + read + write), write share, output share, effective cost per turn;
+//! - the idle gaps between a session's requests, and how many of them outlived the cache's TTL (an expiry: the next
+//!   turn writes the prefix again);
+//! - keep-warm, simulated on the same timeline: never, always (one ping per TTL, at most `max_pings`), and the plan's
+//!   rule (ping only while the chance that the next request comes within one more TTL is above αr / (αw − αr), the
+//!   chance learned from the group's own gaps).
+//!
+//! Costs are in input-token equivalents (what the tokens would cost at the full input price) unless a row brings its
+//! own prices. The prompt-text simulator ([`crate::simulate`]) answers "what would this prompt cache"; this answers
+//! "what did our traffic cache, and what would keep-warm have changed".
+use crate::ledger::Usage;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// One answered request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub at_ms: u64,
+    /// The person (an account name); empty when unknown.
+    pub person: String,
+    /// The conversation; idle gaps are measured within it. Empty: one request on its own.
+    pub session: String,
+    /// What made the request: `work-claude`, `work-jcode`, `hub`, `gateway`, `pgm-server`, `jcode` …
+    pub engine: String,
+    pub model: String,
+    pub usage: Usage,
+    /// The cost in USD when the provider said it (OpenRouter's `usage.cost`).
+    pub usd: Option<f64>,
+}
+
+impl Row {
+    /// A ledger turn (Jcode PGM's `context/ledger.jsonl`) as a row: the provider is its engine.
+    pub fn from_turn(t: &crate::ledger::Turn) -> Row {
+        Row { at_ms: t.at_ms, person: t.account.clone(), session: t.session.clone(), engine: t.provider.clone(), model: t.model.clone(), usage: t.usage.clone(), usd: None }
+    }
+}
+
+/// The price multipliers of a model's cache, relative to its own input price: write αw, read αr, and output ρ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rates { pub write: f64, pub read: f64, pub output: f64 }
+
+impl Rates {
+    /// The published multipliers by family when nothing better is known (the hub passes the catalogue's own).
+    pub fn for_model(model: &str) -> Rates {
+        let m = model.to_ascii_lowercase();
+        if m.contains("claude") { Rates { write: 1.25, read: 0.10, output: 5.0 } }
+        else if m.contains("deepseek") { Rates { write: 1.0, read: 0.10, output: 2.0 } }
+        else if m.contains("gemini") { Rates { write: 1.0, read: 0.25, output: 4.0 } }
+        else if m.contains("gpt") || m.contains("openai/o") || m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()) { Rates { write: 1.0, read: 0.50, output: 4.0 } }
+        else { Rates { write: 1.0, read: 0.25, output: 4.0 } }
+    }
+    /// The keep-warm threshold of the plan: a ping pays when the next request comes within one more TTL with a chance
+    /// above this. None when keeping warm can never pay (reading costs as much as writing).
+    pub fn ping_threshold(&self) -> Option<f64> { (self.write > self.read).then(|| self.read / (self.write - self.read)) }
+    /// One turn's cost in input-token equivalents.
+    pub fn cost(&self, u: &Usage) -> f64 { u.input as f64 + self.read * u.cache_read as f64 + self.write * u.cache_write as f64 + self.output * u.output as f64 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Opts {
+    /// How long an unused prefix stays cached (Anthropic's default: 5 minutes).
+    pub ttl_ms: u64,
+    /// The hard ceiling on pings per idle gap (the write-up's N < αw / αr: 12 for Anthropic's 5 minutes).
+    pub max_pings: u32,
+}
+impl Default for Opts { fn default() -> Opts { Opts { ttl_ms: 300_000, max_pings: 12 } } }
+
+/// Idle gaps between a session's requests, by length: < 1 min, 1–5 min, 5–15 min, 15–60 min, > 1 h.
+pub const GAP_BUCKETS: [&str; 5] = ["<1m", "1-5m", "5-15m", "15-60m", ">1h"];
+fn bucket(gap_ms: u64) -> usize { match gap_ms { g if g < 60_000 => 0, g if g < 300_000 => 1, g if g < 900_000 => 2, g if g < 3_600_000 => 3, _ => 4 } }
+
+/// What one keep-warm policy would have done on the timeline.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeepWarm {
+    pub pings: u64,
+    /// The pings' cost (each reads the prefix once).
+    pub ping_cost: f64,
+    /// Expiries the pings prevented, and what those rewrites would have cost above a read.
+    pub saved_expiries: u64,
+    pub saved: f64,
+    /// saved − ping_cost: above 0 the policy pays.
+    pub net: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    pub turns: u64,
+    pub sessions: u64,
+    pub usage: Usage,
+    pub hit_ratio: f64,
+    /// Written tokens / all input tokens.
+    pub write_share: f64,
+    /// Output's share of the cost.
+    pub output_share: f64,
+    /// The cost of all turns (input-token equivalents), and per turn.
+    pub cost: f64,
+    pub cost_per_turn: f64,
+    /// What the same turns would have cost with no cache at all; `cost / uncached` is what the cache leaves to pay.
+    pub uncached: f64,
+    /// USD where the provider said it.
+    pub usd: f64,
+    pub gaps: [u64; 5],
+    /// Gaps longer than the TTL, and what the rewrites after them cost above a read.
+    pub expiries: u64,
+    pub expiry_cost: f64,
+    pub keep_warm_always: KeepWarm,
+    pub keep_warm_rule: KeepWarm,
+}
+
+/// The chance, for each ping k = 1 … max, that the next request comes within one more TTL once the session has been
+/// idle k TTLs: from the gaps themselves (gaps longer than k·TTL that end before (k+1)·TTL, over gaps longer than k·TTL).
+pub fn arrival_odds(gaps_ms: &[u64], ttl_ms: u64, max_pings: u32) -> Vec<f64> {
+    (1..=max_pings as u64).map(|k| {
+        let past = gaps_ms.iter().filter(|g| **g > k * ttl_ms).count();
+        let soon = gaps_ms.iter().filter(|g| **g > k * ttl_ms && **g <= (k + 1) * ttl_ms).count();
+        if past == 0 { 0.0 } else { soon as f64 / past as f64 }
+    }).collect()
+}
+
+/// One idle gap under a policy that pings `n` times (at TTL, 2·TTL, …): the cache survives when the pings reach the next
+/// request. `l` is the prefix at stake, `rewrite` what the next turn wrote.
+fn play(gap: u64, ttl: u64, n: u32, l: f64, rewrite: f64, r: &Rates, kw: &mut KeepWarm) {
+    let needed = ((gap - 1) / ttl) as u32; // pings needed so that some ping lies within one TTL of the next request
+    let n = n.min(needed);
+    kw.pings += n as u64; kw.ping_cost += n as f64 * r.read * l;
+    if n == needed { kw.saved_expiries += 1; kw.saved += (r.write - r.read) * rewrite.min(l); }
+}
+
+/// The summary of a set of rows (gaps measured within each session, in time order).
+pub fn stats(rows: &[&Row], o: &Opts) -> Stats {
+    let mut s = Stats::default();
+    let mut by_session: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
+    for r in rows {
+        let rates = Rates::for_model(&r.model);
+        s.turns += 1; s.usage.add(&r.usage);
+        s.cost += rates.cost(&r.usage);
+        s.uncached += r.usage.total_input() as f64 + rates.output * r.usage.output as f64;
+        s.usd += r.usd.unwrap_or(0.0);
+        s.output_share += rates.output * r.usage.output as f64;
+        if !r.session.is_empty() { by_session.entry(r.session.as_str()).or_default().push(r); }
+    }
+    s.sessions = by_session.len() as u64;
+    let all_in = s.usage.total_input() as f64;
+    s.hit_ratio = s.usage.hit_ratio();
+    s.write_share = if all_in > 0.0 { s.usage.cache_write as f64 / all_in } else { 0.0 };
+    s.output_share = if s.cost > 0.0 { s.output_share / s.cost } else { 0.0 };
+    s.cost_per_turn = if s.turns > 0 { s.cost / s.turns as f64 } else { 0.0 };
+    // the gaps, then the policies on them (the rule's odds are learned from this group's own gaps)
+    let mut pairs: Vec<(u64, f64, f64, Rates)> = vec![]; // (gap, prefix at stake, what the next turn wrote, rates)
+    for turns in by_session.values_mut() {
+        turns.sort_by_key(|r| r.at_ms);
+        for w in turns.windows(2) {
+            let gap = w[1].at_ms.saturating_sub(w[0].at_ms);
+            s.gaps[bucket(gap)] += 1;
+            let l = (w[0].usage.cache_read + w[0].usage.cache_write) as f64;
+            pairs.push((gap, l, w[1].usage.cache_write as f64, Rates::for_model(&w[1].model)));
+        }
+    }
+    let gaps: Vec<u64> = pairs.iter().map(|p| p.0).collect();
+    let odds = arrival_odds(&gaps, o.ttl_ms, o.max_pings);
+    for (gap, l, rewrite, r) in pairs {
+        if gap <= o.ttl_ms || l == 0.0 { continue; }
+        s.expiries += 1; s.expiry_cost += (r.write - r.read) * rewrite.min(l);
+        play(gap, o.ttl_ms, o.max_pings, l, rewrite, &r, &mut s.keep_warm_always);
+        let n = match r.ping_threshold() { Some(t) => odds.iter().take_while(|p| **p > t).count() as u32, None => 0 };
+        play(gap, o.ttl_ms, n, l, rewrite, &r, &mut s.keep_warm_rule);
+    }
+    for kw in [&mut s.keep_warm_always, &mut s.keep_warm_rule] { kw.net = kw.saved - kw.ping_cost; }
+    s
+}
+
+/// The rows grouped by `key` (a person, a session, an engine, "team" …), each group's summary, biggest cost first.
+pub fn group(rows: &[Row], key: impl Fn(&Row) -> String, o: &Opts) -> Vec<(String, Stats)> {
+    let mut g: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
+    for r in rows { g.entry(key(r)).or_default().push(r); }
+    let mut out: Vec<(String, Stats)> = g.into_iter().map(|(k, v)| (k, stats(&v, o))).collect();
+    out.sort_by(|a, b| b.1.cost.partial_cmp(&a.1.cost).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// A short text table of groups, for `/context cache` and logs.
+pub fn table(groups: &[(String, Stats)]) -> String {
+    let mut t = String::from("group | turns | hit | write | output | cost/turn | gaps <1m 1-5m 5-15m 15-60m >1h | expiries | keep-warm always / rule (net)\n");
+    for (k, s) in groups {
+        t.push_str(&format!("{k} | {} | {:.1} % | {:.1} % | {:.1} % | {:.0} | {} | {} | {:+.0} / {:+.0}\n", s.turns, s.hit_ratio * 100.0, s.write_share * 100.0, s.output_share * 100.0, s.cost_per_turn,
+            s.gaps.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(" "), s.expiries, s.keep_warm_always.net, s.keep_warm_rule.net));
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(at_s: u64, session: &str, read: u64, write: u64) -> Row {
+        Row { at_ms: at_s * 1000, person: "ann".into(), session: session.into(), engine: "work-jcode".into(), model: "anthropic/claude-sonnet-4.5".into(),
+              usage: Usage { input: 100, output: 50, cache_read: read, cache_write: write }, usd: None }
+    }
+
+    #[test]
+    fn hit_ratio_write_share_and_cost_follow_the_plans_definitions() {
+        let rows = [row(0, "s", 0, 10_000), row(60, "s", 10_000, 500)];
+        let s = stats(&rows.iter().collect::<Vec<_>>(), &Opts::default());
+        assert_eq!((s.turns, s.sessions), (2, 1));
+        // read / (paid + read + write) = 10000 / (200 + 10000 + 10500)
+        assert!((s.hit_ratio - 10_000.0 / 20_700.0).abs() < 1e-9, "{}", s.hit_ratio);
+        assert!((s.write_share - 10_500.0 / 20_700.0).abs() < 1e-9);
+        // cost: 200 paid + 0.1·10000 read + 1.25·10500 written + 5·100 output
+        assert!((s.cost - (200.0 + 1_000.0 + 13_125.0 + 500.0)).abs() < 1e-6, "{}", s.cost);
+        assert!((s.output_share - 500.0 / s.cost).abs() < 1e-9);
+        assert_eq!(s.gaps, [0, 1, 0, 0, 0], "one gap of a minute");
+        assert_eq!(s.expiries, 0);
+    }
+
+    #[test]
+    fn a_gap_past_the_ttl_is_an_expiry_and_keep_warm_is_played_on_it() {
+        // a 12-minute pause: two pings (at 5 and 10 minutes) keep the 50 000-token prefix to the next request
+        let rows = [row(0, "s", 50_000, 0), row(720, "s", 0, 50_000)];
+        let s = stats(&rows.iter().collect::<Vec<_>>(), &Opts::default());
+        assert_eq!(s.expiries, 1);
+        assert!((s.expiry_cost - 1.15 * 50_000.0).abs() < 1e-6, "the rewrite costs αw − αr above a read: {}", s.expiry_cost);
+        let a = &s.keep_warm_always;
+        assert_eq!((a.pings, a.saved_expiries), (2, 1));
+        assert!((a.ping_cost - 2.0 * 0.1 * 50_000.0).abs() < 1e-6 && (a.net - (57_500.0 - 10_000.0)).abs() < 1e-6, "{a:?}");
+    }
+
+    #[test]
+    fn pings_past_the_ceiling_are_wasted_and_the_rule_does_not_send_them() {
+        // a 3-hour pause needs 36 pings; the ceiling of 12 cannot reach it: always-on pays 12 pings for nothing
+        let rows = [row(0, "s", 50_000, 0), row(3 * 3600, "s", 0, 50_000)];
+        let s = stats(&rows.iter().collect::<Vec<_>>(), &Opts::default());
+        assert_eq!((s.keep_warm_always.pings, s.keep_warm_always.saved_expiries), (12, 0));
+        assert!(s.keep_warm_always.net < 0.0);
+        // the only gap seen is 3 hours long, so the odds of a request within the next 5 minutes are 0 at every ping
+        assert_eq!(s.keep_warm_rule.pings, 0);
+        assert_eq!(s.keep_warm_rule.net, 0.0);
+    }
+
+    #[test]
+    fn the_rule_pings_when_the_sessions_own_pauses_say_a_request_is_likely() {
+        // the person keeps coming back 6–9 minutes after their last request: after 5 idle minutes the next one comes
+        // within 5 more almost always, far above Anthropic's 8.7 % threshold, so the rule pings once each time
+        let mut rows = vec![]; let mut t = 0;
+        for i in 0..10 { rows.push(row(t, "s", 0, 40_000)); t += 360 + (i % 4) * 60; } // each pause outlived the TTL: rewritten
+        let s = stats(&rows.iter().collect::<Vec<_>>(), &Opts::default());
+        assert_eq!(s.expiries, 9);
+        assert_eq!(s.keep_warm_rule.pings, 9);
+        assert_eq!(s.keep_warm_rule.saved_expiries, 9);
+        assert!(s.keep_warm_rule.net > 0.0, "{:?}", s.keep_warm_rule);
+    }
+
+    #[test]
+    fn arrival_odds_come_from_the_gaps_and_the_threshold_from_the_rates() {
+        let odds = arrival_odds(&[400_000, 400_000, 700_000, 10_000_000], 300_000, 3);
+        assert_eq!(odds[0], 0.5, "of the 4 gaps past 5 min, 2 end before 10 min");
+        assert_eq!(odds[1], 0.5, "of the 2 past 10 min, 1 ends before 15");
+        assert_eq!(odds[2], 0.0);
+        let t = Rates::for_model("anthropic/claude-opus-4").ping_threshold().unwrap();
+        assert!((t - 0.1 / 1.15).abs() < 1e-12, "≈ 0.087");
+        assert!((Rates::for_model("deepseek/deepseek-chat").ping_threshold().unwrap() - 0.1 / 0.9).abs() < 1e-12);
+        assert_eq!(Rates { write: 0.5, read: 0.5, output: 1.0 }.ping_threshold(), None);
+    }
+
+    #[test]
+    fn groups_split_by_any_key_and_sessions_stay_apart() {
+        let mut b = row(10, "t", 0, 1_000); b.person = "bob".into(); b.engine = "work-claude".into();
+        let rows = vec![row(0, "s", 0, 1_000), row(30, "s", 1_000, 0), b];
+        let by_person = group(&rows, |r| r.person.clone(), &Opts::default());
+        assert_eq!(by_person.iter().map(|(k, s)| (k.as_str(), s.turns)).collect::<Vec<_>>(), [("ann", 2), ("bob", 1)]);
+        let team = group(&rows, |_| "team".into(), &Opts::default());
+        assert_eq!((team[0].1.turns, team[0].1.sessions), (3, 2));
+        assert_eq!(team[0].1.gaps.iter().sum::<u64>(), 1, "bob's request 20 s after ann's is not a gap of either session");
+        assert!(table(&by_person).lines().count() == 3);
+    }
+
+    #[test]
+    fn a_ledger_turn_becomes_a_row() {
+        let t = crate::ledger::Turn { at_ms: 9, provider: "openrouter".into(), model: "m".into(), account: "".into(), session: "s".into(), usage: Usage { input: 1, output: 2, cache_read: 3, cache_write: 4 } };
+        let r = Row::from_turn(&t);
+        assert_eq!((r.at_ms, r.engine.as_str(), r.session.as_str(), r.usage.cache_write), (9, "openrouter", "s", 4));
+    }
+
+    #[test]
+    fn a_row_reads_from_json_with_missing_fields() {
+        let r: Row = serde_json::from_str(r#"{"at_ms":5,"model":"m","usage":{"input":1,"output":2,"cache_read":3,"cache_write":4}}"#).unwrap();
+        assert_eq!((r.at_ms, r.usage.cache_read, r.person.as_str(), r.usd), (5, 3, "", None));
+    }
+}
