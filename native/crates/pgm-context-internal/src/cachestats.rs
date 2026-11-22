@@ -120,10 +120,19 @@ pub struct Opts {
     pub ttl_ms: u64,
     /// The hard ceiling on pings per idle gap (the write-up's N < αw / αr: 12 for Anthropic's 5 minutes).
     pub max_pings: u32,
+    /// How long after its last request a session is kept warm at most (15 minutes; [`crate::keepwarm::Policy`]).
+    pub max_warm_ms: u64,
     /// A model's real multipliers (the hub: OpenRouter's catalogue); None, or a model it does not know: [`Rates::for_model`].
     pub rates: Option<fn(&str) -> Option<Rates>>,
 }
-impl Default for Opts { fn default() -> Opts { Opts { ttl_ms: 300_000, max_pings: 12, rates: None } } }
+impl Default for Opts { fn default() -> Opts { Opts { ttl_ms: 300_000, max_pings: 12, max_warm_ms: 900_000, rates: None } } }
+
+/// The pings one pause may get: each keeps the cache one more TTL after the last request, so a session stays warm for
+/// at most `max_warm_ms` (15 minutes on a 5-minute cache: 2 pings), and never more than `max_pings`.
+pub fn warm_pings(max_warm_ms: u64, ttl_ms: u64, max_pings: u32) -> u32 {
+    if ttl_ms == 0 { return 0; }
+    ((max_warm_ms / ttl_ms).saturating_sub(1)).min(max_pings as u64) as u32
+}
 impl Opts {
     /// The multipliers for a model: the lookup's when it knows them, else the family table.
     pub fn rates_of(&self, model: &str) -> Rates { self.rates.and_then(|f| f(model)).unwrap_or_else(|| Rates::for_model(model)) }
@@ -221,11 +230,12 @@ pub fn stats(rows: &[&Row], o: &Opts) -> Stats {
         }
     }
     let gaps: Vec<u64> = pairs.iter().map(|p| p.0).collect();
-    let odds = arrival_odds(&gaps, o.ttl_ms, o.max_pings);
+    let cap = warm_pings(o.max_warm_ms, o.ttl_ms, o.max_pings);
+    let odds = arrival_odds(&gaps, o.ttl_ms, cap);
     for (gap, l, rewrite, r) in pairs {
         if gap <= o.ttl_ms || l == 0.0 { continue; }
         s.expiries += 1; s.expiry_cost += (r.write - r.read) * rewrite.min(l);
-        play(gap, o.ttl_ms, o.max_pings, l, rewrite, &r, &mut s.keep_warm_always);
+        play(gap, o.ttl_ms, cap, l, rewrite, &r, &mut s.keep_warm_always);
         let n = match r.ping_threshold() { Some(t) => odds.iter().take_while(|p| **p > t).count() as u32, None => 0 };
         play(gap, o.ttl_ms, n, l, rewrite, &r, &mut s.keep_warm_rule);
     }
@@ -290,10 +300,14 @@ mod tests {
 
     #[test]
     fn pings_past_the_ceiling_are_wasted_and_the_rule_does_not_send_them() {
-        // a 3-hour pause needs 36 pings; the ceiling of 12 cannot reach it: always-on pays 12 pings for nothing
+        // a 3-hour pause needs 36 pings; keep-warm keeps a pause warm 15 minutes at most: always-on pays 2 pings for nothing
         let rows = [row(0, "s", 50_000, 0), row(3 * 3600, "s", 0, 50_000)];
         let s = stats(&rows.iter().collect::<Vec<_>>(), &Opts::default());
-        assert_eq!((s.keep_warm_always.pings, s.keep_warm_always.saved_expiries), (12, 0));
+        assert_eq!((s.keep_warm_always.pings, s.keep_warm_always.saved_expiries), (2, 0));
+        // with the write-up's ceiling of 12 alone (an hour warm) it would have paid 12
+        let hour = stats(&rows.iter().collect::<Vec<_>>(), &Opts { max_warm_ms: 3_600_000 * 2, ..Opts::default() });
+        assert_eq!(hour.keep_warm_always.pings, 12);
+        assert_eq!((warm_pings(900_000, 300_000, 12), warm_pings(3_600_000, 300_000, 12), warm_pings(100, 300_000, 12)), (2, 11, 0));
         assert!(s.keep_warm_always.net < 0.0);
         // the only gap seen is 3 hours long, so the odds of a request within the next 5 minutes are 0 at every ping
         assert_eq!(s.keep_warm_rule.pings, 0);

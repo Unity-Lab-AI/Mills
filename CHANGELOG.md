@@ -7,6 +7,33 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.81.1 — 2026-11-22
+
+PATCH: **the cache proxy on dev for OpenRouter, and keep-warm for short pauses only** (Sponge: "finish it out and
+enable it on dev for openrouter, the keep warm also isnt forever, … only for shorter periods of like 15 minutes").
+
+### Added
+- **`deploy/setup-cache-proxy.sh` + `deploy/viberoller-dev-cache-proxy.service`**: Jcode PGM's
+  `jcodepgm proxy serve` as a user service on 127.0.0.1:7789, next to the dev hub (Headroom keeps 7787).
+  - The dev hub's `openrouter.baseUrl` points at it, so every OpenRouter call of the dev hub goes through it: the
+    hub's own calls, a Work run's /or-relay, and the dev Jcode PGM Server's (it takes the address from the hub's
+    route).
+  - The proxy passes calls on byte for byte, keeps its cache ledger (`dev/cache-proxy/ledger.jsonl`, status at
+    `/__proxy/status`), and keeps a returning session warm.
+  - `setup-cache-proxy.sh off` takes it out again.
+
+### Changed
+- **Keep-warm keeps a pause warm 15 minutes at most** (`keepwarm::Policy.max_warm_ms`, `cachestats::Opts.max_warm_ms`,
+  `cachestats::warm_pings`; pgm-libs 5.32.1). That is two pings on a 5-minute cache; after that the cache goes, and
+  the next request writes it again. The 12-ping ceiling stays as an outer limit.
+  - `/api/cache-stats`'s keep-warm figures use the same limit.
+  - On live's journals (2 440 requests) the cap keeps the saving at about 21 % net with 124 pings.
+
+### Checks
+- `a_pause_is_kept_warm_fifteen_minutes_at_most`;
+- `pings_past_the_ceiling_are_wasted_and_the_rule_does_not_send_them`, which now expects 2 pings, not 12;
+- `warm_pings`.
+
 ## 5.81.0 — 2026-11-22
 
 MINOR: **the cache plan's remaining phases** (T-399: T-400, T-402, T-403, T-405, T-406, T-408, T-409; Sponge: "we need
