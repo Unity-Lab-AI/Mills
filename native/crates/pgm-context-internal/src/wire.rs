@@ -17,17 +17,37 @@ pub fn markers(value: &Value) -> usize {
     }
 }
 
-/// A cache breakpoint at the end of the system prompt: a string system message becomes one text block with
-/// `cache_control`. The tools come before the system prompt in the cached prefix, so this one marker covers both, and
-/// they are read back even when the conversation after them is new. Nothing changes when the system message is
+/// The line that ends a cache epoch inside a system prompt (T-408): what comes before it is the same for more people
+/// (the team laws, then a project's rules) than what comes after (the person, the session). [`mark_system`] cuts the
+/// prompt there into blocks, each with its own breakpoint, so teammates on one model read the shared blocks from the
+/// cache; the line itself never reaches the model. A prompt without it is one block, as before.
+pub const EPOCH: &str = "\n<!-- pgm:cache-epoch -->\n";
+
+/// Cache breakpoints in the system prompt: a string system message becomes text blocks with `cache_control`, one per
+/// epoch ([`EPOCH`]; none: one block). The tools come before the system prompt in the cached prefix, so the first marker
+/// covers them too, and they are read back even when the conversation after them is new. With fewer markers left than
+/// epochs, the first epochs (the most shared) and the last keep theirs. Nothing changes when the system message is
 /// missing, empty or already in blocks (it may carry its own markers), or when the messages are at the limit.
 pub fn mark_system(messages: &mut [Value]) -> bool {
-    if messages.iter().map(markers).sum::<usize>() >= MAX_BREAKPOINTS { return false; }
+    let left = MAX_BREAKPOINTS.saturating_sub(messages.iter().map(markers).sum::<usize>());
+    if left == 0 { return false; }
     let Some(system) = messages.iter_mut().find(|m| m["role"] == "system") else { return false };
     let Some(text) = system["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string) else { return false };
-    system["content"] = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    let parts: Vec<&str> = text.split(EPOCH).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { return false; }
+    let n = parts.len();
+    let blocks: Vec<Value> = parts.iter().enumerate().map(|(i, p)| {
+        let marked = n <= left || i + 1 < left || i + 1 == n;
+        let mut b = json!({ "type": "text", "text": if i + 1 < n { format!("{p}\n") } else { p.to_string() } });
+        if marked { b["cache_control"] = json!({ "type": "ephemeral" }); }
+        b
+    }).collect();
+    system["content"] = Value::Array(blocks);
     true
 }
+
+/// A system prompt with no epoch lines (for a path that cannot cut it into blocks: the text as the model should read it).
+pub fn without_epochs(text: &str) -> String { text.replace(EPOCH, "\n") }
 
 /// Whether a request for `model` should carry the system breakpoint, as the assembly planner decides it: the tools and
 /// the system prompt are the stable block, and it gets a breakpoint when the model's cache takes explicit markers and
@@ -101,6 +121,24 @@ pub fn sticky_key(model: &str, messages: &[Value]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_system_prompt_with_epochs_becomes_one_marked_block_per_epoch() {
+        let text = format!("team laws{EPOCH}project rules{EPOCH}Sponge, this session");
+        let mut msgs = vec![json!({"role": "system", "content": text}), json!({"role": "user", "content": "hi"})];
+        assert!(mark_system(&mut msgs));
+        let b = msgs[0]["content"].as_array().unwrap();
+        assert_eq!(b.iter().map(|x| x["text"].as_str().unwrap()).collect::<String>(), without_epochs(&format!("team laws{EPOCH}project rules{EPOCH}Sponge, this session")), "the same words, without the epoch lines");
+        assert_eq!(b.iter().map(|x| x["text"].as_str().unwrap()).collect::<Vec<_>>(), ["team laws\n", "project rules\n", "Sponge, this session"]);
+        assert!(b.iter().all(|x| x["cache_control"] == json!({"type": "ephemeral"})));
+        assert!(!msgs[0].to_string().contains("pgm:cache-epoch"), "the line never reaches the model");
+        // two markers left (two already elsewhere): the first epoch (the most shared) and the last keep theirs
+        let marked = json!({"role": "user", "content": [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]});
+        let mut few = vec![json!({"role": "system", "content": text}), marked.clone(), marked];
+        assert!(mark_system(&mut few));
+        assert_eq!(few[0]["content"].as_array().unwrap().iter().map(|x| x.get("cache_control").is_some()).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(few.iter().map(markers).sum::<usize>(), 4);
+    }
 
     #[test]
     fn the_system_prompt_ends_with_a_cache_breakpoint_once() {

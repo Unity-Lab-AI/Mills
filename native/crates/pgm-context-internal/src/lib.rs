@@ -29,13 +29,17 @@
 //!   near-miss lookup that is allowed for plain questions only
 //! - [`route`]: prefix-cache locality for local and shared backends: a session stays on the backend that holds its
 //!   prefix; vLLM `/metrics` parsing
-//! - [`wire`]: the OpenAI-chat wire (OpenRouter): the system prompt's cache breakpoint, placed by the planner and
-//!   never past the providers' 4, and a conversation's sticky `session_id`
+//! - [`wire`]: the OpenAI-chat wire (OpenRouter): the system prompt's cache breakpoints (one per cache epoch), placed
+//!   by the planner and never past the providers' 4, and a conversation's sticky `session_id`
+//! - [`cachestats`]: the cache over time (hit ratio, pauses, expiries, keep-warm played on the timeline, the window
+//!   weights); [`keepwarm`]: when to ping a session's prefix; [`epoch`]: when a compaction pays
 //!
 //! Each arrives behind a switch with the ledger measuring it first.
 
 pub mod assembly;
 pub mod cachestats;
+pub mod epoch;
+pub mod keepwarm;
 pub mod ledger;
 pub mod replay;
 pub mod repomap;

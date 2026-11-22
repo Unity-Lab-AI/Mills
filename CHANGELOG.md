@@ -7,6 +7,55 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.81.0 — 2026-11-22
+
+MINOR: **the cache plan's remaining phases** (T-399: T-400, T-402, T-403, T-405, T-406, T-408, T-409; Sponge: "we need
+to finish the todo and in progress"). Most of the building is in Jcode PGM 1.2.0 and pgm-libs 5.32.0. What changes on
+the hub follows. MINOR because a Jcode PGM run's prompt now carries a cache-epoch line, and the hub writes two new data
+files.
+
+### Added
+- **The cache ledger fills in from the Work journals** (T-400).
+  - On its first start the hub reads every account's journals once, in the background: the last 40 days of Work
+    requests, each message once, the session's harness as its engine.
+  - They go in before the ledger's own first line, so nothing is counted twice. A marker file
+    (`cache-ledger.backfilled`) makes it run only once.
+  - The view therefore has weeks of history from the first day. The same numbers come from
+    `cargo run -p pgm-ai-internal --example cache_baseline -- <bridge dir>`.
+- **The window ledger** (`window-ledger.jsonl`, Rust hub only, gitignored), for open question 2: do cached reads count
+  less against the subscription windows?
+  - Every change of a Claude account's 5-hour utilization is recorded, from the relay's headers and from the stream's
+    rate-limit events.
+  - Every ledger row now says whose account it counts against (`source`).
+  - `/api/cache-stats?team=1` gives `windowWeights`: how much a cached read, a write and output move the window
+    against a paid token. It comes from a least-squares fit of each rise on the tokens in between, and stays null
+    until 20 intervals carry tokens.
+- **Catalogue prices in the cost math.** `/api/cache-stats` prices a model's cache from OpenRouter's catalogue (its
+  read and write against its own input price) where the catalogue has the model; the family table covers the rest.
+- **The team laws are a cached block of their own for Jcode PGM** (T-408).
+  - A Jcode PGM run's prompt (a Work run, a Jcode PGM Server session, an AI host's jcode) ends the laws with a
+    cache-epoch line.
+  - On OpenRouter, `wire::mark_system` cuts the system prompt there into blocks, each with its own breakpoint, so
+    teammates on one model read the laws from the cache. The line itself never reaches a model.
+  - Claude Code's prompt is never given the line: its own layout and markers stay as they are.
+- **The Jcode PGM Server's charges carry the cache split** (`cacheRead`, `cacheWrite`; optional, add-only), so team
+  traffic lands in the ledger with what the cache gave.
+
+### Measured (the baseline, from live's journals: 2 999 requests over 14 days)
+- 93.4 % read from the cache; the cache leaves 17.6 % of the uncached cost to pay.
+- 113 pauses outlived the 5-minute cache, and their rewrites cost 29 % of the whole bill.
+- Keep-warm under the plan's rule would have saved about 21 % net, with 157 pings.
+- 2 of 64 messages came again word for word: "Continue" and "keep working", both state-dependent. So replay (T-409)
+  is not built, by its own rule.
+- The full tables are in plans/pgm-cache-proxy.md § 7.
+
+### Checks
+- `the_cache_ledger_fills_in_once_from_the_work_journals`;
+- `window_readings_are_kept_when_they_change`;
+- `a_models_cache_multipliers_come_from_its_catalogue_prices`;
+- `a_jcode_prompt_makes_the_team_laws_a_cached_block_shared_by_teammates`;
+- pgm-context-internal: the `keepwarm`, `epoch`, `window_weights`, epoch-block and skeleton checks.
+
 ## 5.80.0 — 2026-11-22
 
 MINOR: **the prompt cache over time** (T-400, phase 0 of the cache plan T-399, team note plans/pgm-cache-proxy.md). It

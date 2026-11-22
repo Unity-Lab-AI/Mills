@@ -129,9 +129,13 @@ impl Modules {
         let mills = root.join("..");
         let usage = Arc::new(usage::Usage::new(root, cfg, true));
         let auth = auth::Auth::new(root, cfg);
+        let ledger = usage.clone();
         let ai = ai_hosts::AiHosts::new(root, cfg, usage);
         machines::init(&auth, &ai);
         let accounts = auth.accounts();
+        // T-400: the cache ledger from the Work journals of before it existed, once, in the background
+        let dirs: Vec<(String, std::path::PathBuf)> = accounts.iter().map(|a| (a.username.clone(), a.dir.clone())).collect();
+        std::thread::spawn(move || { let n = ledger.backfill(&dirs); if n > 0 { eprintln!("[vr-hub] cache ledger: {n} earlier Work requests filled in from the journals (T-400)"); } });
         let api = openai::Api::new(root, &accounts);
         let users: Vec<(String, String, bool)> = accounts.into_iter().map(|a| (a.username, a.display, a.admin)).collect();
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));

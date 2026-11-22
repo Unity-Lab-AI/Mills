@@ -30,13 +30,67 @@ pub struct Row {
     pub usage: Usage,
     /// The cost in USD when the provider said it (OpenRouter's `usage.cost`).
     pub usd: Option<f64>,
+    /// The account whose limits it counts against (the hub's Claude `hub`, an AI host's `h:<id>/<provider>`); empty
+    /// when not known. [`window_weights`] matches it with that account's usage windows.
+    pub source: String,
 }
 
 impl Row {
     /// A ledger turn (Jcode PGM's `context/ledger.jsonl`) as a row: the provider is its engine.
     pub fn from_turn(t: &crate::ledger::Turn) -> Row {
-        Row { at_ms: t.at_ms, person: t.account.clone(), session: t.session.clone(), engine: t.provider.clone(), model: t.model.clone(), usage: t.usage.clone(), usd: None }
+        Row { at_ms: t.at_ms, person: t.account.clone(), session: t.session.clone(), engine: t.provider.clone(), model: t.model.clone(), usage: t.usage.clone(), usd: None, source: String::new() }
     }
+}
+
+/// One reading of an account's usage window (a subscription's 5-hour window): its share used and when it resets.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSample { pub at_ms: u64, pub source: String, pub utilization: f64, pub resets_at: u64 }
+
+/// How much each kind of token moves a usage window, against a paid input token (= 1): open question 2 of the plan,
+/// "do cached reads count less against the subscription windows?". From consecutive readings of one window (same
+/// source and reset time, at most an hour apart, never going down): the rise in utilization against the tokens that
+/// source used in between, by least squares. `intervals` = how many pairs of readings it rests on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowWeights { pub intervals: u64, pub per_paid: f64, pub read: f64, pub write: f64, pub output: f64 }
+
+/// The weights, when at least `min_intervals` intervals carry tokens and the fit has a positive weight for paid input.
+pub fn window_weights(rows: &[Row], samples: &[WindowSample], min_intervals: u64) -> Option<WindowWeights> {
+    let mut by_src: BTreeMap<&str, Vec<&WindowSample>> = BTreeMap::new();
+    for s in samples { by_src.entry(s.source.as_str()).or_default().push(s); }
+    // normal equations for y = a·paid + b·read + c·write + d·output (no intercept: no tokens, no rise)
+    let (mut ata, mut aty, mut n) = ([[0.0f64; 4]; 4], [0.0f64; 4], 0u64);
+    for (src, mut ss) in by_src {
+        ss.sort_by_key(|s| s.at_ms);
+        for w in ss.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a.resets_at != b.resets_at || b.at_ms <= a.at_ms || b.at_ms - a.at_ms > 3_600_000 || b.utilization < a.utilization { continue; }
+            let mut x = [0.0f64; 4];
+            for r in rows.iter().filter(|r| r.source == src && r.at_ms > a.at_ms && r.at_ms <= b.at_ms) {
+                x[0] += r.usage.input as f64; x[1] += r.usage.cache_read as f64; x[2] += r.usage.cache_write as f64; x[3] += r.usage.output as f64;
+            }
+            if x.iter().all(|v| *v == 0.0) { continue; }
+            let y = b.utilization - a.utilization;
+            for i in 0..4 { aty[i] += x[i] * y; for j in 0..4 { ata[i][j] += x[i] * x[j]; } }
+            n += 1;
+        }
+    }
+    if n < min_intervals { return None; }
+    let c = solve4(ata, aty)?;
+    (c[0] > 0.0).then(|| WindowWeights { intervals: n, per_paid: c[0], read: c[1] / c[0], write: c[2] / c[0], output: c[3] / c[0] })
+}
+
+/// Gaussian elimination with partial pivoting; None when the system is singular (a kind of token never varied).
+fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+    for col in 0..4 {
+        let p = (col..4).max_by(|i, j| a[*i][col].abs().total_cmp(&a[*j][col].abs()))?;
+        if a[p][col].abs() < 1e-30 { return None; }
+        a.swap(col, p); b.swap(col, p);
+        for r in col + 1..4 { let f = a[r][col] / a[col][col]; for k in col..4 { a[r][k] -= f * a[col][k]; } b[r] -= f * b[col]; }
+    }
+    let mut x = [0.0; 4];
+    for r in (0..4).rev() { x[r] = (b[r] - (r + 1..4).map(|k| a[r][k] * x[k]).sum::<f64>()) / a[r][r]; }
+    Some(x)
 }
 
 /// The price multipliers of a model's cache, relative to its own input price: write αw, read αr, and output ρ.
@@ -66,8 +120,14 @@ pub struct Opts {
     pub ttl_ms: u64,
     /// The hard ceiling on pings per idle gap (the write-up's N < αw / αr: 12 for Anthropic's 5 minutes).
     pub max_pings: u32,
+    /// A model's real multipliers (the hub: OpenRouter's catalogue); None, or a model it does not know: [`Rates::for_model`].
+    pub rates: Option<fn(&str) -> Option<Rates>>,
 }
-impl Default for Opts { fn default() -> Opts { Opts { ttl_ms: 300_000, max_pings: 12 } } }
+impl Default for Opts { fn default() -> Opts { Opts { ttl_ms: 300_000, max_pings: 12, rates: None } } }
+impl Opts {
+    /// The multipliers for a model: the lookup's when it knows them, else the family table.
+    pub fn rates_of(&self, model: &str) -> Rates { self.rates.and_then(|f| f(model)).unwrap_or_else(|| Rates::for_model(model)) }
+}
 
 /// Idle gaps between a session's requests, by length: < 1 min, 1–5 min, 5–15 min, 15–60 min, > 1 h.
 pub const GAP_BUCKETS: [&str; 5] = ["<1m", "1-5m", "5-15m", "15-60m", ">1h"];
@@ -135,7 +195,7 @@ pub fn stats(rows: &[&Row], o: &Opts) -> Stats {
     let mut s = Stats::default();
     let mut by_session: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
     for r in rows {
-        let rates = Rates::for_model(&r.model);
+        let rates = o.rates_of(&r.model);
         s.turns += 1; s.usage.add(&r.usage);
         s.cost += rates.cost(&r.usage);
         s.uncached += r.usage.total_input() as f64 + rates.output * r.usage.output as f64;
@@ -157,7 +217,7 @@ pub fn stats(rows: &[&Row], o: &Opts) -> Stats {
             let gap = w[1].at_ms.saturating_sub(w[0].at_ms);
             s.gaps[bucket(gap)] += 1;
             let l = (w[0].usage.cache_read + w[0].usage.cache_write) as f64;
-            pairs.push((gap, l, w[1].usage.cache_write as f64, Rates::for_model(&w[1].model)));
+            pairs.push((gap, l, w[1].usage.cache_write as f64, o.rates_of(&w[1].model)));
         }
     }
     let gaps: Vec<u64> = pairs.iter().map(|p| p.0).collect();
@@ -198,7 +258,7 @@ mod tests {
 
     fn row(at_s: u64, session: &str, read: u64, write: u64) -> Row {
         Row { at_ms: at_s * 1000, person: "ann".into(), session: session.into(), engine: "work-jcode".into(), model: "anthropic/claude-sonnet-4.5".into(),
-              usage: Usage { input: 100, output: 50, cache_read: read, cache_write: write }, usd: None }
+              usage: Usage { input: 100, output: 50, cache_read: read, cache_write: write }, usd: None, source: String::new() }
     }
 
     #[test]
@@ -275,6 +335,39 @@ mod tests {
         assert_eq!((team[0].1.turns, team[0].1.sessions), (3, 2));
         assert_eq!(team[0].1.gaps.iter().sum::<u64>(), 1, "bob's request 20 s after ann's is not a gap of either session");
         assert!(table(&by_person).lines().count() == 3);
+    }
+
+    #[test]
+    fn a_price_lookup_wins_over_the_family_table_where_it_knows_the_model() {
+        fn lookup(m: &str) -> Option<Rates> { (m == "anthropic/claude-sonnet-4.5").then_some(Rates { write: 2.0, read: 0.2, output: 1.0 }) }
+        let o = Opts { rates: Some(lookup), ..Opts::default() };
+        assert_eq!(o.rates_of("anthropic/claude-sonnet-4.5"), Rates { write: 2.0, read: 0.2, output: 1.0 });
+        assert_eq!(o.rates_of("claude-opus-5-5"), Rates::for_model("claude-opus-5-5"), "a model it does not know: the table");
+        let rows = [row(0, "s", 0, 1_000)];
+        assert!((stats(&rows.iter().collect::<Vec<_>>(), &o).cost - (100.0 + 2.0 * 1_000.0 + 50.0)).abs() < 1e-9, "priced with the lookup's rates");
+    }
+
+    #[test]
+    fn window_weights_recover_how_much_a_cached_read_counts() {
+        // a window where a read counts a tenth of a paid token, a write the same as paid, output five times; utilization
+        // per token 1e-7. Readings every 10 minutes, the tokens in between varying.
+        let (mut rows, mut samples, mut util) = (vec![], vec![], 0.0f64);
+        samples.push(WindowSample { at_ms: 0, source: "hub".into(), utilization: 0.0, resets_at: 99 });
+        for k in 1..=20u64 {
+            let u = Usage { input: 1_000 * k, output: 50 + 30 * (k % 3), cache_read: 40_000 + 7_000 * (k % 5), cache_write: 2_000 * (k % 4) };
+            util += 1e-7 * (u.input as f64 + 0.1 * u.cache_read as f64 + 1.0 * u.cache_write as f64 + 5.0 * u.output as f64);
+            rows.push(Row { at_ms: k * 600_000 - 1, source: "hub".into(), usage: u, ..Default::default() });
+            samples.push(WindowSample { at_ms: k * 600_000, source: "hub".into(), utilization: util, resets_at: 99 });
+        }
+        // another account's tokens do not count against this one's window
+        rows.push(Row { at_ms: 300_000, source: "h:other/claude".into(), usage: Usage { input: 9_000_000, ..Default::default() }, ..Default::default() });
+        let w = window_weights(&rows, &samples, 8).expect("20 intervals");
+        assert_eq!(w.intervals, 20);
+        assert!((w.read - 0.1).abs() < 1e-6 && (w.write - 1.0).abs() < 1e-6 && (w.output - 5.0).abs() < 1e-6, "{w:?}");
+        assert!(window_weights(&rows, &samples, 50).is_none(), "too few intervals: no answer");
+        // a reset in between (another resets_at) or a window going down is never an interval
+        let mut reset = samples.clone(); for s in reset.iter_mut().skip(1) { s.resets_at += s.at_ms; }
+        assert!(window_weights(&rows, &reset, 1).is_none());
     }
 
     #[test]

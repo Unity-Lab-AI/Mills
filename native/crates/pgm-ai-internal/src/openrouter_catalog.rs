@@ -345,6 +345,18 @@ pub fn context_in(raw: &Value, model: &str) -> Option<u64> {
 pub async fn context_of(hub: &dyn AiHub, model: &str) -> Option<u64> { context_in(&models_raw(hub).await.ok()?, model) }
 /// The same from the cache only (for code that cannot wait); None when the catalogue was not asked for in the last day.
 pub fn cached_context_of(model: &str) -> Option<u64> { context_in(&cached("models", MODELS_TTL)?, model) }
+/// A model's cache multipliers from its prices in a model list (T-400): write and read against its own input price, and
+/// output; None without an input price or a cache-read price (the family table of `cachestats::Rates` stands in).
+pub fn rates_in(raw: &Value, model: &str) -> Option<pgm_context_internal::cachestats::Rates> {
+    let find = |id: &str| raw["data"].as_array()?.iter().find(|m| s(m, "id") == id).cloned();
+    let m = find(model).or_else(|| find(model.split(':').next().unwrap_or_default()))?;
+    let p: ModelPricing = serde_json::from_value(m["pricing"].clone()).ok()?;
+    let input = p.in_per_m().filter(|x| *x > 0.0)?;
+    let read = p.cache_read_per_m()?;
+    Some(pgm_context_internal::cachestats::Rates { write: p.cache_write_per_m().unwrap_or(input) / input, read: read / input, output: p.out_per_m().unwrap_or(input) / input })
+}
+/// The same from the cached catalogue only (for `/api/cache-stats`, which never waits on OpenRouter).
+pub fn cached_rates_of(model: &str) -> Option<pgm_context_internal::cachestats::Rates> { rates_in(&cached("models", MODELS_TTL)?, model) }
 /// The model list, searched and filtered, with the deals index's state: `deals` = { ready, building, at (ms), models (how
 /// many have a deal) }. Asking with `deals` starts the index when it is missing or old; the list says so until it is built.
 pub async fn models(hub: &Arc<dyn AiHub>, q: &str, f: ModelFilter) -> Result<Value, String> {
@@ -459,6 +471,19 @@ mod tests {
         assert_eq!((s(&e[0], "data"), s(&e[1], "data"), s(&e[2], "data")), ("zdr".into(), "safety".into(), "train".into())); // the ZDR list for another model does not count
         assert_eq!(s(&e[2], "dataLabel"), "Retains, may train"); assert!(e[2]["tpsP50"].is_null());
         assert_eq!(s(&e[0], "detail"), "in $0.25/M, out $0.95/M, cache read $0.13/M, 99%, 420ms p50, 80tps, fp4");
+    }
+    /// T-400: the cache view prices a model's cache from the catalogue (its own read / write against its input price)
+    #[test]
+    fn a_models_cache_multipliers_come_from_its_catalogue_prices() {
+        let raw = json!({ "data": [
+            { "id": "anthropic/claude-sonnet-4.5", "pricing": { "prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003", "input_cache_write": "0.00000375" } },
+            { "id": "deepseek/deepseek-chat", "pricing": { "prompt": "0.0000002", "completion": "0.0000008", "input_cache_read": "0.00000002" } },
+            { "id": "meta/llama", "pricing": { "prompt": "0.0000001", "completion": "0.0000001" } }] });
+        let a = rates_in(&raw, "anthropic/claude-sonnet-4.5").unwrap();
+        assert!((a.write - 1.25).abs() < 1e-9 && (a.read - 0.1).abs() < 1e-9 && (a.output - 5.0).abs() < 1e-9, "{a:?}");
+        let d = rates_in(&raw, "deepseek/deepseek-chat:free").unwrap();
+        assert!((d.write - 1.0).abs() < 1e-9 && (d.read - 0.1).abs() < 1e-9, "no write price: writing costs the input price; a variant finds its model");
+        assert!(rates_in(&raw, "meta/llama").is_none() && rates_in(&raw, "claude-opus-5-5").is_none(), "no cache price or not in the catalogue: the family table");
     }
     #[test]
     fn the_model_list_is_searched_on_every_word_newest_first() {

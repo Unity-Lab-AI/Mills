@@ -528,6 +528,10 @@ impl Work {
         }
         render_prompt(&segs)
     }
+    /// The prompt for a Jcode PGM run: the same words, with a cache epoch after the team laws (T-408, [`render_prompt_epochs`]).
+    fn system_prompt_jcode(&self, a: &Account, wd: &Wt, planner: Option<&str>, rules: &(Option<String>, String)) -> String {
+        render_prompt_epochs(&self.system_segments_with(a, wd, planner, rules))
+    }
     /// The MCP servers of a run here: PC files, the board, the team chat (bridge/*-mcp.js), with this hub's secret.
     fn mcp_json(&self, a: &Account, sx: &Sx, run_secret: &str) -> Value {
         let node = std::env::var("VR_NODE").unwrap_or_else(|_| "node".into());
@@ -598,7 +602,7 @@ impl Work {
             if t == "assistant" { if let Some(u) = pgm_context_internal::ledger::parse_usage(&ev["message"]["usage"]) {
                 let harness = if s(&st, "sessionHarness").is_empty() { "claude".to_string() } else { s(&st, "sessionHarness") };
                 let model = ev["message"]["model"].as_str().filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| s(&st, "model"));
-                usage.note_turn(pgm_context_internal::cachestats::Row { at_ms: now_ms(), person: a.username.clone(), session: sx.sid.clone(), engine: format!("work-{harness}"), model, usage: u, usd: None }, ev["message"]["id"].as_str().unwrap_or(""));
+                usage.note_turn(pgm_context_internal::cachestats::Row { at_ms: now_ms(), person: a.username.clone(), session: sx.sid.clone(), engine: format!("work-{harness}"), model, usage: u, usd: None, source: if source.is_empty() { "hub".into() } else { source.to_string() } }, ev["message"]["id"].as_str().unwrap_or(""));
             } }
         }
         if t == "result" {
@@ -697,7 +701,7 @@ impl Work {
     }
     /// What a run on the Jcode PGM Server gets as the hub's own Work runs do: the MCP servers (board, team, PC tools, with the
     /// run's own secret) and the system prompt (the laws, the person's lines, the worktree).
-    pub(crate) fn pgm_extras(&self, a: &Account, sx: &Sx, wd: &Wt, secret: &str, rules: &(Option<String>, String)) -> (Value, String) { (self.mcp_json(a, sx, secret), self.system_prompt_with(a, wd, None, rules)) }
+    pub(crate) fn pgm_extras(&self, a: &Account, sx: &Sx, wd: &Wt, secret: &str, rules: &(Option<String>, String)) -> (Value, String) { (self.mcp_json(a, sx, secret), self.system_prompt_jcode(a, wd, None, rules)) }
     /// The PGM session the run of this session follows ("" = none, or a run of its own).
     pub(crate) fn pgm_run_of(&self, key: &str) -> String { self.runs.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|r| r.pgm.clone()).unwrap_or_default() }
     /// The liveness check of a run (as `chat` starts for its own runs): a ping every 15 s, and a run silent for stallAfter ends.
@@ -1018,6 +1022,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let planner_note: Option<String> = if planner { Some(planner_rules(hub.notes_tool("notes_read", &json!({ "path": "plans/planner-mode.md" }), &a.display)["result"]["text"].as_str().unwrap_or(""))) } else { None };
     let rules = hub.rules_prompt(&a.username, &wd.project); // T-396: the team's rules, the project's, the person's own
     let system_prompt = w.system_prompt_with(a, &wd, planner_note.as_deref(), &rules);
+    let jcode_prompt = w.system_prompt_jcode(a, &wd, planner_note.as_deref(), &rules); // T-408: with a cache epoch after the laws
     let mut tools: Vec<String> = hub.cfg().get("allowedTools").and_then(Value::as_array).map(|t| t.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     if planner { tools = planner_allowed_tools(&tools); }
     else if !wd.hub { tools.push(format!("Bash(node {}:*)", w.wt.script.display().to_string().replace('\\', "/"))); }
@@ -1137,7 +1142,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     } else if kind == "host-claude" || hjcode {
         // legacy: Claude Code runs on the host (only for a host that allows work); or Jcode PGM there (hjcode, the host
         // announced work-jcode: `harness` and `stateModel` are the optional fields it reads)
-        let mut payload = json!({ "account": a.username, "display": a.display, "project": wd.project, "hub": wd.hub, "branch": wd.branch, "repoUrl": w.repo_url_for(&wd), "message": input, "systemPrompt": system_prompt, "model": model,
+        let mut payload = json!({ "account": a.username, "display": a.display, "project": wd.project, "hub": wd.hub, "branch": wd.branch, "repoUrl": w.repo_url_for(&wd), "message": input, "systemPrompt": if hjcode { &jcode_prompt } else { &system_prompt }, "model": model,
             "resume": if resume { s(&st, "claudeSessionId") } else { String::new() }, "permissionMode": if planner { json!("default") } else { hub.cfg().get("permissionMode").cloned().unwrap_or(Value::Null) }, "allowedTools": if planner { json!(tools) } else { hub.cfg().get("allowedTools").cloned().unwrap_or(Value::Null) }, "hubUrl": hub.public_url(), "env": Value::Object(w.work_env(&a.username).into_iter().chain(std::iter::once((crate::harness::CLAUDE_NO_AUTO_MEMORY.0.to_string(), crate::harness::CLAUDE_NO_AUTO_MEMORY.1.to_string()))).map(|(k, v)| (k, json!(v))).collect()) });
         if hjcode { payload["harness"] = json!(harness); payload["stateModel"] = json!(s(&st, "model")); }
         match ai.run_work(&host_id, &prov_id, payload).await {
@@ -1183,7 +1188,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     if planner { claude_args.extend(["--disallowedTools".to_string(), PLANNER_DENIED.to_string()]); } // deny beats allow and any permission mode
     let state_model = fb_pair.clone().unwrap_or_else(|| s(&st, "model"));
     let spec = hx.command(&crate::harness::RunContext { prov: &hprov, input: &input, resume: if resume { Some(sid.as_str()) } else { None }, model: &model, state_model: &state_model, acct_dir: &a.dir, cwd: &wd.dir,
-        system_prompt: &system_prompt, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args });
+        system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args });
     if let Some(b) = hx.banner() { w.emit(&sx.key, json!({ "type": "bridge_info", "text": b })); }
     let (command, harness_env, input) = (spec.program.clone(), spec.env.clone(), spec.stdin.clone());
     let mut cmd = tokio::process::Command::new(&command);
@@ -1934,7 +1939,17 @@ pub fn planner_refusal(which: &str, name: &str, args: &Value) -> String {
     }
 }
 /// The prompt a run sends: the person's segments joined with a space, the Static laws after a blank line.
-pub fn render_prompt(segs: &[Segment]) -> String {
+pub fn render_prompt(segs: &[Segment]) -> String { render_parts(segs).into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") }
+/// T-408: the same prompt for a harness whose provider cuts the system prompt into cached blocks (Jcode PGM on
+/// OpenRouter, `pgm_context_internal::wire::mark_system`): the team laws end with a cache epoch, so teammates on one
+/// model read them from the cache, then the person's part. Claude Code is never given this (its prompt is its own).
+pub fn render_prompt_epochs(segs: &[Segment]) -> String {
+    let [laws, lines, blocks] = render_parts(segs);
+    let rest = [lines, blocks].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
+    if laws.is_empty() || rest.is_empty() { return [laws, rest].concat(); }
+    format!("{laws}{}{rest}", pgm_context_internal::wire::EPOCH)
+}
+fn render_parts(segs: &[Segment]) -> [String; 3] {
     // T-401: what is the same for everyone comes first (the team laws, Static), so two people's runs on one model share
     // that cached prefix; then the person's and the session's own lines (joined with spaces), then their markdown
     // blocks (the project's and the person's own rules), each after a blank line so its headings stay headings
@@ -1942,7 +1957,7 @@ pub fn render_prompt(segs: &[Segment]) -> String {
     let block = |s: &&Segment| s.id == "5-rules";
     let lines: Vec<&str> = segs.iter().filter(|s| s.class != Class::Static && !block(s) && !s.text.is_empty()).map(|s| s.text.as_str()).collect();
     let blocks: Vec<&str> = segs.iter().filter(|s| s.class != Class::Static && block(s)).map(|s| s.text.as_str()).collect();
-    [laws.join("\n\n"), lines.join(" "), blocks.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    [laws.join("\n\n"), lines.join(" "), blocks.join("\n\n")]
 }
 /// Every volatile part (relative time, timestamp, random id, live counter) in the stable segments, by segment name.
 pub fn lint_segments(segs: &[Segment]) -> Vec<LintHit> { segs.iter().flat_map(|s| lint(&s.id, s.class, &s.text)).collect() }
@@ -2127,6 +2142,31 @@ mod tests {
         assert!(!planner_rules("a\n## 7. x\nsecret").contains("secret"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
+    /// T-408: a Jcode PGM run's prompt ends the team laws with a cache epoch, so on OpenRouter the laws are a cached block
+    /// of their own, the same bytes for two teammates; Claude Code's prompt never carries the epoch line
+    #[test]
+    fn a_jcode_prompt_makes_the_team_laws_a_cached_block_shared_by_teammates() {
+        use pgm_context_internal::wire;
+        let (w, _) = work_here();
+        let tmp = std::env::temp_dir().join(format!("vr-prompt-epoch-{}", std::process::id())); let _ = std::fs::create_dir_all(&tmp);
+        let laws = "# Team laws\n\n## One\nTest what the code does.".to_string();
+        let sp = Account { username: "sponge".into(), dir: tmp.join("s"), admin: true, display: "Sponge".into() };
+        let mi = Account { username: "mills".into(), dir: tmp.join("m"), admin: false, display: "Mills".into() };
+        let rules = |own: &str| (Some(laws.clone()), own.to_string());
+        let js = w.system_prompt_jcode(&sp, &wt(true, &tmp.join("ws")), None, &rules("## Sponge's own\nBe brief."));
+        let jm = w.system_prompt_jcode(&mi, &wt(false, &tmp.join("wm")), None, &rules(""));
+        assert!(js.starts_with(&format!("{laws}{}", wire::EPOCH)), "the laws, then the epoch line");
+        let blocks = |p: &str| { let mut m = vec![json!({ "role": "system", "content": p })]; wire::mark_system(&mut m); m[0]["content"].clone() };
+        let (bs, bm) = (blocks(&js), blocks(&jm));
+        assert_eq!(bs[0], bm[0], "the first cached block is the same for both");
+        assert_eq!(bs[0]["cache_control"], json!({ "type": "ephemeral" }));
+        assert!(bs[1]["text"].as_str().unwrap().contains("Sponge") && !bm[1]["text"].as_str().unwrap().contains("Sponge"));
+        let claude = w.system_prompt_with(&sp, &wt(true, &tmp.join("ws")), None, &rules("## Sponge's own\nBe brief."));
+        assert!(!claude.contains("pgm:cache-epoch"), "Claude Code's prompt has no epoch line");
+        assert_eq!(wire::without_epochs(&js).replace("\n\n", "\n"), claude.replace("\n\n", "\n"), "the same words otherwise");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// T-401: two teammates' Work prompts start with the same bytes (the team laws), and only then differ (the person,
     /// the worktree, their own rules), so a prompt cache made by one run is a hit for the other's.
     #[test]
