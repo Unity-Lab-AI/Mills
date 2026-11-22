@@ -1022,7 +1022,7 @@ async function run() {
   if (process.argv.includes('--only-r627') && RUST_HUB) await r627Check(); // development: just R627 to R633 (with --stop-after R633)
   if (process.argv.includes('--only-r606') && RUST_HUB) await r606Check(); // development: just R606 to R612 (with --stop-after R612)
   if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
-  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R666 (with --stop-after R666)
+  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -6207,6 +6207,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       check('R665', 'Claude\'s private memory notes are brought into VibeRoller as proposals to review (T-396): only an admin may import them (they are files on the hub\'s machine: mills, an editor, 403), the index MEMORY.md is skipped, a "feedback" note becomes a personal rule of the admin, a "project" note knowledge of the project, nothing applies until it is approved, and a note is proposed once',
         refused === 403 && first.length === 2 && fb.kind === 'rule' && fb.scope === 'person' && fb.state === 'open' && fact.kind === 'knowledge' && fact.scope === 'project' && fact.project === 'VibeRoller' && again.length === 0,
         `mills ${refused} · first import ${first.length}: ${first.map((p) => p.kind + '/' + p.scope).join(', ')} · again ${again.length}`); }
+    // R668: outside Work (T-397): Jcode PGM signed in with `hub login` (a device token) reads what a Work run of its person is
+    // told, and proposes as an AI under its own name
+    { const s = await call('/api/device/start', null, { client: 'jcodepgm', device: 'r668 laptop' });
+      await call('/api/device/approve', U, { userCode: s.data.userCode });
+      const got = (await call('/api/device/poll', null, { deviceCode: s.data.deviceCode })).data, tok = got.token;
+      const pr = await call('/api/rules/prompt?project=VibeRoller', tok);
+      const prop = await call('/api/rules/propose', tok, { kind: 'knowledge', scope: 'team', title: 'R668 from jcode', text: 'R668 text', why: 'learned it', agent: 'Jcode PGM' });
+      const anon = await call('/api/rules/prompt', null);
+      const gone = await call('/api/devices/revoke', tok, { id: got.deviceId }); // the device leaves t-user's list again (R237 counts it)
+      check('R668', 'Jcode PGM outside Work gets the team\'s rules too (T-397): with its `hub login` device token GET /api/rules/prompt?project= answers what a Work run of that person in that project is told (the team laws, and their own personal rule), POST /api/rules/propose with agent "Jcode PGM" records an AI\'s proposal by "<name> · Jcode PGM" that waits for a person; without a sign-in nothing (401)',
+        pr.status === 200 && /Worktree law/.test(pr.data.team || '') && /R662 personal text/.test(pr.data.scoped || '') && prop.status === 200 && prop.data.ai === true && / · Jcode PGM$/.test(prop.data.by || '') && prop.data.state === 'open' && anon.status === 401 && gone.status === 200,
+        `prompt ${pr.status}: team ${(pr.data.team || '').length} chars, scoped has the personal rule ${/R662 personal text/.test(pr.data.scoped || '')} · proposal ${prop.status} by ${prop.data.by} ai ${prop.data.ai} ${prop.data.state} · signed out ${anon.status} · device revoked ${gone.status}`); }
     // R666: [static] the tools are offered by both MCP servers, and the page has the Rules screen and the pop-up
     { const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
       const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
@@ -6216,7 +6228,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
         `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const askOnce = async (msg, after) => { let q = null; const seen = {};

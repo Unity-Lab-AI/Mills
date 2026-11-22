@@ -7,6 +7,17 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.78.1 — 2026-11-21
+
+PATCH: **the team's rules reach Jcode PGM outside Work too** (T-397, with Jcode PGM 1.1.0).
+
+### Added
+- `GET /api/rules/prompt?project=` answers what a Work run of the person in that project is told (team laws and
+  knowledge, the project's rules, the person's own). Jcode PGM signed in with `hub login` reads it with its device
+  token and puts it into its prompt, with its own `rules_list` / `rules_read` / `rules_propose` tools.
+- `POST /api/rules/propose` takes `agent` (e.g. "Jcode PGM"): the proposal is then an AI's, by "<name> · <agent>", and can
+  only ever wait for a person. R668 checks both.
+
 ## 5.78.0 — 2026-11-21
 
 MINOR: **Rules: what every AI of the team follows and knows, as VibeRoller data the team sees and manages** (T-396, Sponge:
