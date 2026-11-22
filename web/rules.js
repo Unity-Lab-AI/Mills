@@ -224,10 +224,51 @@ const RULES = (() => {
     const project = window.prompt('Which project are they about?', 'VibeRoller'); if (project === null) return;
     try { const d = await post('/api/rules/import-memory', { dir: dir.trim(), project: project.trim() }); msg((d.proposals || []).length + ' proposals to review.'); refresh(true); } catch (e) { msg(e.message, true); }
   }
+  // ── the knowledge lookup (T-398): what an AI is handed for a question (the team's knowledge, the vault, the team notes) ──
+  const SOURCE = { knowledge: 'Team knowledge', rules: 'Rule', vault: 'Vault', notes: 'Team note' };
+  function lookUp(q) {
+    if (!leave()) return;
+    R.view = { id: '#lookup' };
+    const { body } = doc('Look up');
+    body.append(el('div', 'ruMeta', 'What an AI is handed for a question: the best matches of the team\'s knowledge, the PsyGraphMedia-Vault and the team notes, by keywords (typos forgiven), by meaning and through the vault\'s links. Every Work message gets the best of these with it.'));
+    const box = inp(q || '', 'Ask a question or type a few words…'); box.type = 'search';
+    const out = el('div', 'ruLook');
+    body.append(field('Question', box), out);
+    const run = async () => {
+      const text = box.value.trim(); out.textContent = '';
+      if (!text) return;
+      try {
+        const d = await json('/api/knowledge/search?limit=10&q=' + encodeURIComponent(text));
+        if (!(d.hits || []).length) { out.append(el('div', 'bdNone', 'Nothing relevant enough (an AI would be handed nothing for this).')); return; }
+        for (const h of d.hits) {
+          const row = el('div', 'ruVer'), top = el('div', 'ruVerTop');
+          top.append(el('b', '', h.title), el('small', '', (SOURCE[h.source] || h.source) + (h.via ? ' · through a link' : '') + ' · ' + (h.matched || []).join(', ')));
+          const open = btn('Open'); open.onclick = () => openDoc(h.id, text);
+          top.append(el('span', 'ruGrow'), open);
+          row.append(top, el('div', 'ruMeta', h.snippet || ''));
+          out.append(row);
+        }
+        out.append(el('div', 'ruMeta', (d.indexed || 0) + ' documents are looked through.'));
+      } catch (e) { out.append(el('div', 'bdNone', e.message)); }
+    };
+    let t = null; box.oninput = () => { clearTimeout(t); t = setTimeout(run, 300); };
+    box.focus(); if (q) run();
+  }
+  async function openDoc(id, q) {
+    try {
+      const d = await json('/api/knowledge/read?id=' + encodeURIComponent(id));
+      R.view = { id };
+      const { bar, body } = doc(d.title || id);
+      const back = btn('Back to the lookup'); back.onclick = () => lookUp(q); bar.append(back);
+      body.append(el('div', 'ruMeta', (SOURCE[d.source] || d.source) + ' · ' + (d.path || id)));
+      const text = el('div', 'ruText md'); MD.render(text, d.text || ''); body.append(text);
+    } catch (e) { msg(e.message, true); }
+  }
   function wire() {
     if (wire.done) return; wire.done = true;
     $('ruNew').onclick = () => editForm(null, 'save');
     $('ruExport').onclick = exportLaws; $('ruImport').onclick = importMemory;
+    if ($('ruLookup')) $('ruLookup').onclick = () => lookUp('');
     const f = R.f, again = () => { clearTimeout(R.qTimer); R.qTimer = setTimeout(() => refresh(true), 300); };
     $('ruKind').onchange = () => { f.kind = $('ruKind').value; refresh(true); };
     $('ruScope').onchange = () => { f.scope = $('ruScope').value; refresh(true); };

@@ -7,6 +7,58 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.79.0 — 2026-11-22
+
+MINOR: **the rules are always read, and knowledge comes from a lookup** (T-398, Sponge: "make sure the rules are always going
+to be read, since we are turning memory off. same with knowlege, with proper RAG lookup"; "advanced algorithm paired with
+keywords, no LLM"; "this might also expand the PGM / Viberoller vaults").
+
+### Added
+- **pgm-rag-internal**, a new library (pure Rust, no model, no network, deterministic):
+  - Obsidian-style notes are read with their front-matter (title, aliases, tags, type, project, links), headings,
+    `[[wiki links]]` and #tags.
+  - Words are stemmed (Porter) and filler words dropped.
+  - BM25F scores each field with its own weight; typos are matched by trigrams and by edit distance.
+  - Latent semantic analysis (a truncated randomized SVD of the TF-IDF matrix) finds notes that say the same thing in
+    other words.
+  - Scores are fused with a prior per note type (generated changelogs and tasks count less) and with title hits.
+  - A hit lifts the notes it links to (one hop). The project being worked in is favoured, a relevance floor drops noise
+    (an unrelated question gets nothing), MMR keeps near-duplicates out, and snippets fit a size budget.
+  - On the PsyGraphMedia-Vault (829 notes) the index builds in about 0.3 s and a lookup takes a few ms.
+- **The knowledge lookup in the hub** (`modules/knowledge.rs`). One index over three sources:
+  - the Rules store (knowledge, and the rules);
+  - the team notes;
+  - the PsyGraphMedia-Vault, from config `vaultDir`, by default `<projectsRoot>/PsyGraphMedia-Vault/_repo`.
+  The vault's templates, tools and generated copies are skipped. The index is rebuilt in the background when a note
+  changes, and at once when the Rules store does. A personal entry is only ever found by its owner.
+  - **Every Work turn** gets the best matches of its message ("[Knowledge looked up for this message …]"), on every
+    engine (Claude here and on AI hosts, Jcode PGM, the Jcode PGM Server). It travels with the turn, so the cached
+    system prompt stays the same.
+  - **Tools:** `knowledge_search` and `knowledge_read` (team MCP and the native host's list). Routes:
+    `GET /api/knowledge/search` and `/api/knowledge/read`.
+  - **Rules page:** a **Look up** view shows what an AI is handed for a question, and opens any document.
+- **Rules are always read; knowledge is an index.** Every run's prompt carries all its rules whole: the team laws,
+  the project's rules and the person's own. Knowledge is listed by id and title; its text comes with the messages it
+  matters for, or through `knowledge_read`.
+
+### Changed
+- The Rules store's prompt and `/api/rules/prompt` list knowledge as an index instead of its text, so the prompt
+  stays small as knowledge grows. Export team laws writes the team rules only.
+- With it: Jcode PGM 1.1.1 (knowledge_search / knowledge_read through the hub), and the PsyGraphMedia-Vault's generator
+  writing Rules/ and Knowledge/ from the store (team and project entries only).
+
+### Checks
+- R669: every kind of session (main, planner, no project) is given the team laws and the person's own rules, with
+  Claude's private memory off.
+- R670: a question gets the piece of knowledge it matters for; an unrelated message gets nothing; the prompt holds the
+  index line, not the text.
+- R671: the vault and the notes are searched: a typo, the link lift, templates skipped, a team note found,
+  knowledge_read, personal entries kept private, the tools in a run.
+- R180: Jcode's overlay carries the laws.
+- Unit tests in pgm-rag-internal (stemming, parsing, LSA, Jacobi, keywords, typos, the floor, title hits, graph lift,
+  project, MMR, meaning).
+- Unit test in pgm-ai-internal: every kind of session's prompt carries the store's rules whole, or LAWS.md without them.
+
 ## 5.78.1 — 2026-11-21
 
 PATCH: **the team's rules reach Jcode PGM outside Work too** (T-397, with Jcode PGM 1.1.0).

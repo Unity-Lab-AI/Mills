@@ -61,6 +61,8 @@ impl AiHub for Hub {
         out
     }
     fn rules_prompt(&self, user: &str, project: &str) -> (Option<String>, String) { self.mods.rules.prompt(user, project) }
+    fn knowledge_tool(&self, name: &str, args: &Value, a: &Account, project: &str) -> Value { super::knowledge::tool(self, name, args, &a.username, project) }
+    fn knowledge_for_turn(&self, user: &str, project: &str, message: &str) -> String { self.mods.knowledge.for_turn(&self.mods.rules, user, project, message) }
     fn re_tool<'a>(&'a self, name: &'a str, args: &'a Value, a: &'a Account) -> Fut<'a, Value> { Box::pin(async move { self.mods.re.tool(name, args, a).await }) }
     fn machines_of(&self, u: &str) -> Vec<Value> { self.mods.auth.devices.machines_of(u) }
     fn pgm_server(&self) -> Option<(String, String)> { super::pgm::work_server(self) }

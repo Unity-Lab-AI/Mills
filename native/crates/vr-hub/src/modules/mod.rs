@@ -36,6 +36,7 @@ pub mod pgm;
 pub mod native_releases;
 pub mod notes;
 pub mod rules;
+pub mod knowledge;
 pub mod openai;
 pub mod unity;
 pub mod unity_brain;
@@ -98,6 +99,8 @@ pub struct Modules {
     pub notes: notes::Notes,
     /// the team's rules and knowledge (T-396): VibeRoller/Rules, first filled from LAWS.md
     pub rules: rules::Rules,
+    /// the knowledge lookup over the Rules store, the team notes and the vault (T-398)
+    pub knowledge: knowledge::Knowledge,
     pub files: files::Files,
     pub ai: Arc<ai_hosts::AiHosts>,
     pub native: native_releases::Releases,
@@ -132,9 +135,11 @@ impl Modules {
         let api = openai::Api::new(root, &accounts);
         let users: Vec<(String, String, bool)> = accounts.into_iter().map(|a| (a.username, a.display, a.admin)).collect();
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
+        let work = Arc::new(work::Work::new(root, cfg));
+        let knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
         Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
             rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
-            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work: Arc::new(work::Work::new(root, cfg)), gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
+            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
     pub fn mills_dir(&self) -> std::path::PathBuf { self.mills.clone() }
     /// config publicUrl when it is an https address, else this machine (bridge/server.js PUBLIC_URL)
@@ -358,6 +363,15 @@ pub fn start_background(hub: &Arc<Hub>) {
             }
         }
     } }); }
+    // the knowledge lookup's index (T-398): built now, then again whenever the rules, the notes or the vault changed
+    let h = hub.clone();
+    forever("knowledge index", move || { let h = h.clone(); async move {
+        loop {
+            let h2 = h.clone();
+            let _ = tokio::task::spawn_blocking(move || { if h2.mods.knowledge.refresh(&h2.mods.rules) { println!("[vr-hub] knowledge: {} documents indexed (rules, team notes, vault {})", h2.mods.knowledge.size(), h2.mods.knowledge.vault.display()); } }).await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    } });
     let h = hub.clone();
     forever("notes watch", move || { let h = h.clone(); async move {
         let mut rx = h.mods.notes.ver.subscribe();
@@ -610,6 +624,10 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     if p == "/api/rules" || p.starts_with("/api/rules/") {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
         return rules::http(hub, r, &u);
+    }
+    if p.starts_with("/api/knowledge/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return knowledge::http(hub, r, &u);
     }
     // ----- files: the chat's attachments (ciphertext), Work uploads, the Files library -----
     if p == "/api/room/file" || p.starts_with("/api/room/file/") || p == "/api/work/file" || p.starts_with("/api/work/file/") || p == "/api/library" || p.starts_with("/api/library/") {

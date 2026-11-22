@@ -62,6 +62,11 @@ pub trait AiHub: Send + Sync {
     /// What a run of `user` in `project` is told (T-396): the team laws and knowledge when the hub keeps any (else
     /// `None`, and the run keeps the LAWS.md it was given), and the project's and the person's own rules.
     fn rules_prompt(&self, _user: &str, _project: &str) -> (Option<String>, String) { (None, String::new()) }
+    /// A knowledge tool (T-398: `knowledge_search` / `knowledge_read`) of this account's run in `project`.
+    fn knowledge_tool(&self, _name: &str, _args: &Value, _a: &Account, _project: &str) -> Value { serde_json::json!({ "ok": false, "error": "The knowledge lookup is not available on this hub." }) }
+    /// What a Work turn of `user` in `project` is given with `message` (T-398): the best matches of the team's
+    /// knowledge, the vault and the team notes; empty when nothing is relevant (or the program has no lookup).
+    fn knowledge_for_turn(&self, _user: &str, _project: &str, _message: &str) -> String { String::new() }
     /// An RE container tool (`re_start` to `re_stop`, T-303): `{ ok, result }` / `{ ok: false, error }`. A program without the container manager says so.
     fn re_tool<'a>(&'a self, _name: &'a str, _args: &'a Value, _a: &'a Account) -> Fut<'a, Value> { Box::pin(async { serde_json::json!({ "ok": false, "error": "The RE containers are not available on this hub." }) }) }
     // ---- the chat's AI member

@@ -174,6 +174,17 @@ On disk, the `mills` account is `bridge/auth.json` + `bridge/state.json` + `Vibe
    applies. Claude Code's own private memory is off in Work runs (it kept rules nobody else could see); an admin brings
    old memory notes in as proposals with **Import Claude's memory…**. A hub imports `LAWS.md` once as its first team
    laws; live and dev share the rules over the data bridge.
+   **Rules are always read; knowledge is looked up** (T-398). Every run's prompt carries all its rules in full, and
+   lists knowledge by id and title. With every Work message, VibeRoller looks up the pieces that matter for it and
+   sends them along: the team's knowledge, the **PsyGraphMedia-Vault** (config `vaultDir`, by default the vault
+   project's checkout) and the team notes. The AI has `knowledge_search` / `knowledge_read` for more, and the Rules
+   page's **Look up** shows what it would be handed. The lookup needs no language model (library `pgm-rag-internal`):
+   - keywords (BM25F over title, aliases, tags, headings and text), with typos forgiven;
+   - meaning learned from the notes themselves (latent semantic analysis);
+   - the vault's `[[links]]` (a hit lifts the notes it links to);
+   - a floor, so an unrelated question gets nothing.
+   The vault's `tools/sync.js` writes the approved team and project rules and knowledge back into the vault's `Rules/`
+   and `Knowledge/`.
 7. **Work → Tasks pane** (rail button **Tasks**): what you or your Claude hold, what's due within a week (yours or unassigned), and what's assigned to you. Each task has **Claude** (hand it to Claude) and **Open** (jump to it on the board).
 8. **Unity** (menu) is Unity as your own assistant. Everything runs on the host PC that runs `start.bat`; you only need the browser.
    - Ask her to add / list / finish tasks (priorities, due dates, notes), add calendar events, set reminders ("remind me in 20 minutes…"), remember things about you, keep a knowledge base, do math, tell the time. Your tasks, calendar, reminders and memory are yours alone (kept in your account's folder on the host).
