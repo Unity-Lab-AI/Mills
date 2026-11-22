@@ -29,6 +29,8 @@
 //!   near-miss lookup that is allowed for plain questions only
 //! - [`route`]: prefix-cache locality for local and shared backends: a session stays on the backend that holds its
 //!   prefix; vLLM `/metrics` parsing
+//! - [`wire`]: the OpenAI-chat wire (OpenRouter): the system prompt's cache breakpoint, placed by the planner and
+//!   never past the providers' 4, and a conversation's sticky `session_id`
 //!
 //! Each arrives behind a switch with the ledger measuring it first.
 
@@ -42,6 +44,7 @@ pub mod route;
 pub mod shape;
 pub mod simulate;
 pub mod tokens;
+pub mod wire;
 
 /// A short content hash (SHA-256, first 12 hex chars): enough to say "the same bytes", never used as a secret.
 pub fn short_hash(text: &str) -> String {

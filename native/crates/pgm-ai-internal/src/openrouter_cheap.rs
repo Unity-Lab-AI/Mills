@@ -178,4 +178,16 @@ mod tests {
         assert_eq!(provider_for("m/held"), json!({ "order": ["g/1", "g/2"], "allow_fallbacks": false, "zdr": true, "data_collection": "deny" }));
         assert_eq!(provider_for("m/never-chosen"), json!({ "zdr": true, "data_collection": "deny", "sort": "price" }));
     }
+    /// T-401: a re-pick reorders the green endpoints (prices move), but a session already served by one of them stays
+    /// there (its cache is warm); a pin outside the green list never gets in.
+    #[test]
+    fn a_live_session_keeps_its_green_endpoint_when_a_new_choice_reorders_them() {
+        let pick = |r: &str, price: f64| Pick { route: r.into(), provider: "g".into(), in_per_m: price, out_per_m: price, blended: price, discount: None, tps: None, near: false };
+        hold_for_test("m/reordered", vec![pick("g/now-cheapest", 1.0), pick("g/was-cheapest", 1.1), pick("g/third", 2.0)], Duration::ZERO);
+        let p = json!({ "kind": "openrouter", "pairs": [{ "id": "or/auto", "model": "m/reordered", "route": "vr-auto-cheap" }] });
+        let shaped = |pin: Option<&str>| { let mut b = json!({ "model": "or/auto" }); if let Some(pin) = pin { b["provider"] = json!({ "order": [pin] }); } crate::openrouter::shape(&p, &mut b); b["provider"]["order"].clone() };
+        assert_eq!(shaped(None), json!(["g/now-cheapest", "g/was-cheapest", "g/third"]), "a new session takes the cheapest");
+        assert_eq!(shaped(Some("g/was-cheapest")), json!(["g/was-cheapest", "g/now-cheapest", "g/third"]), "a live session stays where its cache is");
+        assert_eq!(shaped(Some("not/green")), json!(["g/now-cheapest", "g/was-cheapest", "g/third"]), "a pin never brings in a non-green endpoint");
+    }
 }

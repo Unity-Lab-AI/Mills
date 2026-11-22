@@ -7,6 +7,44 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.79.1 — 2026-11-22
+
+PATCH: **we stop breaking our own prompt cache** (T-401, phase 1 of the cache plan T-399, team note
+plans/pgm-cache-proxy.md; Sponge: "Yes, fix them next (on dev first)").
+
+### Fixed
+- **A session stays on the provider that holds its cache** (`openrouter::shape`). When jcode pins the provider it saw
+  answer (`provider.order` = [it]), the hub used to replace that order with the key's own list, so the next turn could
+  land on a cold provider. Now the pinned provider stays first, but only among the providers the key allows: a pin
+  outside the key's list is ignored. A key that allows any provider puts the pin first and may still fall back.
+- **"Cheapest that works" no longer moves a live session** (`openrouter_cheap`). A new pick that reorders the green
+  endpoints keeps the endpoint a running session already uses.
+- **The team laws lead the Work system prompt** (`work::render_prompt`). They are the same for everyone, so teammates on
+  one model now share that cached prefix. The person's own lines and the worktree follow, then the person's own rules.
+
+### Added
+- **`pgm-context-internal::wire`** (also in pgm-libs 5.31.1 and in Jcode PGM's mirror, library law): the OpenAI-chat
+  wire's cache helpers.
+  - A system-prompt breakpoint, placed by `assembly::plan` (only for a model that takes markers and a block big enough
+    to be cached; never a fifth marker).
+  - A conversation's sticky `session_id`, from the model and the first message without its markers.
+  - The pin rule above (`pinned` / `keep_pin`). The Jcode PGM Server used to drop a session's pin as well; since Jcode
+    PGM 1.1.2 it keeps it the same way.
+- **`openrouter::shape()` uses it for every chat request**, whoever built it (an older Jcode PGM, the hub's own asks).
+  It adds the system breakpoint and the `session_id` where the caller sent none, and keeps a caller's own.
+
+### Checks
+- New unit checks:
+  - `a_sessions_pinned_provider_stays_first_within_what_the_key_allows`, which also shows that `session_id` and the
+    cache markers pass through `shape()` untouched, and that an older client's request gets both (the same key on the
+    next turn, no marker for a model that caches by itself);
+  - 4 `wire` checks in pgm-context-internal;
+  - `a_live_session_keeps_its_green_endpoint_when_a_new_choice_reorders_them`;
+  - `two_teammates_prompts_share_the_team_laws_prefix`.
+- R181 also checks that a real Work run's system prompt starts with the laws and has the person after them (`syslead`).
+- Jcode PGM 1.1.2 does its half: a cache breakpoint at the end of the system prompt, and a stable `session_id` per
+  conversation.
+
 ## 5.79.0 — 2026-11-22
 
 MINOR: **the rules are always read, and knowledge comes from a lookup** (T-398, Sponge: "make sure the rules are always going

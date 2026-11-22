@@ -207,12 +207,20 @@ pub fn shape(p: &Value, body: &mut Value) {
     if !body.is_object() { return; }
     let step = body["_vr_step"].as_u64().unwrap_or(0) as usize; if let Some(o) = body.as_object_mut() { o.remove("_vr_step"); }
     let ps = pairs_of(p); let asked = s(body, "model");
+    use pgm_context_internal::wire;
+    // T-401: the provider this session was served by (jcode pins the one it saw answer). Its prompt cache is warm there,
+    // so it stays first, but only among the providers the key allows (wire::keep_pin, the same in the Jcode PGM Server)
+    let pin = wire::pinned(body);
     if let Some(pr) = ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
         if crate::openrouter_cheap::is_auto(pr) {
-            // T-390: the cheapest green endpoints in order, as vr-auto-cheap chose them (the async callers choose first)
+            // T-390: the cheapest green endpoints in order, as vr-auto-cheap chose them (the async callers choose first);
+            // a session already on one of them stays there when a later choice reorders the list (T-401)
             body["model"] = pr["model"].clone();
-            body["provider"] = crate::openrouter_cheap::provider_for(&s(pr, "model"));
+            let mut route = crate::openrouter_cheap::provider_for(&s(pr, "model"));
+            if route["order"].as_array().is_some_and(|o| !o.is_empty()) { wire::keep_pin(&mut route, pin.as_deref()); }
+            body["provider"] = route;
             body["usage"] = json!({ "include": true });
+            wire::cache_ready(body);
             return;
         }
         let st = steps_of(pr); let one = st.get(step).or(st.first()).cloned().unwrap_or_else(|| json!({}));
@@ -222,9 +230,14 @@ pub fn shape(p: &Value, body: &mut Value) {
         let mut route = json!({ "allow_fallbacks": !chained && pr["allowFallbacks"] == json!(true) });
         let order: Vec<String> = if chained { list_of(&one["provider"]) } else { list_of(&pr["providers"]) };
         if !order.is_empty() { route["order"] = json!(order); }
+        // a key that allows any provider: the pin goes first and may still fall back (a pin is about the cache)
+        if !chained { wire::keep_pin(&mut route, pin.as_deref()); }
         body["provider"] = route;
     }
     body["usage"] = json!({ "include": true });
+    // T-401: the conversation's sticky session_id and the system prompt's breakpoint, for every chat request whoever
+    // built it (an older Jcode PGM, the hub's own asks); a caller's own are kept
+    wire::cache_ready(body);
 }
 /// A POST to OpenRouter at `path` (under its API base) with the provider's key, the hub's referer and title, the body
 /// shaped by [`shape`].
@@ -703,6 +716,43 @@ mod tests {
         assert_eq!(b["tools"][0]["type"], "function"); assert_eq!(b["stream"], true); // everything else as it came
         let mut q = json!({ "model": "or/qwen" }); shape(&p, &mut q); assert_eq!(q["provider"], json!({ "allow_fallbacks": true })); assert_eq!(q["model"], "qwen/qwen3-coder");
         let mut other = json!({ "model": "openai/gpt-5" }); shape(&p, &mut other); assert_eq!(other["model"], "anthropic/claude-sonnet-4.5"); // an unlisted model never goes
+    }
+    /// T-401: a session that was served by one provider stays on it (its prompt cache is warm there). jcode pins the
+    /// provider it saw answer (`provider.order` = [it]); the hub keeps that pin first as long as the key allows that
+    /// provider, and never lets a pin reach a provider outside the key's list.
+    #[test]
+    fn a_sessions_pinned_provider_stays_first_within_what_the_key_allows() {
+        let p = json!({ "kind": "openrouter", "pairs": [
+            { "id": "or/sonnet", "model": "anthropic/claude-sonnet-4.5", "providers": ["anthropic", "amazon-bedrock", "google-vertex"], "allowFallbacks": false },
+            { "id": "or/qwen", "model": "qwen/qwen3-coder", "providers": [], "allowFallbacks": false }] });
+        let pinned = |model: &str, pin: &str| { let mut b = json!({ "model": model, "provider": { "order": [pin], "allow_fallbacks": false } }); shape(&p, &mut b); b["provider"].clone() };
+        // the session landed on Bedrock: it stays on Bedrock, the rest of the key's list behind it
+        assert_eq!(pinned("or/sonnet", "amazon-bedrock"), json!({ "allow_fallbacks": false, "order": ["amazon-bedrock", "anthropic", "google-vertex"] }));
+        // a provider the key does not allow is never reached by a pin: the key's own order stands
+        assert_eq!(pinned("or/sonnet", "some-other-host"), json!({ "allow_fallbacks": false, "order": ["anthropic", "amazon-bedrock", "google-vertex"] }));
+        // a key that allows any provider: the pin goes first, and a down provider may still fall back (no hard pin)
+        assert_eq!(pinned("or/qwen", "deepinfra"), json!({ "allow_fallbacks": true, "order": ["deepinfra"] }));
+        // without a pin, as before
+        let mut b = json!({ "model": "or/sonnet" }); shape(&p, &mut b);
+        assert_eq!(b["provider"]["order"], json!(["anthropic", "amazon-bedrock", "google-vertex"]));
+        // the session's sticky key (jcode's `session_id`) and its cache markers reach OpenRouter untouched
+        let mut b = json!({ "model": "or/qwen", "session_id": "jc-abc", "messages": [{ "role": "system", "content": [{ "type": "text", "text": "laws", "cache_control": { "type": "ephemeral" } }] }] });
+        shape(&p, &mut b);
+        assert_eq!(b["session_id"], json!("jc-abc"));
+        assert_eq!(b["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
+        // an older Jcode PGM (or the hub's own ask) sends neither: the hub adds the conversation's key, and a breakpoint
+        // after a system prompt big enough to be cached, for a model that takes markers
+        let laws = "Test what the code does. ".repeat(400);
+        let older = |model: &str, turns: Value| { let mut b = json!({ "model": model, "messages": turns }); shape(&p, &mut b); b };
+        let t1 = older("or/sonnet", json!([{ "role": "system", "content": laws }, { "role": "user", "content": "build it" }]));
+        assert_eq!(t1["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }), "{}", t1["messages"][0]);
+        assert_eq!(t1["messages"][0]["content"][0]["text"], json!(laws));
+        let key = t1["session_id"].as_str().expect("a sticky key").to_string();
+        let t2 = older("or/sonnet", json!([{ "role": "system", "content": format!("{laws} changed") }, { "role": "user", "content": "build it" }, { "role": "assistant", "content": "ok" }, { "role": "user", "content": "now test" }]));
+        assert_eq!(t2["session_id"].as_str(), Some(key.as_str()), "the next turn keeps the key");
+        let q = older("or/qwen", json!([{ "role": "system", "content": laws }, { "role": "user", "content": "build it" }]));
+        assert_eq!(q["messages"][0]["content"], json!(laws), "a model that caches by itself gets no marker");
+        assert!(q["session_id"].is_string());
     }
     #[test]
     fn a_personal_key_is_checked_shown_as_four_characters_and_its_refusal_is_plain() {
