@@ -32,6 +32,31 @@ pub struct RunSpec {
     pub cap_add: Vec<String>,
     pub in_dir: PathBuf,
     pub out_dir: PathBuf,
+    /// more bind mounts (a program that keeps a workspace for its copies: the hub's MCP connectors), each one
+    /// checked by [`Mount::check`] before a copy starts with it
+    pub mounts: Vec<Mount>,
+    /// environment inside the copy (`-e NAME=value`), each pair checked by [`env_ok`]
+    pub env: Vec<(String, String)>,
+}
+
+/// One more host folder or file in a copy. The exchange folders stay what they are: nothing is mounted on or under
+/// /work/in and /work/out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount { pub src: PathBuf, pub dst: String, pub read_only: bool }
+impl Mount {
+    pub fn check(&self) -> Result<(), String> {
+        let d = &self.dst;
+        if !d.starts_with('/') || d.contains("..") || d.contains(',') || d.contains('\0') || d == "/" || d == "/work" { return Err(format!("{d} cannot be mounted on.")); }
+        for x in ["/work/in", "/work/out"] { if d == x || d.starts_with(&format!("{x}/")) { return Err(format!("{d} is the exchange folder.")); } }
+        let src = self.src.to_string_lossy();
+        if src.contains(',') || !self.src.is_absolute() { return Err(format!("{src} cannot be mounted.")); }
+        if !self.src.exists() { return Err(format!("{src} is not there.")); }
+        Ok(())
+    }
+}
+/// A name for `-e`: letters, digits and _, not starting with a digit; the value has no NUL or line break.
+pub fn env_ok(k: &str, v: &str) -> bool {
+    !k.is_empty() && k.len() < 100 && !k.as_bytes()[0].is_ascii_digit() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !v.contains(['\0', '\n', '\r'])
 }
 impl RunSpec {
     /// The arguments after `run` (the same for Podman and Docker).
@@ -51,6 +76,10 @@ impl RunSpec {
         for (src, dst) in [(&self.in_dir, "/work/in"), (&self.out_dir, "/work/out")] {
             a.push("--mount".into()); a.push(format!("type=bind,src={},dst={}", src.display(), dst));
         }
+        for m in &self.mounts {
+            a.push("--mount".into()); a.push(format!("type=bind,src={},dst={}{}", m.src.display(), m.dst, if m.read_only { ",ro" } else { "" }));
+        }
+        for (k, v) in &self.env { a.push("-e".into()); a.push(format!("{k}={v}")); }
         a.push("-w".into()); a.push("/work".into());
         // keep the copy alive whatever the image's own entrypoint is
         a.push("--entrypoint".into()); a.push("sleep".into());
@@ -197,7 +226,7 @@ mod tests {
     use super::*;
     #[test]
     fn run_args_are_locked_down() {
-        let s = RunSpec { name: "pgm-re-ab12cd34".into(), image: "localhost/pgm-re-base:1.0.1".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 1024, cap_add: vec!["SYS_PTRACE".into()], in_dir: "/x/in".into(), out_dir: "/x/out".into() };
+        let s = RunSpec { name: "pgm-re-ab12cd34".into(), image: "localhost/pgm-re-base:1.0.1".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 1024, cap_add: vec!["SYS_PTRACE".into()], in_dir: "/x/in".into(), out_dir: "/x/out".into(), mounts: vec![], env: vec![] };
         let a = s.args().join(" ");
         for must in ["--rm", "--network none", "--cap-drop ALL", "--cap-add SYS_PTRACE", "--security-opt no-new-privileges", "--pids-limit 1024", "--memory 4g", "--cpus 2", "dst=/work/in", "dst=/work/out", "--pull=never", "--name pgm-re-ab12cd34"] { assert!(a.contains(must), "{must} missing in {a}"); }
         assert!(!a.contains("--privileged") && !a.contains("-v "));
@@ -205,5 +234,19 @@ mod tests {
         let mut on = s.clone(); on.network = true;
         assert!(!on.args().join(" ").contains("--network"), "network on = the engine's default network");
         assert!(a.ends_with("localhost/pgm-re-base:1.0.1 infinity"));
+    }
+    #[test]
+    fn more_mounts_and_env_go_in_as_asked_and_the_exchange_folders_stay_theirs() {
+        let mut s = RunSpec { name: "pgm-mcp-ab12cd34".into(), image: "img".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 0, cap_add: vec![], in_dir: "/x/in".into(), out_dir: "/x/out".into(), mounts: vec![], env: vec![] };
+        s.mounts = vec![Mount { src: "/srv/ws".into(), dst: "/work/ws".into(), read_only: false }, Mount { src: "/srv/bin/jcodepgm".into(), dst: "/opt/jcodepgm/jcodepgm".into(), read_only: true }];
+        s.env = vec![("HOME".into(), "/work/home".into())];
+        let a = s.args().join(" ");
+        assert!(a.contains("type=bind,src=/srv/ws,dst=/work/ws ") && a.contains("dst=/opt/jcodepgm/jcodepgm,ro") && a.contains("-e HOME=/work/home"), "{a}");
+        assert!(a.ends_with("img infinity"));
+        let tmp = std::env::temp_dir();
+        for bad in ["/work/in", "/work/out/x", "/work", "/", "rel", "/a/../b", "/a,b"] { assert!(Mount { src: tmp.clone(), dst: bad.into(), read_only: false }.check().is_err(), "{bad} must be refused"); }
+        assert!(Mount { src: tmp.clone(), dst: "/work/ws".into(), read_only: false }.check().is_ok());
+        assert!(Mount { src: tmp.join("not-there-pgm-sandbox"), dst: "/work/ws".into(), read_only: false }.check().is_err());
+        assert!(env_ok("HOME", "/x") && !env_ok("1A", "x") && !env_ok("A-B", "x") && !env_ok("A", "x\ny"));
     }
 }

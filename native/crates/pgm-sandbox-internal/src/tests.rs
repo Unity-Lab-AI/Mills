@@ -309,3 +309,40 @@ fn mcp_tools_call_cap_and_close_on_stop() {
     m.stop(&a, &s.id).unwrap();
     assert!(!m.mcp_open(&s.id) && KILLS.load(Ordering::SeqCst) == kills + 1, "the session ends with the copy");
 }
+
+#[test]
+fn a_program_starts_its_own_copies_with_a_workspace_and_relays_mcp_as_it_is() {
+    let (m, fake, _) = mgr("extra");
+    let ws = root("extra-ws"); std::fs::create_dir_all(&ws).unwrap();
+    let ok = Extra { mounts: vec![Mount { src: ws.clone(), dst: "/work/ws".into(), read_only: false }], env: vec![("HOME".into(), "/work/ws/.home".into())] };
+    let s = m.start_with(&me("mcp:ab12cd34"), "connector", &StartOpts::default(), ok).unwrap();
+    assert_eq!(s.state, State::Running);
+    let run = fake.runs.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((run.mounts.len(), run.env[0].0.as_str()), (1, "HOME"), "the workspace and the environment reach the engine");
+    // a mount on the exchange folder, one that is not there, a bad name: refused before anything runs
+    let n = fake.runs.lock().unwrap().len();
+    for bad in [Extra { mounts: vec![Mount { src: ws.clone(), dst: "/work/out".into(), read_only: false }], env: vec![] }, Extra { mounts: vec![Mount { src: ws.join("nope"), dst: "/work/ws".into(), read_only: true }], env: vec![] }, Extra { mounts: vec![], env: vec![("A B".into(), "x".into())] }] {
+        assert_eq!(m.start_with(&me("x"), "", &StartOpts::default(), bad).unwrap_err().status, 400);
+    }
+    assert_eq!(fake.runs.lock().unwrap().len(), n);
+    // a plain start has none of it
+    m.start(&me("y"), "", &StartOpts::default()).unwrap();
+    assert!(fake.runs.lock().unwrap().last().unwrap().mounts.is_empty());
+}
+
+#[test]
+fn mcp_request_passes_any_method_and_gives_the_result_unchanged() {
+    let r = root("mcpreq"); std::fs::create_dir_all(&r).unwrap();
+    let script = r.join("fake-mcp.sh"); std::fs::write(&script, FAKE_MCP).unwrap();
+    let mut cfg = Config::new(r.join("x"), "img:1"); cfg.mcp_result_cap = 5000;
+    let m = Manager::new(Box::new(Local(Arc::new(Fake::default()), script)), cfg);
+    let a = me("alice");
+    let s = m.start(&a, "mcp", &StartOpts::default()).unwrap();
+    let list = m.mcp_request(&a, &s.id, "tools/list", json!({}), Some(10)).unwrap();
+    assert_eq!(list["tools"][0]["description"], json!("Echo the arguments back.\nSecond line."), "the whole description, not a summary");
+    let big = m.mcp_request(&a, &s.id, "tools/call", json!({ "name": "big", "arguments": {} }), Some(10)).unwrap();
+    assert!(big["content"][0]["text"].as_str().unwrap().len() > 100_000, "no cap: the relay gets it all");
+    assert_eq!(m.mcp_request(&a, &s.id, "nope/nope", json!({}), Some(10)).unwrap_err().status, 422);
+    assert_eq!(m.mcp_request(&me("bob"), &s.id, "tools/list", json!({}), None).unwrap_err().status, 403);
+    m.stop(&a, &s.id).unwrap();
+}

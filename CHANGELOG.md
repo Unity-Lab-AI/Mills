@@ -7,6 +7,81 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.0 — 2026-11-22
+
+MINOR: **MCP connectors** (T-412). Everyone can have their own MCP server for any AI site that takes a custom
+connector (Claude, ChatGPT, Gemini, Grok …), from a new **MCP** tile in the main menu. Sponge: "the server would handle
+everything on its own and give you the information you need, you just would give it a name". The plan is the team note
+plans/mcp-connectors.md; Jcode's side is Jcode PGM 1.4.0, the container side pgm-libs 5.33.0.
+
+### Added
+- **Two kinds of connector:**
+  - **On the server**: Jcode PGM's tools (`jcodepgm mcp serve`) in a container of its own (pgm-sandbox-internal, name
+    `pgm-mcp-<copy>`).
+    - 2 CPUs / 4 GB, and no network unless its owner switches it on.
+    - Its workspace (`Mcp/<id>/work`, at /work/ws) is kept between calls.
+    - It stops after 30 idle minutes and the next call starts it again.
+    - The hub runs its own 0755 copy of `jcodepgm` (config `mcp.jcodepgm`), so the original's mode does not matter and
+      swapping it never touches a running container.
+  - **This computer**: Jcode PGM on the person's own computer, with no container and no port forwarded.
+    - `jcodepgm mcp link --hub … --code …` once, then `jcodepgm mcp run`.
+    - It long-polls `/mcp-link/poll` and answers on `/mcp-link/reply`.
+    - Jcode's own safety (its destructive-command gate, the person's hooks) decides there, unchanged.
+- **The MCP endpoint**: Streamable HTTP at `/mcp/<id>`, plain JSON answers.
+  - The hub answers `initialize` (version negotiation, a session id), `ping` and the prompts itself. The prompts are
+    `about`, `team-rules`, and `my-rules` when the caller is known.
+  - It passes `tools/list` and `tools/call` on to the connector's Jcode.
+  - Notifications get 202, batches are answered per request, GET is 405.
+- **Two ways in**, each switchable, both at once:
+  - the **secret URL** `/mcp/<id>/<secret>` (48 hex). A wrong secret or an unknown connector is 404.
+  - **OAuth 2.1**:
+    - protected-resource metadata (RFC 9728) named in the 401's `WWW-Authenticate`;
+    - authorization-server metadata (RFC 8414);
+    - dynamic client registration (RFC 7591). Only https, or http://localhost, or an app's own scheme;
+    - `/mcp-oauth/authorize` sends the person to the page (`/#mcp-authorize=<id>`) to approve;
+    - PKCE S256 only, a code works once;
+    - an access token lasts 1 h, a refresh token 30 days and is used once. Tokens are bound to their connector.
+- **Its own host name**: `<id>-mcp.<domain>` (config `mcp.hostDomain`) answers the same, once the wildcard DNS and
+  its certificate are there (root steps, Sponge's).
+- **Who**:
+  - Everyone makes personal connectors, 5 each.
+  - A team (a chat server) has its admins' connectors, 20 at most. Anyone else in it asks, and an admin approves or
+    refuses. Everyone in the team may sign in to them with OAuth; only the admins change or delete them.
+  - Team connectors run on the server.
+- **Secrets are shown once** (made, approved, regenerated) and the store (`Mcp/connectors.json`, 0600, the Rust
+  hub's own file) keeps only their hashes.
+  - "New secret URL" stops the old one at once.
+  - "Link again" unlinks the computer.
+  - "Sign out every AI site" throws the OAuth tokens out.
+  - Deleting a connector removes its container, its workspace, its grants and its link.
+- **web/mcp.js** (the MCP screen and the OAuth approve dialog).
+  - The menu tile, the screen, `sw.js` caching it.
+
+### Changed
+- `pgm-sandbox-internal` (pgm-libs 5.33.0):
+  - `Manager::start_with` with `Extra { mounts, env }`, checked by `Mount::check` / `env_ok`;
+  - `RunSpec.mounts` / `.env`;
+  - `Manager::mcp_request` (any method, result unchanged);
+  - `Manager::purge_dir`.
+- The front's page-origin check leaves the MCP routes alone. They carry their own secrets, never a cookie.
+
+### Checks
+- R673 making connectors, secrets once, limits;
+- R674 the secret URL as MCP;
+- R675 a computer's link and its long poll;
+- R676 OAuth 2.1 from the 401 to the refresh;
+- R677 team requests and approvals;
+- R678 a server connector's container: workspace kept across an idle stop, network switch, delete;
+- R679 the own host name.
+- Unit checks:
+  - `a_resource_address_names_its_connector_and_nothing_else`;
+  - `only_safe_redirects_are_registered`;
+  - `pkce_s256_is_unpadded_base64url_of_sha256`.
+- pgm-sandbox-internal:
+  - `more_mounts_and_env_go_in_as_asked_and_the_exchange_folders_stay_theirs`;
+  - `a_program_starts_its_own_copies_with_a_workspace_and_relays_mcp_as_it_is`;
+  - `mcp_request_passes_any_method_and_gives_the_result_unchanged`.
+
 ## 5.81.1 — 2026-11-22
 
 PATCH: **the cache proxy on dev for OpenRouter, and keep-warm for short pauses only** (Sponge: "finish it out and
