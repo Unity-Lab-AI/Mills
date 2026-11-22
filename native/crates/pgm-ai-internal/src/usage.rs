@@ -29,7 +29,7 @@ const CACHE_LEDGER_DAYS: u64 = 40;
 /// every host window from here); this copy then keeps what it saw in memory, on top of the file as it was at start.
 /// The cache ledger (T-400, `cache-ledger.jsonl`, the Rust hub's alone) is one line per answered request with its time,
 /// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from.
-pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>> }
+pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>> }
 impl Usage {
     pub fn new(root: &std::path::Path, cfg: &pgm_core_internal::config::Config, persist: bool) -> Usage {
         let file = root.join("usage.json");
@@ -38,7 +38,28 @@ impl Usage {
         if !db["sources"].is_object() { db["sources"] = json!({}); }
         let ledger = root.join("cache-ledger.jsonl");
         prune_ledger(&ledger, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
-        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()) }
+        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()) }
+    }
+    /// T-400: the cache ledger from before it existed, once (a marker file says it was done): every Work request in the
+    /// accounts' journals of the last 40 days (each session's `work-sessions/<id>.jsonl` and its `.old` generation, the
+    /// first session's `work-journal.jsonl`), each message once, with the session's harness as its engine. They go before
+    /// what the ledger already holds, and only from before its first line, so nothing is counted twice. `accounts` =
+    /// (username, account folder). Returns how many requests it added.
+    pub fn backfill(&self, accounts: &[(String, PathBuf)]) -> usize {
+        let marker = self.ledger.with_file_name("cache-ledger.backfilled");
+        if marker.exists() { return 0; }
+        let rows = journal_rows(accounts, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
+        let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = std::fs::read_to_string(&self.ledger).unwrap_or_default();
+        let first = existing.lines().filter_map(|l| serde_json::from_str::<Row>(l).ok()).map(|r| r.at_ms).min().unwrap_or(u64::MAX);
+        let older: Vec<String> = rows.iter().filter(|r| r.at_ms < first).filter_map(|r| serde_json::to_string(r).ok()).collect();
+        if !older.is_empty() {
+            let tmp = self.ledger.with_extension("jsonl.tmp");
+            let text: String = older.iter().map(|l| format!("{l}\n")).collect::<String>() + &existing;
+            if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &self.ledger).is_err() { return 0; }
+        }
+        let _ = std::fs::write(&marker, format!("{{\"at\":{},\"rows\":{}}}\n", now_ms(), older.len()));
+        older.len()
     }
     /// One answered request into the cache ledger. A request with no tokens is left out, and so is the same message seen
     /// again in a session (Claude Code repeats a message's usage on each of its content blocks).
@@ -52,6 +73,7 @@ impl Usage {
         }
         let Ok(line) = serde_json::to_string(&row) else { return };
         use std::io::Write;
+        let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.ledger) { let _ = writeln!(f, "{line}"); }
     }
     /// The ledger's requests since `since_ms`, of one person (None: everyone's).
@@ -82,6 +104,8 @@ impl Usage {
             // only the all-models windows (not seven_day_opus / _sonnet / _overage_included)
             let key = match kind.as_str() { "seven_day" | "weekly" | "7d" => Some("seven_day"), "five_hour" | "5h" | "session" => Some("five_hour"), _ => None };
             if let Some(key) = key {
+                // a reading with its own number, for the window ledger (T-400)
+                if key == "five_hour" { if let (Some(u), Some(r)) = (num(&info["utilization"]).or(num(&info["usage"])), to_ms(&info["resetsAt"]).or(to_ms(&info["resets_at"]))) { self.note_window_sample(source, (if u > 1.0 { u / 100.0 } else { u }).clamp(0.0, 1.0), r); } }
                 self.with_bucket(source, |b| {
                     if !b["limits"].is_object() { b["limits"] = json!({}); }
                     let prev = b["limits"][key].clone(); let now = now_ms();
@@ -116,7 +140,7 @@ impl Usage {
         db["answers"][person][kind] = t;
         self.save(&db);
         drop(db);
-        self.note_turn(Row { at_ms: now_ms(), person: person.into(), session: String::new(), engine: kind.into(), model: model.into(), usage: u.clone(), usd: None }, "");
+        self.note_turn(Row { at_ms: now_ms(), person: person.into(), session: String::new(), engine: kind.into(), model: model.into(), usage: u.clone(), usd: None, source: String::new() }, "");
     }
     /// A person's answers outside Work, summed over their providers (Null when none yet): turns, input (paid), output,
     /// cached (read from the cache), written (into it), hit = cached / (input + cached + written), and `by` per kind.
@@ -134,13 +158,36 @@ impl Usage {
     }
     /// Anthropic's own numbers for one source (the relayed calls' headers): exact, kept, they win.
     pub fn note_windows(&self, source: &str, w: &Value) {
+        let mut five = None;
         self.with_bucket(source, |b| {
             if !b["limits"].is_object() { b["limits"] = json!({}); }
             for key in ["five_hour", "seven_day"] {
                 let x = &w[key]; let (Some(u), Some(r)) = (num(&x["utilization"]), to_ms(&x["resetsAt"])) else { continue };
-                b["limits"][key] = json!({ "status": x["status"].as_str().unwrap_or(""), "utilization": (if u > 1.0 { u / 100.0 } else { u }).clamp(0.0, 1.0), "resetsAt": r, "at": now_ms(), "exact": true });
+                let u = (if u > 1.0 { u / 100.0 } else { u }).clamp(0.0, 1.0);
+                if key == "five_hour" { five = Some((u, r)); }
+                b["limits"][key] = json!({ "status": x["status"].as_str().unwrap_or(""), "utilization": u, "resetsAt": r, "at": now_ms(), "exact": true });
             }
         });
+        if let Some((u, r)) = five { self.note_window_sample(source, u, r); }
+    }
+    /// T-400 (open question 2): a reading of a source's 5-hour window into `window-ledger.jsonl` when it changed, so how
+    /// much each kind of token moves it can be fitted against the cache ledger (`cachestats::window_weights`).
+    fn note_window_sample(&self, source: &str, utilization: f64, resets_at: u64) {
+        let source = if source.is_empty() { "hub" } else { source };
+        {
+            let mut last = self.last_window.lock().unwrap_or_else(|e| e.into_inner());
+            if last.get(source) == Some(&(utilization.to_bits(), resets_at)) { return; }
+            last.insert(source.to_string(), (utilization.to_bits(), resets_at));
+        }
+        let s = cachestats::WindowSample { at_ms: now_ms(), source: source.into(), utilization, resets_at };
+        let Ok(line) = serde_json::to_string(&s) else { return };
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.ledger.with_file_name("window-ledger.jsonl")) { let _ = writeln!(f, "{line}"); }
+    }
+    /// The window readings since `since_ms`.
+    pub fn window_samples(&self, since_ms: u64) -> Vec<cachestats::WindowSample> {
+        let text = std::fs::read_to_string(self.ledger.with_file_name("window-ledger.jsonl")).unwrap_or_default();
+        text.lines().filter_map(|l| serde_json::from_str::<cachestats::WindowSample>(l).ok()).filter(|s| s.at_ms >= since_ms).collect()
     }
     /// The exact windows of a source (null when not known or reset).
     pub fn windows(&self, source: &str) -> Value {
@@ -166,6 +213,42 @@ impl Usage {
         json!({ "now": now, "of": if source.is_empty() { "hub" } else { source }, "five_hour": win("five_hour", &b["fiveStart"], FIVE_H), "seven_day": win("seven_day", &b["weekStart"], SEVEN_D), "context": c })
     }
 }
+/// The Work requests in the accounts' journals since `since_ms`, in time order (see [`Usage::backfill`]). A journal line
+/// is `{ run, n, at, ev }`; a request is an `assistant` event with `message.usage`, counted once per message id.
+pub fn journal_rows(accounts: &[(String, PathBuf)], since_ms: u64) -> Vec<Row> {
+    let mut rows = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (user, dir) in accounts {
+        let ws = dir.join("work-sessions");
+        let primary = read_json_file(&dir.join("work-sessions.json"))["primary"].as_str().map(String::from).unwrap_or_else(|| "primary".into());
+        let mut files: Vec<(String, PathBuf)> = vec![];
+        for f in ["work-journal.old.jsonl", "work-journal.jsonl"] { files.push((primary.clone(), dir.join(f))); }
+        if let Ok(rd) = std::fs::read_dir(&ws) {
+            let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".jsonl")).collect();
+            names.sort();
+            for n in names { let sid = n.trim_end_matches(".jsonl").trim_end_matches(".old").to_string(); files.push((sid, ws.join(n))); }
+        }
+        for (sid, f) in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            let st = read_json_file(&ws.join(format!("{sid}.json")));
+            let harness = st["state"]["sessionHarness"].as_str().filter(|h| !h.is_empty()).unwrap_or("claude").to_string();
+            for line in text.lines().filter(|l| l.contains("\"usage\"") && l.contains("\"assistant\"")) {
+                let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+                let (ev, at) = (&v["ev"], v["at"].as_u64().unwrap_or(0));
+                if ev["type"] != "assistant" || at < since_ms { continue; }
+                let Some(u) = pgm_context_internal::ledger::parse_usage(&ev["message"]["usage"]) else { continue };
+                let id = ev["message"]["id"].as_str().unwrap_or("");
+                if !id.is_empty() && !seen.insert((sid.clone(), id.to_string())) { continue; }
+                if u.total_input() + u.output == 0 { continue; }
+                rows.push(Row { at_ms: at, person: user.clone(), session: sid.clone(), engine: format!("work-{harness}"), model: ev["message"]["model"].as_str().unwrap_or("").to_string(), usage: u, usd: None, source: String::new() });
+            }
+        }
+    }
+    rows.sort_by_key(|r| r.at_ms);
+    rows
+}
+fn read_json_file(p: &std::path::Path) -> Value { std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) }
+
 /// Drops the cache ledger's lines older than `before_ms` (at start; a line that does not parse goes too).
 fn prune_ledger(path: &std::path::Path, before_ms: u64) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
@@ -181,7 +264,8 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     let days = days.clamp(1, CACHE_LEDGER_DAYS);
     let team = team && admin;
     let rows = u.cache_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) });
-    let o = cachestats::Opts::default();
+    // the catalogue's own prices where it has the model (Sponge 2026-11-22: "the catalogue first"), else the family table
+    let o = cachestats::Opts { rates: Some(crate::openrouter_catalog::cached_rates_of), ..cachestats::Opts::default() };
     let by = if ["engine", "person", "session", "model", "day"].contains(&by) { by } else { "engine" };
     let key = |r: &Row| match by {
         "person" => r.person.clone(), "session" => if r.session.is_empty() { "(no session)".into() } else { r.session.clone() }, "model" => r.model.clone(),
@@ -190,7 +274,10 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     };
     let all = cachestats::stats(&rows.iter().collect::<Vec<_>>(), &o);
     let groups: Vec<Value> = cachestats::group(&rows, key, &o).into_iter().take(100).map(|(k, s)| json!({ "key": k, "stats": s })).collect();
-    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups })
+    // open question 2 (team view only: every account's tokens): how much a cached read moves a subscription window
+    // against a paid token, once 20 intervals of readings carry tokens (null until then)
+    let windows = if team { let since = now_ms().saturating_sub(days * 86_400_000); cachestats::window_weights(&rows, &u.window_samples(since), 20).map(|w| json!(w)).unwrap_or(Value::Null) } else { Value::Null };
+    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows })
 }
 
 /// The larger window a model can have (Claude's 1M context).
@@ -308,6 +395,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// T-400 (open question 2): a source's 5-hour readings go into the window ledger when they change, from Anthropic's
+    /// headers (note_windows) and from the stream's own rate-limit events
+    #[test]
+    fn window_readings_are_kept_when_they_change() {
+        let root = std::env::temp_dir().join(format!("vr-usage-windows-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
+        let cfg = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        let u = Usage::new(&root, &cfg, true);
+        let resets = now_ms() + 3_600_000;
+        let w = |p: f64| json!({ "five_hour": { "utilization": p, "resetsAt": resets, "status": "allowed" } });
+        u.note_windows("h:gee/claude", &w(0.40)); u.note_windows("h:gee/claude", &w(0.40)); u.note_windows("h:gee/claude", &w(0.41));
+        u.note_event(&json!({ "type": "rate_limit_event", "rate_limit_info": { "rateLimitType": "five_hour", "utilization": 42, "resetsAt": resets, "status": "allowed" } }), "");
+        let s = u.window_samples(0);
+        assert_eq!(s.iter().map(|x| (x.source.as_str(), (x.utilization * 100.0).round() as u64)).collect::<Vec<_>>(), [("h:gee/claude", 40), ("h:gee/claude", 41), ("hub", 42)], "the same reading twice is one line; 42 is 42 %");
+        assert!(s.iter().all(|x| x.resets_at == resets));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// T-400: the ledger fills in from the Work journals once: each message once, the session's harness as its engine,
+    /// only from before the ledger's own first line, and never again after the marker.
+    #[test]
+    fn the_cache_ledger_fills_in_once_from_the_work_journals() {
+        let root = std::env::temp_dir().join(format!("vr-usage-backfill-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root);
+        let acct = root.join("profiles").join("ann"); std::fs::create_dir_all(acct.join("work-sessions")).unwrap();
+        let now = now_ms();
+        let ev = |at: u64, id: &str, read: u64| format!("{{\"run\":\"r\",\"n\":1,\"at\":{at},\"ev\":{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"model\":\"m\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":5,\"cache_read_input_tokens\":{read},\"cache_creation_input_tokens\":0}}}}}}}}\n");
+        let journal = [ev(now - 3_600_000, "m1", 100), ev(now - 3_599_000, "m1", 100), ev(now - 60_000, "m2", 200), format!("{{\"run\":\"r\",\"at\":{},\"user\":\"hi\"}}\n", now - 3_700_000), ev(now - 50 * 86_400_000, "m0", 9)].concat();
+        std::fs::write(acct.join("work-sessions").join("s-1.jsonl"), journal).unwrap();
+        std::fs::write(acct.join("work-sessions").join("s-1.json"), r#"{"state":{"sessionHarness":"jcode"}}"#).unwrap();
+        let cfg = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        let u = Usage::new(&root, &cfg, true);
+        // a request the live ledger already holds, from 30 s ago: the journal's last request (60 s ago) is older, so it comes in
+        u.note_turn(Row { at_ms: now - 30_000, person: "ann".into(), session: "s-1".into(), engine: "work-jcode".into(), model: "m".into(), usage: LedgerUsage { input: 1, ..Default::default() }, usd: None, source: String::new() }, "m3");
+        let accounts = vec![("ann".to_string(), acct.clone())];
+        assert_eq!(u.backfill(&accounts), 2, "m1 once, m2; not the 50-day-old one, not the user line");
+        let rows = u.cache_rows(0, None);
+        assert_eq!(rows.iter().map(|r| r.usage.cache_read).collect::<Vec<_>>(), [100, 200, 0], "in time order, before the live line");
+        assert!(rows.iter().all(|r| r.engine == "work-jcode" && r.person == "ann" && r.session == "s-1"));
+        assert_eq!(u.backfill(&accounts), 0, "once only");
+        assert_eq!(u.cache_rows(0, None).len(), 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// T-400: every answer goes into the cache ledger once (a message repeated on its content blocks is one request);
     /// a person sees their own requests, an admin the team's, and lines past 40 days are gone after a restart.
     #[test]
@@ -318,7 +447,7 @@ mod tests {
         std::fs::write(root.join("cache-ledger.jsonl"), format!("{}\nnot json\n", serde_json::to_string(&old).unwrap())).unwrap();
         let u = Usage::new(&root, &cfg, true);
         assert!(u.cache_rows(0, None).is_empty(), "the 41-day-old line and the broken one were pruned at start");
-        let w = |at: u64, write: u64, read: u64| Row { at_ms: at, person: "sponge".into(), session: "s1".into(), engine: "work-claude".into(), model: "claude-opus-5-5".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: read, cache_write: write }, usd: None };
+        let w = |at: u64, write: u64, read: u64| Row { at_ms: at, person: "sponge".into(), session: "s1".into(), engine: "work-claude".into(), model: "claude-opus-5-5".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: read, cache_write: write }, usd: None, source: String::new() };
         let now = now_ms();
         u.note_turn(w(now - 900_000, 40_000, 0), "m1"); u.note_turn(w(now - 899_000, 40_000, 0), "m1"); // the same message again: once
         u.note_turn(w(now - 60_000, 0, 40_000), "m2");

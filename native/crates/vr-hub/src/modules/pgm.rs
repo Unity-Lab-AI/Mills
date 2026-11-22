@@ -156,7 +156,9 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
             if pair.is_empty() || !matches!(kind.as_str(), "team" | "mine") { return answer(400, json!({ "error": "A charge names the pair and its kind (\"team\" or \"mine\", as route said)." })); }
             let (p, routed) = pgm_ai_internal::openrouter::pgm_charge_provider(&*ah, &u, &pair, kind == "mine");
             let model = if model.is_empty() { routed.clone() } else { model.chars().take(120).collect() };
-            let native = json!({ "prompt_tokens": tin, "completion_tokens": tout, "total_tokens": tin + tout, "cost": usd });
+            // T-400 (add-only): a newer server also says what of tokensIn came from the cache and what was written to it
+            let (cr, cw) = (b["cacheRead"].as_u64().unwrap_or(0).min(tin), b["cacheWrite"].as_u64().unwrap_or(0).min(tin));
+            let native = json!({ "prompt_tokens": tin, "completion_tokens": tout, "total_tokens": tin + tout, "cost": usd, "prompt_tokens_details": { "cached_tokens": cr, "cache_write_tokens": cw } });
             pgm_ai_internal::gateway::charge_external(&ah, &u, &key(), &p, &routed, &model, &native);
             audit::record(&u, "pgm.charge", &pair, json!({ "kind": kind, "usd": usd, "tokensIn": tin, "tokensOut": tout, "model": model }), &ip);
             answer(200, json!({ "ok": true }))

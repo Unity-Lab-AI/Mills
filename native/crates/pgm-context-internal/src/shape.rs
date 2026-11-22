@@ -216,6 +216,12 @@ impl Shaper {
         match t[..i].rfind('\n') { Some(n) if n > 0 => n + 1, _ => i }
     }
 
+    /// Keeps `full` in the stash under a new handle (VibeRoller T-406: before a code read is cut to its skeleton);
+    /// None when there is no stash to keep it in, so nothing is ever cut that cannot be fetched back.
+    pub fn stash(&mut self, full: &str, turn: usize) -> Option<Handle> {
+        match self.write_stash(full, turn) { (h, true) => Some(h), _ => None }
+    }
+
     /// Lines `from..=to` (1-based) of a stashed output; None when there is no such stash.
     pub fn fetch(&self, handle: &str, from: usize, to: usize) -> Option<String> {
         if !handle.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return None; }
@@ -247,6 +253,31 @@ fn is_pass_line(t: &str) -> bool {
         || (t.contains("::") && (t.ends_with(" PASSED") || t.contains(" PASSED ")))
 }
 fn is_run_noise(t: &str) -> bool { t.starts_with("=== RUN") || t.starts_with("=== PAUSE") || t.starts_with("=== CONT") }
+
+/// VibeRoller T-406 (compress only the delta): a big source file read, as its skeleton: every declaration's line number
+/// and one-line signature ([`crate::repomap::extract`]), the bodies left out, and the stash handle that brings any lines
+/// back (the whole file is stashed first: nothing is lost). None for a file under `min_lines` lines or with fewer than 3
+/// declarations (prose, data, config: left as they are). A read tool that numbers its lines ("  12\tcode", "12│code",
+/// "12: code") is read without the numbers; the skeleton's numbers are the file's own.
+pub fn skeleton(path: &str, text: &str, handle: &str, min_lines: usize) -> Option<String> {
+    let lines = text.lines().count();
+    if lines < min_lines { return None; }
+    let strip = |l: &str| -> Option<String> {
+        let t = l.trim_start();
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 { return None; }
+        let rest = &t[digits..];
+        ['\t', '│', '|', ':', '→'].iter().find_map(|sep| rest.strip_prefix(*sep)).map(|r| r.strip_prefix(' ').unwrap_or(r).to_string())
+    };
+    let sample: Vec<&str> = text.lines().take(50).collect();
+    let numbered = !sample.is_empty() && sample.iter().filter(|l| strip(l).is_some()).count() * 10 >= sample.len() * 9;
+    let code: String = if numbered { text.lines().map(|l| strip(l).unwrap_or_else(|| l.to_string())).collect::<Vec<_>>().join("\n") } else { text.to_string() };
+    let map = crate::repomap::extract(path, &code);
+    if map.symbols.len() < 3 { return None; }
+    let mut out = format!("[skeleton of {path}: {lines} lines, {} declarations with their line numbers, bodies left out. The whole file is kept as {handle}: context_fetch(\"{handle}\", from_line, to_line) brings any lines back; read the lines you change before editing]\n", map.symbols.len());
+    for s in &map.symbols { out.push_str(&format!("{:>6}  {}\n", s.line, s.signature)); }
+    Some(out)
+}
 
 /// What `raw` is, from the tool name, a hint (the shaper key: "bash:cargo test", "read:/src/a.rs") and the text itself.
 /// File reads are always `Plain` (the model quotes them). Order: git diff, cargo, test runner, git status, JSON, listing.
@@ -465,6 +496,27 @@ fn fold_listing(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-406: a big source read becomes its declarations with their own line numbers and the handle of the whole file
+    #[test]
+    fn a_big_source_read_becomes_its_skeleton_and_small_files_and_prose_stay() {
+        let mut src = String::new();
+        for i in 0..40 { src.push_str(&format!("pub fn step_{i}(x: u32) -> u32 {{\n    let y = x + {i};\n{}    y * 2\n}}\n\n", "    let y = y.wrapping_mul(3).rotate_left(1);\n".repeat(7))); }
+        let numbered: String = src.lines().enumerate().map(|(i, l)| format!("{:>6}\t{l}\n", i + 1)).collect();
+        for text in [&src, &numbered] {
+            let s = skeleton("src/steps.rs", text, "stash-x-1-1", 100).expect("480 lines of code");
+            assert!(s.starts_with("[skeleton of src/steps.rs: 480 lines, 40 declarations") && s.contains("context_fetch(\"stash-x-1-1\""), "{s}");
+            assert!(s.contains("     1  pub fn step_0(x: u32) -> u32") && s.contains("   469  pub fn step_39(x: u32) -> u32"), "the file's own line numbers: {s}");
+            assert!(!s.contains("y * 2"), "no bodies");
+            assert!(s.len() * 3 < text.len());
+        }
+        assert!(skeleton("src/steps.rs", &src, "h", 1_000).is_none(), "under the minimum: left as it is");
+        assert!(skeleton("README.md", &"Words and more words.\n".repeat(300), "h", 100).is_none(), "prose: left as it is");
+        let mut sh = Shaper::new(Limits::default(), Some(&std::env::temp_dir().join(format!("vr-skel-{}", std::process::id()))));
+        let h = sh.stash(&src, 3).expect("kept in the stash");
+        assert_eq!(sh.fetch(&h.id, 13, 13).unwrap(), "pub fn step_1(x: u32) -> u32 {", "any lines come back");
+        assert!(Shaper::new(Limits::default(), None).stash(&src, 1).is_none(), "no stash: nothing may be cut");
+    }
 
     #[test]
     fn clean_strips_noise_but_keeps_content() {

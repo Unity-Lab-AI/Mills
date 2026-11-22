@@ -67,6 +67,8 @@ bridge/openrouter-team.json
 # the cache ledger (T-400): one line per answered request, for the cache view over time; data, never shipped
 bridge/cache-ledger.jsonl
 bridge/cache-ledger.jsonl.tmp
+bridge/cache-ledger.backfilled
+bridge/window-ledger.jsonl
 # more of the hub's own data in its folder that git did not ignore yet (found by R656, T-388): agent-to-agent messages,
 # the site roles, the transfer area, the Work journal
 bridge/agents/
