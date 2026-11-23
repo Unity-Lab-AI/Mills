@@ -1,5 +1,5 @@
 {
-  "project": "5.82.1",
+  "project": "5.82.2",
   "modules": {
     "bridge/ai-node.js": "3.4.1",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -39,7 +39,7 @@
     "bridge/vr-host.js": "1.0.0",
     "bridge/vr-setup.js": "1.1.0",
     "bridge/work-state.js": "1.0.0",
-    "bridge/worktree.js": "2.6.0",
+    "bridge/worktree.js": "2.6.1",
     "web/agents.js": "1.0.0",
     "web/apisetup.js": "1.0.1",
     "web/appsignin.js": "1.0.0",

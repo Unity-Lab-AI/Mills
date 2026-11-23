@@ -7,6 +7,24 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.2 — 2026-11-23
+
+PATCH: **Forgejo only, no GitHub** (Sponge: "We shouldent be using github at all... we should be doing this on
+forgejo").
+- `worktree.js live` no longer asks GitHub (`gh run list` on Unity-Lab-AI/Mills) for a Pages deploy. It says the lab
+  server's auto-deploy ships main from Forgejo.
+- `.github/workflows/pages.yml` (the old GitHub Pages copy) is gone, and so is `!/.github/` from the `.gitignore`
+  whitelist. The server deploy stays `.forgejo/workflows/deploy.yml` and `deploy/autodeploy.sh`.
+- README: the address is portal.unityailab.com, and every push goes to Forgejo only.
+- Checks:
+  - R139 now expects no `.github` folder and a go-live that never runs `gh`;
+  - R121 no longer reads pages.yml.
+- **Fixed (T-413): a linked machine's process list on a busy computer.** `proc_list` kept an arbitrary 1000 entries
+  of /proc, so with two suites running (more than 1000 processes) R334 / R335 / R339 failed now and then.
+  - Now it always keeps what a tool started, then the newest others, and says `total` / `truncated`
+    (pgm-net-internal, pgm-libs 5.33.1, Jcode PGM 1.4.1).
+  - The check `a_long_process_list_keeps_own_children_and_the_newest_and_says_it_was_cut` failed on the old code.
+
 ## 5.82.1 — 2026-11-23
 
 PATCH: **the menu's AI section is laid out like Productivity**, more compact (Sponge: "re-organize the AI section like the
