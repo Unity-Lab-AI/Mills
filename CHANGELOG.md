@@ -7,6 +7,14 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.1 — 2026-11-23
+
+PATCH: **the menu's AI section is laid out like Productivity**, more compact (Sponge: "re-organize the AI section like the
+productivy section (more compact)").
+- The AI tiles (Agents, Unity, Rules, MCP) sit two to a row (`#menu .menuSec[data-menusec="ai"]`, web/polish.css).
+- Rules and MCP have shorter descriptions, the length of the Productivity tiles'.
+- Check: R641 now also expects AI two to a row.
+
 ## 5.82.0 — 2026-11-22
 
 MINOR: **MCP connectors** (T-412). Everyone can have their own MCP server for any AI site that takes a custom
