@@ -1,8 +1,9 @@
 //! The team's product releases (T-250, part of T-196): every product, every version, for signed-in accounts only (every
 //! account of this hub is the team; a signed-out request is 401 before it gets here, a device token counts as its person).
 //!   GET /api/releases                                  products → releases (version, date, notes, assets: name, size, platform)
-//!   GET /api/releases/file?product=&tag=&asset=        one asset, fetched from Forgejo with the hub's own token and streamed
-//! The token (env VR_FORGEJO_TOKEN, else forgejo.json "releaseToken", else its "token") stays in the hub: it is only ever
+//!   GET /api/releases/file?product=&tag=&asset=        one asset, fetched from Forgejo with that token and streamed
+//! The token (env VR_FORGEJO_TOKEN, else forgejo.json "releaseToken", else its "token"; with none of those, the signed-in
+//! person's own from Settings → My Forgejo) stays in the hub: it is only ever
 //! sent to the Forgejo address, never to the page, never logged. Which repos: config "releases": [{product, repo, label}]
 //! (default: the four PGM products). The list is cached for a few minutes. AI hosts keep updating through /node/update.
 use serde_json::{json, Value};
@@ -13,8 +14,9 @@ use super::{answer, Routed};
 use crate::front::{Hub, Req};
 
 const TTL: Duration = Duration::from_secs(300);
-pub struct Releases { cache: Mutex<Option<(Instant, Value)>> }
-impl Releases { pub fn new() -> Releases { Releases { cache: Mutex::new(None) } } }
+/// The catalogue as each token sees it (the hub's own, a person's, none), by a hash of the token
+pub struct Releases { cache: Mutex<std::collections::HashMap<String, (Instant, Value)>> }
+impl Releases { pub fn new() -> Releases { Releases { cache: Mutex::new(Default::default()) } } }
 
 fn forgejo_json(hub: &Hub) -> Value { std::fs::read_to_string(hub.root.join("forgejo.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) }
 fn base(hub: &Hub) -> String { forgejo_json(hub)["url"].as_str().map(String::from).or_else(|| hub.cfg.get("forgejoUrl").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| "https://git.unityailab.com".into()).trim_end_matches('/').to_string() }
@@ -62,14 +64,37 @@ pub fn platform(name: &str) -> &'static str {
     else { "" }
 }
 fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
-fn auth(hub: &Hub, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder { let t = token(hub); if t.is_empty() { rb } else { rb.header("authorization", format!("token {t}")) } }
+/// Whose token reads the release repos (they are private): the hub's own when it has one, else the signed-in person's,
+/// from Settings → My Forgejo (bridge/forgejo-users.json; live and dev had no hub token, 2026-11-23: R680)
+#[derive(Clone)]
+enum Who { Hub(String), Person(String, String), Nobody }
+fn who(hub: &Hub, user: &str) -> Who {
+    let t = token(hub);
+    if !t.is_empty() { return Who::Hub(t); }
+    let rec = std::fs::read_to_string(hub.root.join("forgejo-users.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["users"][user].clone()).unwrap_or(Value::Null);
+    match rec["token"].as_str().map(str::trim).filter(|t| !t.is_empty()) { Some(t) => Who::Person(t.to_string(), rec["login"].as_str().unwrap_or(user).to_string()), None => Who::Nobody }
+}
+impl Who {
+    fn token(&self) -> &str { match self { Who::Hub(t) | Who::Person(t, _) => t, Who::Nobody => "" } }
+    fn key(&self) -> String { if self.token().is_empty() { String::new() } else { vr_core::crypto::sha256_hex(self.token().as_bytes()) } }
+    /// what a refusal from Forgejo means for this caller
+    fn why(&self, status: u16, repo: &str) -> String {
+        let denied = matches!(status, 401 | 403 | 404);
+        match self {
+            Who::Nobody if denied => format!("Forgejo answered {status}: {repo} is private. Connect your Forgejo account (Settings → My Forgejo) to see it."),
+            Who::Person(_, login) if denied => format!("Forgejo answered {status}: your Forgejo account ({login}) cannot see {repo}. Ask for access to it."),
+            _ => format!("Forgejo answered {status}."),
+        }
+    }
+}
+fn auth(w: &Who, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder { let t = w.token(); if t.is_empty() { rb } else { rb.header("authorization", format!("token {t}")) } }
 
-async fn fetch_one(hub: &Hub, http: &reqwest::Client, base: &str, product: &str, repo: &str, label: &str) -> Value {
+async fn fetch_one(w: &Who, http: &reqwest::Client, base: &str, product: &str, repo: &str, label: &str) -> Value {
     let url = format!("{base}/api/v1/repos/{repo}/releases?limit=50");
-    let res = tokio::time::timeout(Duration::from_secs(15), auth(hub, http.get(&url).header("accept", "application/json")).send()).await;
+    let res = tokio::time::timeout(Duration::from_secs(15), auth(w, http.get(&url).header("accept", "application/json")).send()).await;
     let list = match res {
         Ok(Ok(r)) if r.status().is_success() => r.json::<Value>().await.ok(),
-        Ok(Ok(r)) => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": format!("Forgejo answered {}.", r.status().as_u16()) }),
+        Ok(Ok(r)) => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": w.why(r.status().as_u16(), repo) }),
         _ => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": "Forgejo did not answer." }),
     };
     let releases: Vec<Value> = list.as_ref().and_then(Value::as_array).map(|a| a.iter().filter(|r| r["draft"] != json!(true)).map(|r| {
@@ -78,37 +103,42 @@ async fn fetch_one(hub: &Hub, http: &reqwest::Client, base: &str, product: &str,
     }).collect()).unwrap_or_default();
     json!({ "product": product, "label": label, "repo": repo, "releases": releases })
 }
-async fn catalogue(hub: &Hub) -> Value {
-    if let Some((at, v)) = hub.mods.releases.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() { if at.elapsed() < TTL { return v.clone(); } }
+async fn catalogue(hub: &Hub, w: &Who) -> Value {
+    let key = w.key();
+    if let Some((at, v)) = hub.mods.releases.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { if at.elapsed() < TTL { return v.clone(); } }
     let http = vr_core::hub::http_client(Duration::from_secs(10)).expect("http");
     let b = base(hub);
     let mut out = vec![];
-    for (p, r, l) in products(hub) { out.push(fetch_one(hub, &http, &b, &p, &r, &l).await); }
+    for (p, r, l) in products(hub) { out.push(fetch_one(w, &http, &b, &p, &r, &l).await); }
     let v = json!({ "products": out, "at": super::auth::iso_now() });
     // a catalogue where every product failed is not kept (the next look asks again)
-    if out.iter().any(|p| p["error"].is_null()) { *hub.mods.releases.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone())); }
+    if out.iter().any(|p| p["error"].is_null()) {
+        let mut c = hub.mods.releases.cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.retain(|_, (at, _)| at.elapsed() < TTL);
+        c.insert(key, (Instant::now(), v.clone()));
+    }
     v
 }
 
-/// Signed in (the caller has checked): the catalogue and the files.
-pub async fn route(hub: &Hub, r: &Req) -> Option<Routed> {
+/// Signed in (the caller has checked) as `user`: the catalogue and the files.
+pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
     if r.method != hyper::Method::GET { return None; }
     match r.path.as_str() {
-        "/api/releases" => Some(answer(200, catalogue(hub).await)),
-        "/api/releases/file" => Some(file(hub, r).await),
+        "/api/releases" => Some(answer(200, catalogue(hub, &who(hub, user)).await)),
+        "/api/releases/file" => Some(file(hub, r, &who(hub, user)).await),
         _ => None,
     }
 }
-async fn file(hub: &Hub, r: &Req) -> Routed {
+async fn file(hub: &Hub, r: &Req, w: &Who) -> Routed {
     let (product, tag, asset) = (r.param("product").unwrap_or_default(), r.param("tag").unwrap_or_default(), r.param("asset").unwrap_or_default());
     // only what the catalogue lists can be asked for (so the path sent to Forgejo is never the caller's own invention)
-    let cat = catalogue(hub).await;
+    let cat = catalogue(hub, w).await;
     let found = cat["products"].as_array().and_then(|a| a.iter().find(|p| p["product"] == json!(product)))
         .and_then(|p| p["releases"].as_array().and_then(|rs| rs.iter().find(|x| x["version"] == json!(tag))).map(|rel| (p["repo"].as_str().unwrap_or("").to_string(), rel["assets"].as_array().map(|a| a.iter().any(|x| x["name"] == json!(asset))).unwrap_or(false))));
     let Some((repo, true)) = found else { return answer(404, json!({ "error": "No such file in that release." })) };
     let url = format!("{}/{repo}/releases/download/{}/{}", base(hub), enc(&tag), enc(&asset));
     let http = vr_core::hub::http_client(Duration::from_secs(10)).expect("http");
-    let resp = match tokio::time::timeout(Duration::from_secs(30), auth(hub, http.get(&url)).send()).await {
+    let resp = match tokio::time::timeout(Duration::from_secs(30), auth(w, http.get(&url)).send()).await {
         Ok(Ok(x)) if x.status().is_success() => x,
         Ok(Ok(x)) => return answer(502, json!({ "error": format!("Forgejo answered {}.", x.status().as_u16()) })),
         _ => return answer(502, json!({ "error": "Forgejo did not answer." })),

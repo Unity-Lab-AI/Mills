@@ -670,7 +670,7 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
             if let Some(x) = connectors::route(hub, r, &acc).await { return x; } // MCP connectors (T-412): everyone
             if let Some(x) = gateway::admin(hub, r, &acc) { return x; } // the admin's gateway products
             if let Some(x) = downloads::route(hub, r, &acc.username) { return x; } // the Download panel
-            if let Some(x) = releases::route(hub, r).await { return x; } // the products' releases (T-250)
+            if let Some(x) = releases::route(hub, r, &acc.username).await { return x; } // the products' releases (T-250): as the person when the hub has no token
             if p == "/api/admin/unity-tools" && r.method == hyper::Method::POST { // AI Admin switches Unity's own-computer tools for one account
                 if let Some(x) = siteadmin::need(hub, u, pgm_identity_internal::siteroles::MANAGE_AI) { return x; }
                 let b = r.json();
