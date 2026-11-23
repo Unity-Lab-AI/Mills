@@ -989,9 +989,21 @@ async function releasesChecks(U, A) {
       !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.every((c) => c.auth === 'token fake-forgejo-token'),
       `answers clean ${!everything.includes('fake-forgejo-token')} · log clean ${!hubLog.includes('fake-forgejo-token')} · calls with the token ${fakeForgejo.relCalls.filter((c) => c.auth === 'token fake-forgejo-token').length}/${fakeForgejo.relCalls.length}`);
     const html270 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R274', 'T-250 [static] the Download panel has a Products section reading /api/releases and downloading through /api/releases/file (the person\'s platform first); the catalogue is cached (a second look makes no new call to Forgejo)',
-      /\/api\/releases'/.test(html270) && /\/api\/releases\/file\?/.test(html270) && /dlProducts/.test(html270) && cached,
-      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call)`);
+    // 5.82.4: the page's own download code on a streamed 3 MB answer: it says how far it is while it reads, then saves the whole file
+    const prog = { notes: [], saved: '', bytes: 0 };
+    try {
+      const src = (html270.match(/  const grabFile = async \(p, v, a, b\) => \{[\s\S]*?\n  \};\n/) || [''])[0].trim().replace(/^const grabFile = /, '').replace(/;$/, '');
+      const total = 3 * 1048576, note = { set textContent(t) { prog.notes.push(t); } };
+      const ctx = { note, size: (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB', Blob, Number, Math, setTimeout: () => {},
+        api: async () => new Response(new ReadableStream({ start(c) { for (let i = 0; i < 3; i++) c.enqueue(new Uint8Array(1048576)); c.close(); } }), { headers: { 'content-length': String(total) } }),
+        document: { createElement: () => ({ click() { prog.saved = this.download; }, remove() {} }), body: { append() {} } },
+        URL: { createObjectURL: (b) => { prog.bytes = b.size; return 'blob:x'; }, revokeObjectURL() {} }, encodeURIComponent };
+      await require('vm').runInNewContext('(' + src + ')', ctx)({ product: 'p' }, { version: 'v1' }, { name: 'f.bin', size: total }, { disabled: false });
+    } catch (e) { prog.err = e.message; }
+    const steps = prog.notes.filter((t) => /^Downloading f\.bin: \d+ % \(/.test(t));
+    check('R274', 'T-250 the Download panel has a Products section reading /api/releases and downloading through /api/releases/file (the person\'s platform first); the catalogue is cached (a second look makes no new call to Forgejo); while a file downloads the panel says how far it is (a big file never looks like nothing happens), then the browser saves all of it',
+      /\/api\/releases'/.test(html270) && /\/api\/releases\/file\?/.test(html270) && /dlProducts/.test(html270) && cached && steps.length === 3 && /100 % \(3\.0 MB of 3\.0 MB\)/.test(steps[2]) && prog.saved === 'f.bin' && prog.bytes === 3 * 1048576,
+      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call) · progress ${steps.map((t) => (t.match(/(\d+) %/) || [])[1]).join('/')} saved ${prog.saved} ${prog.bytes} ${prog.err || ''}`);
     // R680: a hub with no release token of its own (live and dev on 2026-11-23: "Forgejo answered 404" for the private
     // Jcode PGM repos): the Downloads read Forgejo as the person, with the token they connected under Settings → My Forgejo
     const fjFile = path.join(SB, 'forgejo.json'), fjSaved = fs.readFileSync(fjFile, 'utf8');
@@ -12210,8 +12222,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   check('R31', `no names / passwords / ids / hashes / local paths in tracked files (${terms.length} local terms)`, gg.status === 1, (gg.stdout || '').split('\n').slice(0, 3).join(' | '));
   const junk = [];
   (function walk(d) {
-    for (const f of fs.readdirSync(d, { withFileTypes: true })) {
-      if (['.git', '.claude', 'node_modules'].includes(f.name)) continue;
+    // native/target is build output (never shipped) that a suite running alongside creates and deletes while this walks
+    // (a vanished folder crashed the runner, 2026-11-23): skipped, and a folder that goes meanwhile is simply not there
+    let list; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+    for (const f of list) {
+      if (['.git', '.claude', 'node_modules'].includes(f.name) || path.relative(MILLS, path.join(d, f.name)) === path.join('native', 'target')) continue;
       const p = path.join(d, f.name);
       if (f.isDirectory()) walk(p); else if (/\.tmp$|^zz-|^mills-test-/.test(f.name)) junk.push(path.relative(MILLS, p));
     }
