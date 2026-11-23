@@ -7,6 +7,22 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.3 — 2026-11-23
+
+PATCH: **Jcode PGM and Jcode PGM Desktop in the Downloads again**. Before this they said "Unavailable right now:
+Forgejo answered 404".
+- The release repos (UnityAILab/Jcode-PGM-releases, …-Desktop-releases and the PGM products) are private.
+- Neither live nor dev has a release token of its own, so the hub asked Forgejo anonymously and Forgejo answered 404.
+- Now, when the hub has no token of its own (`VR_FORGEJO_TOKEN`, `forgejo.json` `releaseToken` / `token`), the
+  catalogue and the downloads use the signed-in person's token from Settings → My Forgejo. Each person sees what
+  their own Forgejo account may see.
+- The catalogue is cached per token.
+- Someone with no Forgejo connected is told to connect it; someone whose account cannot see a repo is told to ask
+  for access.
+- The token stays in the hub.
+- Check: R680, run with the hub's token taken away. It failed on the old code (anonymous download: 502).
+- The R270–R274 block of the suite is now `releasesChecks()` (`--only-r270`).
+
 ## 5.82.2 — 2026-11-23
 
 PATCH: **Forgejo only, no GitHub** (Sponge: "We shouldent be using github at all... we should be doing this on

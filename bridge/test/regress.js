@@ -378,7 +378,8 @@ function startFakeOllama() {
       // T-250: a fake Forgejo release API (a private repo: only with the hub's token) and the asset download
       if ((req.url.startsWith('/api/v1/repos/UnityAILab/') && /\/releases(\?|$)/.test(req.url)) || req.url.startsWith('/UnityAILab/fake-prod/releases/download/')) {
         fakeForgejo.relCalls.push({ url: req.url, auth: req.headers.authorization || '' });
-        if (req.headers.authorization !== 'token fake-forgejo-token') { res.writeHead(404); return res.end('{}'); }
+        // the hub's token, or (R680) the person tuser-fj's own, who may read the private repo too
+        if (!['token fake-forgejo-token', 'token fake-personal-token-1'].includes(req.headers.authorization)) { res.writeHead(404); return res.end('{}'); }
         if (req.url.startsWith('/api/v1/repos/UnityAILab/fake-prod/')) return j([
           { tag_name: 'v2.0.0', name: 'Two', draft: false, prerelease: false, published_at: '2026-10-20T10:00:00Z', body: 'Second release notes', assets: [{ name: 'fake-prod-windows-x86_64.zip', size: FAKE_ASSET.length }, { name: 'fake-prod-linux-x86_64.tar.gz', size: 5 }] },
           { tag_name: 'v1.0.0', name: 'One', draft: false, prerelease: false, published_at: '2026-10-01T10:00:00Z', body: 'First', assets: [{ name: 'fake-prod-macos-arm64.dmg', size: 3 }] },
@@ -957,6 +958,62 @@ async function mcpConnectorChecks(U, A) {
     for (const id of made) { await mc('connectors/delete', U, { id }); await mc('connectors/delete', A, { id }); }
   }
 }
+// R270 to R274 and R680 (T-250): the Products section of the Download panel (--only-r270 runs just these)
+async function releasesChecks(U, A) {
+  if (RUST_HUB) { // R270-R274 (T-250): the Products section of the Download panel: the team's product releases through the hub, with the hub's own Forgejo token
+    const s270 = {};
+    s270.anon = await call('/api/releases'); s270.anonFile = await call('/api/releases/file?product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip');
+    s270.list = await call('/api/releases', U);
+    const prods = (s270.list.data || {}).products || [], fp = prods.find((x) => x.product === 'fake-prod') || {}, gone = prods.find((x) => x.product === 'fake-gone') || {};
+    const fetchFile = (q, tok) => fetch(H + '/api/releases/file?' + q, { headers: tok ? { Authorization: 'Bearer ' + tok } : {} });
+    const fr = await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', U), got = Buffer.from(await fr.arrayBuffer());
+    s270.file = { status: fr.status, same: got.equals(FAKE_ASSET), cd: fr.headers.get('content-disposition') || '', len: fr.headers.get('content-length') };
+    s270.unlisted = (await fetchFile('product=fake-prod&tag=v2.0.0&asset=..%2F..%2Fetc%2Fpasswd', U)).status;
+    s270.unknownProduct = (await fetchFile('product=nope&tag=v2.0.0&asset=x', U)).status;
+    s270.signedOutFile = (await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', '')).status;
+    const everything = JSON.stringify(s270.list.data) + [...fr.headers.entries()].join(',');
+    const hubLog = fs.existsSync(path.join(SCRATCH, 'hub.log')) ? fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8') : '';
+    const listCalls = () => fakeForgejo.relCalls.filter((c) => /^\/api\/v1\/repos\/UnityAILab\/fake-prod\/releases/.test(c.url)).length;
+    const before = listCalls(); await call('/api/releases', U); const cached = listCalls() === before && before === 1;
+    check('R270', 'T-250 the releases catalogue lists the fake Forgejo\'s releases for a signed-in account: product, label, versions newest first (a draft is left out), date, notes, assets with name, size and the platform guessed from the name (Windows, Linux, macOS); a product whose repo cannot be read says so and the others still list',
+      s270.list.status === 200 && fp.label === 'Fake Product' && (fp.releases || []).map((x) => x.version).join() === 'v2.0.0,v1.0.0' && fp.releases[0].date === '2026-10-20T10:00:00Z' && fp.releases[0].notes === 'Second release notes'
+      && fp.releases[0].assets.map((x) => x.platform).join() === 'Windows,Linux' && fp.releases[0].assets[0].size === FAKE_ASSET.length && fp.releases[1].assets[0].platform === 'macOS' && (gone.releases || []).length === 0 && !!gone.error,
+      `list ${s270.list.status} · ${prods.map((x) => x.product + ':' + (x.releases || []).length).join(' ')} · platforms ${((fp.releases || [{ assets: [] }])[0].assets || []).map((x) => x.platform).join()}`);
+    check('R271', 'T-250 a release file streams through the hub with exactly the right bytes (300 KB), its length and a Content-Disposition naming the file',
+      s270.file.status === 200 && s270.file.same && /attachment; filename="fake-prod-windows-x86_64\.zip"/.test(s270.file.cd) && Number(s270.file.len) === FAKE_ASSET.length,
+      `status ${s270.file.status} · same bytes ${s270.file.same} · ${s270.file.cd} · length ${s270.file.len}`);
+    check('R272', 'T-250 a signed-out request is refused (401) for the catalogue and for a file; a file that is not in the catalogue (a path trick, an unknown product) is 404 and nothing is asked of Forgejo for it',
+      s270.anon.status === 401 && s270.anonFile.status === 401 && s270.signedOutFile === 401 && s270.unlisted === 404 && s270.unknownProduct === 404 && !fakeForgejo.relCalls.some((c) => /passwd|nope/.test(c.url)),
+      `signed out ${s270.anon.status}/${s270.anonFile.status}/${s270.signedOutFile} · unlisted ${s270.unlisted} · unknown product ${s270.unknownProduct}`);
+    check('R273', 'T-250 the hub\'s Forgejo token never appears in any answer (catalogue, file headers) or in the hub log, yet Forgejo got it on every call (a private repo answers 404 without it)',
+      !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.every((c) => c.auth === 'token fake-forgejo-token'),
+      `answers clean ${!everything.includes('fake-forgejo-token')} · log clean ${!hubLog.includes('fake-forgejo-token')} · calls with the token ${fakeForgejo.relCalls.filter((c) => c.auth === 'token fake-forgejo-token').length}/${fakeForgejo.relCalls.length}`);
+    const html270 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    check('R274', 'T-250 [static] the Download panel has a Products section reading /api/releases and downloading through /api/releases/file (the person\'s platform first); the catalogue is cached (a second look makes no new call to Forgejo)',
+      /\/api\/releases'/.test(html270) && /\/api\/releases\/file\?/.test(html270) && /dlProducts/.test(html270) && cached,
+      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call)`);
+    // R680: a hub with no release token of its own (live and dev on 2026-11-23: "Forgejo answered 404" for the private
+    // Jcode PGM repos): the Downloads read Forgejo as the person, with the token they connected under Settings → My Forgejo
+    const fjFile = path.join(SB, 'forgejo.json'), fjSaved = fs.readFileSync(fjFile, 'utf8');
+    const s680 = {};
+    try {
+      const noTok = JSON.parse(fjSaved); delete noTok.token; delete noTok.releaseToken; fs.writeFileSync(fjFile, JSON.stringify(noTok));
+      s680.conn = (await call('/api/forgejo/connect', U, { token: 'fake-personal-token-1' })).status;
+      await call('/api/forgejo/disconnect', A, {});
+      const mark = fakeForgejo.relCalls.length;
+      s680.u = await call('/api/releases', U);
+      const uf = await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', U);
+      s680.file = { status: uf.status, same: Buffer.from(await uf.arrayBuffer()).equals(FAKE_ASSET) };
+      s680.a = await call('/api/releases', A);
+      s680.calls = fakeForgejo.relCalls.slice(mark);
+    } finally { fs.writeFileSync(fjFile, fjSaved); }
+    const up = ((s680.u.data || {}).products || []).find((x) => x.product === 'fake-prod') || {}, ap = ((s680.a.data || {}).products || []).find((x) => x.product === 'fake-prod') || {};
+    check('R680', 'with no release token of its own, the hub lists and serves the private releases as the signed-in person, with the Forgejo token they connected (Settings → My Forgejo); someone with no Forgejo connected is told to connect it instead of a bare 404; the person\'s token never appears in an answer',
+      s680.conn === 200 && (up.releases || []).length === 2 && !up.error && s680.file.status === 200 && s680.file.same && s680.calls.some((c) => c.auth === 'token fake-personal-token-1') && !s680.calls.some((c) => c.auth === 'token fake-forgejo-token')
+      && (ap.releases || []).length === 0 && /My Forgejo/.test(ap.error || '') && !JSON.stringify([s680.u.data, s680.a.data]).includes('fake-personal-token-1'),
+      `connect ${s680.conn} · person ${(up.releases || []).length} releases ${up.error || ''} · file ${s680.file.status} ${s680.file.same} · calls ${[...new Set(s680.calls.map((c) => c.auth.slice(0, 18)))].join('/')} · no Forgejo: ${ap.error || (ap.releases || []).length}`);
+  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person']]) skip(id, what, '--rust-hub only');
+}
 function reTestCleanup() {
   if (!RE_T.ok) return;
   for (const prefix of [RE_T.prefix, RE_T.prefix.replace('pgm-re-', 'pgm-mcp-')]) { // the RE copies, the MCP connectors' (T-412)
@@ -1267,6 +1324,7 @@ async function run() {
   if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
+  if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274 and R680 (with --stop-after R680)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
   if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
@@ -6740,39 +6798,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R239', 'T-236 only a hash of a device token is kept (device-tokens.json holds neither the token nor the device code); [static] the page has the user-code box (approve) and the Signed-in devices list with Revoke',
       s.hashed && s.page, `hashed ${s.hashed} · page ${s.page}`);
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { // R270-R274 (T-250): the Products section of the Download panel: the team's product releases through the hub, with the hub's own Forgejo token
-    const s270 = {};
-    s270.anon = await call('/api/releases'); s270.anonFile = await call('/api/releases/file?product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip');
-    s270.list = await call('/api/releases', U);
-    const prods = (s270.list.data || {}).products || [], fp = prods.find((x) => x.product === 'fake-prod') || {}, gone = prods.find((x) => x.product === 'fake-gone') || {};
-    const fetchFile = (q, tok) => fetch(H + '/api/releases/file?' + q, { headers: tok ? { Authorization: 'Bearer ' + tok } : {} });
-    const fr = await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', U), got = Buffer.from(await fr.arrayBuffer());
-    s270.file = { status: fr.status, same: got.equals(FAKE_ASSET), cd: fr.headers.get('content-disposition') || '', len: fr.headers.get('content-length') };
-    s270.unlisted = (await fetchFile('product=fake-prod&tag=v2.0.0&asset=..%2F..%2Fetc%2Fpasswd', U)).status;
-    s270.unknownProduct = (await fetchFile('product=nope&tag=v2.0.0&asset=x', U)).status;
-    s270.signedOutFile = (await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', '')).status;
-    const everything = JSON.stringify(s270.list.data) + [...fr.headers.entries()].join(',');
-    const hubLog = fs.existsSync(path.join(SCRATCH, 'hub.log')) ? fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8') : '';
-    const listCalls = () => fakeForgejo.relCalls.filter((c) => /^\/api\/v1\/repos\/UnityAILab\/fake-prod\/releases/.test(c.url)).length;
-    const before = listCalls(); await call('/api/releases', U); const cached = listCalls() === before && before === 1;
-    check('R270', 'T-250 the releases catalogue lists the fake Forgejo\'s releases for a signed-in account: product, label, versions newest first (a draft is left out), date, notes, assets with name, size and the platform guessed from the name (Windows, Linux, macOS); a product whose repo cannot be read says so and the others still list',
-      s270.list.status === 200 && fp.label === 'Fake Product' && (fp.releases || []).map((x) => x.version).join() === 'v2.0.0,v1.0.0' && fp.releases[0].date === '2026-10-20T10:00:00Z' && fp.releases[0].notes === 'Second release notes'
-      && fp.releases[0].assets.map((x) => x.platform).join() === 'Windows,Linux' && fp.releases[0].assets[0].size === FAKE_ASSET.length && fp.releases[1].assets[0].platform === 'macOS' && (gone.releases || []).length === 0 && !!gone.error,
-      `list ${s270.list.status} · ${prods.map((x) => x.product + ':' + (x.releases || []).length).join(' ')} · platforms ${((fp.releases || [{ assets: [] }])[0].assets || []).map((x) => x.platform).join()}`);
-    check('R271', 'T-250 a release file streams through the hub with exactly the right bytes (300 KB), its length and a Content-Disposition naming the file',
-      s270.file.status === 200 && s270.file.same && /attachment; filename="fake-prod-windows-x86_64\.zip"/.test(s270.file.cd) && Number(s270.file.len) === FAKE_ASSET.length,
-      `status ${s270.file.status} · same bytes ${s270.file.same} · ${s270.file.cd} · length ${s270.file.len}`);
-    check('R272', 'T-250 a signed-out request is refused (401) for the catalogue and for a file; a file that is not in the catalogue (a path trick, an unknown product) is 404 and nothing is asked of Forgejo for it',
-      s270.anon.status === 401 && s270.anonFile.status === 401 && s270.signedOutFile === 401 && s270.unlisted === 404 && s270.unknownProduct === 404 && !fakeForgejo.relCalls.some((c) => /passwd|nope/.test(c.url)),
-      `signed out ${s270.anon.status}/${s270.anonFile.status}/${s270.signedOutFile} · unlisted ${s270.unlisted} · unknown product ${s270.unknownProduct}`);
-    check('R273', 'T-250 the hub\'s Forgejo token never appears in any answer (catalogue, file headers) or in the hub log, yet Forgejo got it on every call (a private repo answers 404 without it)',
-      !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.every((c) => c.auth === 'token fake-forgejo-token'),
-      `answers clean ${!everything.includes('fake-forgejo-token')} · log clean ${!hubLog.includes('fake-forgejo-token')} · calls with the token ${fakeForgejo.relCalls.filter((c) => c.auth === 'token fake-forgejo-token').length}/${fakeForgejo.relCalls.length}`);
-    const html270 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R274', 'T-250 [static] the Download panel has a Products section reading /api/releases and downloading through /api/releases/file (the person\'s platform first); the catalogue is cached (a second look makes no new call to Forgejo)',
-      /\/api\/releases'/.test(html270) && /\/api\/releases\/file\?/.test(html270) && /dlProducts/.test(html270) && cached,
-      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call)`);
-  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache']]) skip(id, what, '--rust-hub only');
+  await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
