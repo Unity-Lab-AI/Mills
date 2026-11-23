@@ -7,6 +7,26 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.5 — 2026-11-23
+
+PATCH: **a product download is a normal browser download**. Sponge: "the downloads dont appear in the browser's
+download bar, with download progress, it just waits, does nothing, then supplies the FULL file", and "its trying to
+download a text file for the binary".
+- The page used to fetch the file itself, because downloads need the sign-in and a browser download cannot send it.
+  So the browser saw nothing until the end. 5.82.4 also saved it with no type, so a file with no extension
+  (`jcodepgm-linux-x86_64`) was offered as text.
+- Now the page asks for a **one-time download link** (`POST /api/releases/ticket`). The browser opens it itself
+  (`GET /api/releases/file?ticket=…`, no sign-in header) and downloads it like any file, in its own download bar with
+  its own progress, saved as the binary it is.
+  - A link works once, for 60 seconds, for one file the person's catalogue lists, as that person.
+  - A used or made-up link is 404.
+- An older hub without the route: the page falls back to fetching the file itself, now saved with its type
+  (`application/octet-stream`).
+- Checks:
+  - R681: the link, the bytes, the attachment and its type, once only, signed-out and unlisted refused;
+  - R274 runs the page's download code both ways: the link is opened by the browser and nothing is fetched by the
+    page; the older-hub path keeps its progress and saves a binary.
+
 ## 5.82.4 — 2026-11-23
 
 PATCH: **a download in the Download panel shows how far it is** (Sponge: it "didnt 'download' until it was fully
