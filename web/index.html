@@ -6230,7 +6230,13 @@ async function renderProducts(box, note) {
     b.disabled = true; note.textContent = 'Fetching ' + a.name + '…';
     try {
       const r = await api('/api/releases/file?product=' + encodeURIComponent(p.product) + '&tag=' + encodeURIComponent(v.version) + '&asset=' + encodeURIComponent(a.name)); if (!r.ok) throw new Error('The download failed (' + r.status + ').');
-      const l = document.createElement('a'); l.href = URL.createObjectURL(await r.blob()); l.download = a.name; document.body.append(l); l.click(); l.remove();
+      // the file comes through the hub (it holds the Forgejo token), so the browser's own download bar only appears at the
+      // end: say how far it is meanwhile, or a big file looks like nothing happens (5.82.4)
+      const total = Number(r.headers.get('content-length')) || a.size || 0, parts = []; let got = 0;
+      const rd = r.body && r.body.getReader ? r.body.getReader() : null;
+      if (rd) { for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; note.textContent = 'Downloading ' + a.name + ': ' + (total ? Math.floor(got * 100 / total) + ' % (' + size(got) + ' of ' + size(total) + ')' : size(got)) + '… your browser saves it when it is complete.'; } }
+      const blob = rd ? new Blob(parts) : await r.blob();
+      const l = document.createElement('a'); l.href = URL.createObjectURL(blob); l.download = a.name; document.body.append(l); l.click(); l.remove();
       setTimeout(() => URL.revokeObjectURL(l.href), 60000); note.textContent = a.name + ' downloaded.';
     } catch (e) { note.textContent = e.message; }
     b.disabled = false;

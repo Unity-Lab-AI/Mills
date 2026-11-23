@@ -7,6 +7,17 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.4 — 2026-11-23
+
+PATCH: **a download in the Download panel shows how far it is** (Sponge: it "didnt 'download' until it was fully
+downloaded all at once (few minutes), so I thought it wasent working when it actually was").
+- A product file comes through the hub, which holds the Forgejo token, so the browser's own download bar only
+  appears once the page has the whole file.
+- The panel now says "Downloading <file>: 34 % (61.2 MB of 177.1 MB)… your browser saves it when it is complete"
+  while it reads.
+- Check: R274 runs the page's download code on a streamed 3 MB answer: three progress steps up to 100 %, then the
+  whole file saved.
+
 ## 5.82.3 — 2026-11-23
 
 PATCH: **Jcode PGM and Jcode PGM Desktop in the Downloads again**. Before this they said "Unavailable right now:
