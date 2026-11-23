@@ -579,6 +579,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     // the public download routes are gone (4.0.0): downloads and updates need an account
     if let Some(x) = downloads::gone(r) { return x; }
     let user = a.session_user(r);
+    // a one-time release download link (5.82.5): the browser opens it itself, so it carries no sign-in; the link is the proof
+    if p == "/api/releases/file" && r.method == hyper::Method::GET { if let Some(t) = r.param("ticket") { return releases::by_ticket(hub, &t).await; } }
     if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file") { return answer(401, json!({ "error": "Not signed in." })); }
     // signing out (FR6: this hub's own): the session is gone, the chat sees them leave, their calls and shared Work end
     if p == "/api/logout" && r.method == hyper::Method::POST {

@@ -14,9 +14,13 @@ use super::{answer, Routed};
 use crate::front::{Hub, Req};
 
 const TTL: Duration = Duration::from_secs(300);
-/// The catalogue as each token sees it (the hub's own, a person's, none), by a hash of the token
-pub struct Releases { cache: Mutex<std::collections::HashMap<String, (Instant, Value)>> }
-impl Releases { pub fn new() -> Releases { Releases { cache: Mutex::new(Default::default()) } } }
+/// How long a one-time download link lives (5.82.5): long enough for the browser to open it, never a bookmark
+const TICKET: Duration = Duration::from_secs(60);
+/// A one-time download link: whose it is, and the one listed file it fetches
+struct Ticket { user: String, product: String, tag: String, asset: String, at: Instant }
+/// The catalogue as each token sees it (the hub's own, a person's, none), by a hash of the token; the download links
+pub struct Releases { cache: Mutex<std::collections::HashMap<String, (Instant, Value)>>, tickets: Mutex<std::collections::HashMap<String, Ticket>> }
+impl Releases { pub fn new() -> Releases { Releases { cache: Mutex::new(Default::default()), tickets: Mutex::new(Default::default()) } } }
 
 fn forgejo_json(hub: &Hub) -> Value { std::fs::read_to_string(hub.root.join("forgejo.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) }
 fn base(hub: &Hub) -> String { forgejo_json(hub)["url"].as_str().map(String::from).or_else(|| hub.cfg.get("forgejoUrl").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| "https://git.unityailab.com".into()).trim_end_matches('/').to_string() }
@@ -122,20 +126,42 @@ async fn catalogue(hub: &Hub, w: &Who) -> Value {
 
 /// Signed in (the caller has checked) as `user`: the catalogue and the files.
 pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
-    if r.method != hyper::Method::GET { return None; }
-    match r.path.as_str() {
-        "/api/releases" => Some(answer(200, catalogue(hub, &who(hub, user)).await)),
-        "/api/releases/file" => Some(file(hub, r, &who(hub, user)).await),
+    let p = |k: &str| r.param(k).unwrap_or_default();
+    match (r.method.clone(), r.path.as_str()) {
+        (hyper::Method::GET, "/api/releases") => Some(answer(200, catalogue(hub, &who(hub, user)).await)),
+        (hyper::Method::GET, "/api/releases/file") => Some(file(hub, &who(hub, user), &p("product"), &p("tag"), &p("asset")).await),
+        // a one-time link for the browser's own download (its download bar and progress; it cannot send the sign-in header)
+        (hyper::Method::POST, "/api/releases/ticket") => {
+            let b = r.json();
+            let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
+            let w = who(hub, user);
+            if listed(hub, &w, &s("product"), &s("tag"), &s("asset")).await.is_none() { return Some(answer(404, json!({ "error": "No such file in that release." }))); }
+            let id = vr_core::crypto::random_hex(24);
+            let mut t = hub.mods.releases.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            t.retain(|_, x| x.at.elapsed() < TICKET);
+            t.insert(id.clone(), Ticket { user: user.to_string(), product: s("product"), tag: s("tag"), asset: s("asset"), at: Instant::now() });
+            Some(answer(200, json!({ "url": format!("/api/releases/file?ticket={id}"), "expiresIn": TICKET.as_secs() })))
+        }
         _ => None,
     }
 }
-async fn file(hub: &Hub, r: &Req, w: &Who) -> Routed {
-    let (product, tag, asset) = (r.param("product").unwrap_or_default(), r.param("tag").unwrap_or_default(), r.param("asset").unwrap_or_default());
-    // only what the catalogue lists can be asked for (so the path sent to Forgejo is never the caller's own invention)
+/// GET /api/releases/file?ticket=: the browser's download, with no sign-in of its own; the link is used up by it
+pub async fn by_ticket(hub: &Hub, id: &str) -> Routed {
+    let t = hub.mods.releases.tickets.lock().unwrap_or_else(|e| e.into_inner()).remove(id).filter(|t| t.at.elapsed() < TICKET);
+    let Some(t) = t else { return answer(404, json!({ "error": "That download link was used or has expired: start the download again from the Download panel." })) };
+    file(hub, &who(hub, &t.user), &t.product, &t.tag, &t.asset).await
+}
+/// The release repo when the catalogue (as `w` sees it) lists that file, so the path sent to Forgejo is never the
+/// caller's own invention
+async fn listed(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Option<String> {
     let cat = catalogue(hub, w).await;
     let found = cat["products"].as_array().and_then(|a| a.iter().find(|p| p["product"] == json!(product)))
         .and_then(|p| p["releases"].as_array().and_then(|rs| rs.iter().find(|x| x["version"] == json!(tag))).map(|rel| (p["repo"].as_str().unwrap_or("").to_string(), rel["assets"].as_array().map(|a| a.iter().any(|x| x["name"] == json!(asset))).unwrap_or(false))));
-    let Some((repo, true)) = found else { return answer(404, json!({ "error": "No such file in that release." })) };
+    match found { Some((repo, true)) => Some(repo), _ => None }
+}
+async fn file(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Routed {
+    let Some(repo) = listed(hub, w, product, tag, asset).await else { return answer(404, json!({ "error": "No such file in that release." })) };
+    let (tag, asset) = (tag.to_string(), asset.to_string());
     let url = format!("{}/{repo}/releases/download/{}/{}", base(hub), enc(&tag), enc(&asset));
     let http = vr_core::hub::http_client(Duration::from_secs(10)).expect("http");
     let resp = match tokio::time::timeout(Duration::from_secs(30), auth(w, http.get(&url)).send()).await {

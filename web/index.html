@@ -6228,6 +6228,16 @@ async function renderProducts(box, note) {
   const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
   const grabFile = async (p, v, a, b) => {
     b.disabled = true; note.textContent = 'Fetching ' + a.name + '…';
+    // 5.82.5: a one-time link the browser opens itself, so it is a normal download (its download bar, its progress, the
+    // file saved as what it is); the browser cannot send the sign-in header, the link is the proof. A hub without the
+    // route (older) gets the file through the page as before.
+    try {
+      const t = await json('/api/releases/ticket', { method: 'POST', body: JSON.stringify({ product: p.product, tag: v.version, asset: a.name }) });
+      if (t && t.url) {
+        const l = document.createElement('a'); l.href = base + t.url; l.rel = 'noopener'; document.body.append(l); l.click(); l.remove();
+        note.textContent = a.name + ': your browser is downloading it (see its download bar).'; b.disabled = false; return;
+      }
+    } catch (e) { if (!/^(Not Found|Unknown endpoint|Not found)/i.test(e.message)) { note.textContent = e.message; b.disabled = false; return; } }
     try {
       const r = await api('/api/releases/file?product=' + encodeURIComponent(p.product) + '&tag=' + encodeURIComponent(v.version) + '&asset=' + encodeURIComponent(a.name)); if (!r.ok) throw new Error('The download failed (' + r.status + ').');
       // the file comes through the hub (it holds the Forgejo token), so the browser's own download bar only appears at the
@@ -6235,7 +6245,8 @@ async function renderProducts(box, note) {
       const total = Number(r.headers.get('content-length')) || a.size || 0, parts = []; let got = 0;
       const rd = r.body && r.body.getReader ? r.body.getReader() : null;
       if (rd) { for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; note.textContent = 'Downloading ' + a.name + ': ' + (total ? Math.floor(got * 100 / total) + ' % (' + size(got) + ' of ' + size(total) + ')' : size(got)) + '… your browser saves it when it is complete.'; } }
-      const blob = rd ? new Blob(parts) : await r.blob();
+      // with its type: a file with no extension and no type was offered as a text file (5.82.5)
+      const blob = rd ? new Blob(parts, { type: r.headers.get('content-type') || 'application/octet-stream' }) : await r.blob();
       const l = document.createElement('a'); l.href = URL.createObjectURL(blob); l.download = a.name; document.body.append(l); l.click(); l.remove();
       setTimeout(() => URL.revokeObjectURL(l.href), 60000); note.textContent = a.name + ' downloaded.';
     } catch (e) { note.textContent = e.message; }

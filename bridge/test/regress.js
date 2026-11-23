@@ -989,21 +989,30 @@ async function releasesChecks(U, A) {
       !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.every((c) => c.auth === 'token fake-forgejo-token'),
       `answers clean ${!everything.includes('fake-forgejo-token')} · log clean ${!hubLog.includes('fake-forgejo-token')} · calls with the token ${fakeForgejo.relCalls.filter((c) => c.auth === 'token fake-forgejo-token').length}/${fakeForgejo.relCalls.length}`);
     const html270 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    // 5.82.4: the page's own download code on a streamed 3 MB answer: it says how far it is while it reads, then saves the whole file
-    const prog = { notes: [], saved: '', bytes: 0 };
-    try {
-      const src = (html270.match(/  const grabFile = async \(p, v, a, b\) => \{[\s\S]*?\n  \};\n/) || [''])[0].trim().replace(/^const grabFile = /, '').replace(/;$/, '');
-      const total = 3 * 1048576, note = { set textContent(t) { prog.notes.push(t); } };
-      const ctx = { note, size: (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB', Blob, Number, Math, setTimeout: () => {},
-        api: async () => new Response(new ReadableStream({ start(c) { for (let i = 0; i < 3; i++) c.enqueue(new Uint8Array(1048576)); c.close(); } }), { headers: { 'content-length': String(total) } }),
-        document: { createElement: () => ({ click() { prog.saved = this.download; }, remove() {} }), body: { append() {} } },
-        URL: { createObjectURL: (b) => { prog.bytes = b.size; return 'blob:x'; }, revokeObjectURL() {} }, encodeURIComponent };
-      await require('vm').runInNewContext('(' + src + ')', ctx)({ product: 'p' }, { version: 'v1' }, { name: 'f.bin', size: total }, { disabled: false });
-    } catch (e) { prog.err = e.message; }
-    const steps = prog.notes.filter((t) => /^Downloading f\.bin: \d+ % \(/.test(t));
-    check('R274', 'T-250 the Download panel has a Products section reading /api/releases and downloading through /api/releases/file (the person\'s platform first); the catalogue is cached (a second look makes no new call to Forgejo); while a file downloads the panel says how far it is (a big file never looks like nothing happens), then the browser saves all of it',
-      /\/api\/releases'/.test(html270) && /\/api\/releases\/file\?/.test(html270) && /dlProducts/.test(html270) && cached && steps.length === 3 && /100 % \(3\.0 MB of 3\.0 MB\)/.test(steps[2]) && prog.saved === 'f.bin' && prog.bytes === 3 * 1048576,
-      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call) · progress ${steps.map((t) => (t.match(/(\d+) %/) || [])[1]).join('/')} saved ${prog.saved} ${prog.bytes} ${prog.err || ''}`);
+    // the page's own download code (grabFile), run twice: with this hub (5.82.5: it asks for a one-time link and the browser
+    // opens it, a normal download), and with an older hub without that route (the file comes through the page with its
+    // progress, 5.82.4, and is saved as the binary it is, never as text)
+    const src = (html270.match(/  const grabFile = async \(p, v, a, b\) => \{[\s\S]*?\n  \};\n/) || [''])[0].trim().replace(/^const grabFile = /, '').replace(/;$/, '');
+    const runGrab = async (ticket) => {
+      const prog = { notes: [], saved: '', bytes: 0, href: '', fetched: 0, asked: '' };
+      try {
+        const total = 3 * 1048576, note = { set textContent(t) { prog.notes.push(t); } };
+        const ctx = { note, base: 'https://hub.example', size: (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB', Blob, Number, Math, JSON, setTimeout: () => {},
+          json: async (u, o) => { prog.asked = u + ' ' + ((o || {}).body || ''); if (ticket) return { url: '/api/releases/file?ticket=' + 'a'.repeat(48) }; throw new Error('Not Found'); },
+          api: async () => { prog.fetched++; return new Response(new ReadableStream({ start(c) { for (let i = 0; i < 3; i++) c.enqueue(new Uint8Array(1048576)); c.close(); } }), { headers: { 'content-length': String(total), 'content-type': 'application/octet-stream' } }); },
+          document: { createElement: () => ({ click() { prog.saved = this.download || ''; prog.href = this.href || ''; }, remove() {} }), body: { append() {} } },
+          URL: { createObjectURL: (b) => { prog.bytes = b.size; prog.type = b.type; return 'blob:x'; }, revokeObjectURL() {} }, encodeURIComponent };
+        await require('vm').runInNewContext('(' + src + ')', ctx)({ product: 'p' }, { version: 'v1' }, { name: 'f.bin', size: total }, { disabled: false });
+      } catch (e) { prog.err = e.message; }
+      return prog;
+    };
+    const viaLink = await runGrab(true), viaPage = await runGrab(false);
+    const steps = viaPage.notes.filter((t) => /^Downloading f\.bin: \d+ % \(/.test(t));
+    check('R274', 'T-250 the Download panel has a Products section reading /api/releases (the person\'s platform first), and the catalogue is cached (a second look makes no new call to Forgejo); a file is a normal browser download: the page asks for a one-time link for exactly that file and the browser opens it (its own download bar and progress, nothing fetched by the page); with an older hub without the link it comes through the page saying how far it is, then saved whole as the binary it is (never offered as a text file)',
+      /\/api\/releases'/.test(html270) && /dlProducts/.test(html270) && cached
+      && viaLink.href === 'https://hub.example/api/releases/file?ticket=' + 'a'.repeat(48) && viaLink.fetched === 0 && /^\/api\/releases\/ticket \{"product":"p","tag":"v1","asset":"f\.bin"\}$/.test(viaLink.asked) && /download bar/.test(viaLink.notes.join(' '))
+      && steps.length === 3 && /100 % \(3\.0 MB of 3\.0 MB\)/.test(steps[2]) && viaPage.saved === 'f.bin' && viaPage.bytes === 3 * 1048576 && viaPage.type === 'application/octet-stream',
+      `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call) · link: ${viaLink.href || viaLink.err || 'none'} fetched ${viaLink.fetched} · older hub: progress ${steps.map((t) => (t.match(/(\d+) %/) || [])[1]).join('/')} saved ${viaPage.saved} ${viaPage.bytes} type ${viaPage.type || '(none)'} ${viaPage.err || ''}`);
     // R680: a hub with no release token of its own (live and dev on 2026-11-23: "Forgejo answered 404" for the private
     // Jcode PGM repos): the Downloads read Forgejo as the person, with the token they connected under Settings → My Forgejo
     const fjFile = path.join(SB, 'forgejo.json'), fjSaved = fs.readFileSync(fjFile, 'utf8');
@@ -1024,7 +1033,24 @@ async function releasesChecks(U, A) {
       s680.conn === 200 && (up.releases || []).length === 2 && !up.error && s680.file.status === 200 && s680.file.same && s680.calls.some((c) => c.auth === 'token fake-personal-token-1') && !s680.calls.some((c) => c.auth === 'token fake-forgejo-token')
       && (ap.releases || []).length === 0 && /My Forgejo/.test(ap.error || '') && !JSON.stringify([s680.u.data, s680.a.data]).includes('fake-personal-token-1'),
       `connect ${s680.conn} · person ${(up.releases || []).length} releases ${up.error || ''} · file ${s680.file.status} ${s680.file.same} · calls ${[...new Set(s680.calls.map((c) => c.auth.slice(0, 18)))].join('/')} · no Forgejo: ${ap.error || (ap.releases || []).length}`);
-  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person']]) skip(id, what, '--rust-hub only');
+    // R681 (5.82.5): a release file as a normal browser download (the browser's download bar, its progress, the file's own
+    // type): the page asks for a one-time link, and the browser opens it with no sign-in header of its own
+    const s681 = {};
+    const q681 = { product: 'fake-prod', tag: 'v2.0.0', asset: 'fake-prod-windows-x86_64.zip' };
+    s681.tk = await call('/api/releases/ticket', U, q681);
+    const link = (s681.tk.data || {}).url || '';
+    const plain = (u) => fetch(H + u); // the browser: no Authorization header
+    const g1 = await plain(link), b1 = Buffer.from(await g1.arrayBuffer());
+    s681.first = { status: g1.status, same: b1.equals(FAKE_ASSET), cd: g1.headers.get('content-disposition') || '', type: g1.headers.get('content-type') || '', len: g1.headers.get('content-length') };
+    s681.again = (await plain(link)).status;
+    s681.anon = await call('/api/releases/ticket', null, q681);
+    s681.unlisted = (await call('/api/releases/ticket', U, { ...q681, asset: '../../etc/passwd' })).status;
+    s681.forged = (await plain('/api/releases/file?ticket=' + 'f'.repeat(48))).status;
+    check('R681', 'a release file downloads as a normal browser download: the signed-in page gets a one-time link for one listed file, the browser opens it without any sign-in of its own and gets the exact bytes as an attachment of binary type (so the browser shows its own progress and saves the real file), the link works once, a made-up or used link is refused, and only a signed-in person gets one for a file the catalogue lists',
+      s681.tk.status === 200 && /^\/api\/releases\/file\?ticket=[0-9a-f]{48}$/.test(link) && s681.first.status === 200 && s681.first.same && /attachment; filename="fake-prod-windows-x86_64\.zip"/.test(s681.first.cd)
+      && s681.first.type === 'application/octet-stream' && Number(s681.first.len) === FAKE_ASSET.length && s681.again === 404 && s681.anon.status === 401 && s681.unlisted === 404 && s681.forged === 404,
+      `ticket ${s681.tk.status} ${link} · first ${s681.first.status} ${s681.first.same} ${s681.first.type} ${s681.first.cd} · again ${s681.again} · signed out ${s681.anon.status} · unlisted ${s681.unlisted} · forged ${s681.forged}`);
+  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download']]) skip(id, what, '--rust-hub only');
 }
 function reTestCleanup() {
   if (!RE_T.ok) return;
@@ -1336,7 +1362,7 @@ async function run() {
   if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
-  if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274 and R680 (with --stop-after R680)
+  if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
   if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
