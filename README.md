@@ -4,7 +4,7 @@
 
 **Host folder:** on Gee's PC the checkout is now `Desktop\VibeRoller` (renamed from `Mills`); the worktrees stay in `Desktop\Mills-worktrees`. After such a rename, `node bridge/worktree.js repair` fixes every worktree's pointer, and a Work run heals its own.
 
-**Repos:** the home is **https://git.unityailab.com/GFourteen/VibeRoller** (Forgejo); a push to `main` there goes live on the lab server within a minute. Every release is also pushed to the original Forgejo repo `GFourteen/Mills` and to GitHub `Unity-Lab-AI/Mills` (whose GitHub Pages copy is no longer the address). The go-live script pushes `develop` and `main` to every remote the checkout has.
+**Repos:** the home is **https://git.unityailab.com/GFourteen/VibeRoller** (Forgejo); a push to `main` there goes live on the lab server within a minute. Everything lives on Forgejo: no GitHub repo, workflow or Pages copy is used (5.82.2). The go-live script pushes `develop` and `main` to Forgejo only.
 
 A private workspace for a small team: talk to Claude in the browser and have it build and edit files on your own PC, and talk to each other in an end-to-end encrypted chat room. There's nothing to install on your side.
 
@@ -68,7 +68,7 @@ On disk, the `mills` account is `bridge/auth.json` + `bridge/state.json` + `Vibe
 
 ## Using it
 
-1. Open https://unity-lab-ai.github.io/Mills/ in **Chrome or Edge** (on Linux: Chrome, Chromium or Brave; Firefox cannot open folders) and sign in with your username and password.
+1. Open https://portal.unityailab.com in **Chrome or Edge** (on Linux: Chrome, Chromium or Brave; Firefox cannot open folders) and sign in with your username and password.
    - **Any screen.** Desktop and laptop get the side-by-side layouts; on a phone or small tablet (up to 700 px wide) everything becomes one column: the chat's conversation list is a drawer (☰, closes when you pick one), Work's panels stack, the board shows one column at a time (swipe sideways) and opens tasks as a full-screen sheet, the calendar becomes a day-by-day list, dialogs fill the screen, controls are finger-sized and typing in a box never zooms the page. Opening a folder on your PC still needs a desktop browser.
 2. **Work** is the Claude workspace. Click **Open folder on my PC** and pick the folder Claude should work in, then chat with Claude. It creates and edits files in that folder, and you can edit them yourself in the editor panel.
    - **Layout.** The bar on the far left (☰ widens it to show labels) has a button per panel: **Folder**, **Editor**, **Claude**, **Team chat**, plus **Settings**. Each button shows or minimizes its panel; every panel also has a **—** minimize button. Drag the thin separators between panels to resize them. **Team chat** opens the chat room inside Work, next to Claude; **Pop out** turns it into a window you can drag by its title bar and resize from its corner, **Dock** puts it back. The layout is remembered per account in that browser.

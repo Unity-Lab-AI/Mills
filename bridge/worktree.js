@@ -594,13 +594,8 @@ async function live(opts = {}) {
   const at = worktrees().find((w) => w.branch === MAIN);
   if (!at) throw new Error(`No checkout has ${MAIN} checked out; the host folder should.`);
   if (dirty(at.dir)) throw new Error(`${MAIN} has uncommitted changes in ${at.dir}. Somebody is mid-work there; sort that out first.`);
-  const deploy = () => { // the latest Pages deploy run for main (best effort: gh may be missing or logged out)
-    try {
-      const out = execFileSync('gh', ['run', 'list', '-R', 'Unity-Lab-AI/Mills', '-L', '1', '--json', 'status,conclusion,url,headSha'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-      const run = JSON.parse(out)[0];
-      return run ? `Pages deploy of ${String(run.headSha).slice(0, 7)}: ${run.status}${run.conclusion ? ' / ' + run.conclusion : ''} ${run.url}` : 'Pages deploy: no run found';
-    } catch { return 'Pages deploy: could not ask gh; check https://github.com/Unity-Lab-AI/Mills/actions'; }
-  };
+  // what ships main is the lab server's own auto-deploy (deploy/autodeploy.sh) from Forgejo; nothing on GitHub (5.82.2)
+  const deploy = () => 'The lab server\'s auto-deploy ships it from Forgejo; its log (autodeploy.log next to the hub) says when it is verified.';
   // The restart flag must land in the RUNNING hub's bridge folder: the main checkout's (at.dir), never this
   // script's own copy (a worktree's bridge/.restart restarts nothing — that mistake shipped once).
   const restart = () => {
