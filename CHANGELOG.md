@@ -7,6 +7,31 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.82.6 — 2026-11-23
+
+PATCH: **the MCP screen no longer gets the sign-in box thrown over it**. Sponge, on live: making and deleting
+connectors showed "VibeRoller did not open: it took too long to open" over the MCP screen.
+- The page's "never a blank page" guard puts the sign-in box back when it thinks no screen is showing. Its list of
+  screens did not have the MCP screen, so on MCP the next stray error, or the 20-second start-up timer, brought it up.
+  The hub answered every MCP request in time; it was the page alone.
+- Signing out left the MCP screen and the Files screen showing under the sign-in box (both missing from its list).
+- The page's self-update now brings you back to the MCP screen too.
+- Check R682 works for any screen added later: it runs the guard's own code with each screen of the page showing,
+  and checks that signing out hides every one. It failed on the old page (guard: mcp; sign-out: mcp, library).
+- **The Downloads ask Forgejo again as you when the hub's own token cannot see a repo.** Before, the hub used either
+  its own token or yours, never both. A hub token that cannot reach one private repo (a new one, say) failed for
+  everyone, the same class as the "Forgejo answered 404" of 5.82.3. The catalogue is cached per hub token and person.
+- R680 is reworked. It used to take the hub's token out of `forgejo.json`, but the Forgejo board mirror rewrites that
+  file after every poll and put it back mid-check: a race in the test, red once in a full run. It now uses a fake
+  repo only the person's token may read. Nothing is edited, and it is the same every run.
+- **A server connector's container is not stopped under its own first call** (R678 caught it once in a full run).
+  - The housekeeping could see a just-started container as "known, never used" and stop it as idle. The call then
+    started a second one, and stopping "whatever the connector's container is now" could leave one running with
+    nobody tracking it.
+  - Now a container is marked used before it is recorded, the housekeeping stops exactly the container it looked
+    at, and a connector with a call running is never idle (a long tool call is not cut off after 30 minutes).
+  - The connector checks ran three times in a row on the new code: 7 / 7 each.
+
 ## 5.82.5 — 2026-11-23
 
 PATCH: **a product download is a normal browser download**. Sponge: "the downloads dont appear in the browser's

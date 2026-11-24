@@ -376,10 +376,16 @@ function startFakeOllama() {
         return;
       }
       // T-250: a fake Forgejo release API (a private repo: only with the hub's token) and the asset download
-      if ((req.url.startsWith('/api/v1/repos/UnityAILab/') && /\/releases(\?|$)/.test(req.url)) || req.url.startsWith('/UnityAILab/fake-prod/releases/download/')) {
+      if ((req.url.startsWith('/api/v1/repos/UnityAILab/') && /\/releases(\?|$)/.test(req.url)) || /^\/UnityAILab\/fake-(prod|mine)\/releases\/download\//.test(req.url)) {
         fakeForgejo.relCalls.push({ url: req.url, auth: req.headers.authorization || '' });
-        // the hub's token, or (R680) the person tuser-fj's own, who may read the private repo too
-        if (!['token fake-forgejo-token', 'token fake-personal-token-1'].includes(req.headers.authorization)) { res.writeHead(404); return res.end('{}'); }
+        // R680: fake-mine is a private repo the hub's token cannot see, only the person tuser-fj (their own token) can
+        if (/\/fake-mine\//.test(req.url)) {
+          if (req.headers.authorization !== 'token fake-personal-token-1') { res.writeHead(404); return res.end('{}'); }
+          if (req.url.startsWith('/api/v1/')) return j([{ tag_name: 'v9.0.0', name: 'Nine', draft: false, prerelease: false, published_at: '2026-11-23T10:00:00Z', body: 'Mine', assets: [{ name: 'fake-mine-linux-x86_64', size: FAKE_ASSET.length }] }]);
+          if (req.url === '/UnityAILab/fake-mine/releases/download/v9.0.0/fake-mine-linux-x86_64') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': FAKE_ASSET.length }); return res.end(FAKE_ASSET); }
+          res.writeHead(404); return res.end('{}');
+        }
+        if (req.headers.authorization !== 'token fake-forgejo-token') { res.writeHead(404); return res.end('{}'); }
         if (req.url.startsWith('/api/v1/repos/UnityAILab/fake-prod/')) return j([
           { tag_name: 'v2.0.0', name: 'Two', draft: false, prerelease: false, published_at: '2026-10-20T10:00:00Z', body: 'Second release notes', assets: [{ name: 'fake-prod-windows-x86_64.zip', size: FAKE_ASSET.length }, { name: 'fake-prod-linux-x86_64.tar.gz', size: 5 }] },
           { tag_name: 'v1.0.0', name: 'One', draft: false, prerelease: false, published_at: '2026-10-01T10:00:00Z', body: 'First', assets: [{ name: 'fake-prod-macos-arm64.dmg', size: 3 }] },
@@ -560,7 +566,7 @@ async function setup() {
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }], aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }], aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -986,7 +992,7 @@ async function releasesChecks(U, A) {
       s270.anon.status === 401 && s270.anonFile.status === 401 && s270.signedOutFile === 401 && s270.unlisted === 404 && s270.unknownProduct === 404 && !fakeForgejo.relCalls.some((c) => /passwd|nope/.test(c.url)),
       `signed out ${s270.anon.status}/${s270.anonFile.status}/${s270.signedOutFile} · unlisted ${s270.unlisted} · unknown product ${s270.unknownProduct}`);
     check('R273', 'T-250 the hub\'s Forgejo token never appears in any answer (catalogue, file headers) or in the hub log, yet Forgejo got it on every call (a private repo answers 404 without it)',
-      !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.every((c) => c.auth === 'token fake-forgejo-token'),
+      !everything.includes('fake-forgejo-token') && !hubLog.includes('fake-forgejo-token') && fakeForgejo.relCalls.length > 0 && fakeForgejo.relCalls.filter((c) => !/fake-mine/.test(c.url)).every((c) => c.auth === 'token fake-forgejo-token'),
       `answers clean ${!everything.includes('fake-forgejo-token')} · log clean ${!hubLog.includes('fake-forgejo-token')} · calls with the token ${fakeForgejo.relCalls.filter((c) => c.auth === 'token fake-forgejo-token').length}/${fakeForgejo.relCalls.length}`);
     const html270 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     // the page's own download code (grabFile), run twice: with this hub (5.82.5: it asks for a one-time link and the browser
@@ -1013,26 +1019,25 @@ async function releasesChecks(U, A) {
       && viaLink.href === 'https://hub.example/api/releases/file?ticket=' + 'a'.repeat(48) && viaLink.fetched === 0 && /^\/api\/releases\/ticket \{"product":"p","tag":"v1","asset":"f\.bin"\}$/.test(viaLink.asked) && /download bar/.test(viaLink.notes.join(' '))
       && steps.length === 3 && /100 % \(3\.0 MB of 3\.0 MB\)/.test(steps[2]) && viaPage.saved === 'f.bin' && viaPage.bytes === 3 * 1048576 && viaPage.type === 'application/octet-stream',
       `page ${/dlProducts/.test(html270)} · cached ${cached} (${before} call) · link: ${viaLink.href || viaLink.err || 'none'} fetched ${viaLink.fetched} · older hub: progress ${steps.map((t) => (t.match(/(\d+) %/) || [])[1]).join('/')} saved ${viaPage.saved} ${viaPage.bytes} type ${viaPage.type || '(none)'} ${viaPage.err || ''}`);
-    // R680: a hub with no release token of its own (live and dev on 2026-11-23: "Forgejo answered 404" for the private
-    // Jcode PGM repos): the Downloads read Forgejo as the person, with the token they connected under Settings → My Forgejo
-    const fjFile = path.join(SB, 'forgejo.json'), fjSaved = fs.readFileSync(fjFile, 'utf8');
+    // R680 (5.82.3, reworked 5.82.6): a private release repo the hub's own token cannot read (live and dev, 2026-11-23:
+    // "Forgejo answered 404" for the Jcode PGM repos) is read as the signed-in person, with the token they connected under
+    // Settings → My Forgejo. fake-mine is such a repo; fake-prod is one the hub's token reads (as before)
     const s680 = {};
-    try {
-      const noTok = JSON.parse(fjSaved); delete noTok.token; delete noTok.releaseToken; fs.writeFileSync(fjFile, JSON.stringify(noTok));
-      s680.conn = (await call('/api/forgejo/connect', U, { token: 'fake-personal-token-1' })).status;
-      await call('/api/forgejo/disconnect', A, {});
-      const mark = fakeForgejo.relCalls.length;
-      s680.u = await call('/api/releases', U);
-      const uf = await fetchFile('product=fake-prod&tag=v2.0.0&asset=fake-prod-windows-x86_64.zip', U);
-      s680.file = { status: uf.status, same: Buffer.from(await uf.arrayBuffer()).equals(FAKE_ASSET) };
-      s680.a = await call('/api/releases', A);
-      s680.calls = fakeForgejo.relCalls.slice(mark);
-    } finally { fs.writeFileSync(fjFile, fjSaved); }
-    const up = ((s680.u.data || {}).products || []).find((x) => x.product === 'fake-prod') || {}, ap = ((s680.a.data || {}).products || []).find((x) => x.product === 'fake-prod') || {};
-    check('R680', 'with no release token of its own, the hub lists and serves the private releases as the signed-in person, with the Forgejo token they connected (Settings → My Forgejo); someone with no Forgejo connected is told to connect it instead of a bare 404; the person\'s token never appears in an answer',
-      s680.conn === 200 && (up.releases || []).length === 2 && !up.error && s680.file.status === 200 && s680.file.same && s680.calls.some((c) => c.auth === 'token fake-personal-token-1') && !s680.calls.some((c) => c.auth === 'token fake-forgejo-token')
-      && (ap.releases || []).length === 0 && /My Forgejo/.test(ap.error || '') && !JSON.stringify([s680.u.data, s680.a.data]).includes('fake-personal-token-1'),
-      `connect ${s680.conn} · person ${(up.releases || []).length} releases ${up.error || ''} · file ${s680.file.status} ${s680.file.same} · calls ${[...new Set(s680.calls.map((c) => c.auth.slice(0, 18)))].join('/')} · no Forgejo: ${ap.error || (ap.releases || []).length}`);
+    s680.conn = (await call('/api/forgejo/connect', U, { token: 'fake-personal-token-1' })).status;
+    await call('/api/forgejo/disconnect', A, {});
+    const mark = fakeForgejo.relCalls.length;
+    s680.u = await call('/api/releases', U);
+    const uf = await fetchFile('product=fake-mine&tag=v9.0.0&asset=fake-mine-linux-x86_64', U);
+    s680.file = { status: uf.status, same: Buffer.from(await uf.arrayBuffer()).equals(FAKE_ASSET) };
+    s680.a = await call('/api/releases', A);
+    s680.calls = fakeForgejo.relCalls.slice(mark).filter((c) => /fake-mine/.test(c.url));
+    const pick = (r, p) => ((r.data || {}).products || []).find((x) => x.product === p) || {};
+    const up = pick(s680.u, 'fake-mine'), ap = pick(s680.a, 'fake-mine'), apProd = pick(s680.a, 'fake-prod');
+    check('R680', 'a private release repo the hub\'s own token cannot read is listed and served as the signed-in person, with the Forgejo token they connected (Settings → My Forgejo; the hub tries its own first); someone with no Forgejo connected is told to connect it instead of a bare 404, and still sees what the hub\'s token reads; the person\'s token never appears in an answer',
+      s680.conn === 200 && (up.releases || []).length === 1 && !up.error && s680.file.status === 200 && s680.file.same
+      && s680.calls.some((c) => c.auth === 'token fake-personal-token-1') && s680.calls.some((c) => c.auth === 'token fake-forgejo-token')
+      && (ap.releases || []).length === 0 && /My Forgejo/.test(ap.error || '') && (apProd.releases || []).length === 2 && !JSON.stringify([s680.u.data, s680.a.data]).includes('fake-personal-token-1'),
+      `connect ${s680.conn} · person ${(up.releases || []).length} releases ${up.error || ''} · file ${s680.file.status} ${s680.file.same} · fake-mine calls ${[...new Set(s680.calls.map((c) => c.auth.slice(0, 18)))].join('/')} · no Forgejo: ${ap.error || (ap.releases || []).length}, fake-prod ${(apProd.releases || []).length}`);
     // R681 (5.82.5): a release file as a normal browser download (the browser's download bar, its progress, the file's own
     // type): the page asks for a one-time link, and the browser opens it with no sign-in header of its own
     const s681 = {};
@@ -5502,6 +5507,28 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
       Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
+  }
+  { // R682 (5.82.6): every screen of the page is known to the "never a blank page" guard and to sign-out. The MCP screen
+    // was in neither: on it the guard thought nothing was showing and put the sign-in box over it ("did not open: it took
+    // too long"), and signing out left it showing under the sign-in box
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const screens = [...page.matchAll(/<div id="([A-Za-z]+)" class="screen"/g)].map((m) => m[1]);
+    const seen = { screens: screens.join(','), blankOn: [], leftAfterSignOut: [] };
+    try {
+      // the guard's own code (SCREENS + nothingShown), run with each screen showing in turn
+      const guard = (page.match(/const SCREENS = \[[^\]]*\];\nfunction nothingShown\(\) \{[^\n]*\}/) || [''])[0];
+      for (const s of screens) {
+        const els = {}; for (const id of [...screens, 'login', 'menu', 'shell']) els[id] = { hidden: id !== s };
+        if (require('vm').runInNewContext(guard + '\nnothingShown();', { $: (id) => els[id] })) seen.blankOn.push(s);
+      }
+      // what sign-out hides
+      const hideList = ((page.match(/function signOut\(\) \{[\s\S]*?for \(const id of \[([^\]]*)\]\) \$\(id\)\.hidden = true;/) || [])[1] || '').match(/'([A-Za-z]+)'/g) || [];
+      const hidden = hideList.map((x) => x.slice(1, -1));
+      seen.leftAfterSignOut = screens.filter((s) => !hidden.includes(s));
+    } catch (e) { seen.err = e.message; }
+    check('R682', 'every screen of the page is one the "never a blank page" guard knows (with any screen showing, the sign-in box never comes up over it saying VibeRoller did not open) and one that signing out hides (no screen stays visible under the sign-in box)',
+      screens.length >= 12 && screens.includes('mcp') && !seen.blankOn.length && !seen.leftAfterSignOut.length && !seen.err,
+      `screens ${seen.screens} · guard thinks nothing shows on: ${seen.blankOn.join(',') || 'none'} · left after sign-out: ${seen.leftAfterSignOut.join(',') || 'none'} ${seen.err || ''}`);
   }
   { // R613 (T-373): the hub page in Jcode PGM Desktop's VibeRoller window uses that app's own bridge (window.__PGM_DESKTOP__)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
