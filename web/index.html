@@ -2158,7 +2158,7 @@ function updateBar(build) {
 }
 async function hardReload(build) {
   if (workStarted) { try { saveCurrent(); saveQueue(); } catch {} } // (only once Work was opened here: never overwrite the hub's copy with an empty one)
-  const screen = ['shell', 'room', 'admin', 'board', 'cal', 'assist', 'notes', 'rules'].find((id) => $(id) && !$(id).hidden) || '';
+  const screen = ['shell', 'room', 'admin', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp'].find((id) => $(id) && !$(id).hidden) || '';
   const drafts = {}; for (const id of ['input', 'roomInput', 'assistInput']) if ($(id) && $(id).value) drafts[id] = $(id).value;
   try { sessionStorage.setItem(UPDATE_STATE, JSON.stringify({ screen, drafts, from: me && (me.build || me.version), at: Date.now() })); } catch {}
   try { sessionStorage.setItem(UPDATE_LAST, JSON.stringify({ build, at: Date.now() })); } catch {}
@@ -2522,7 +2522,7 @@ function signOut() {
   if (NATIVE && token) NATIVE.call('set_session', { token: '' }).catch(() => {});
   token = null; me = null; sessionStorage.removeItem(TOKEN_KEY); appForget(); sentIdle = null; sentScreen = ''; presenceMap = {};
   stopRoomPolling(); chatPriv = null; chatPubJwk = null; resetRoomData(); ttsStop(); stopClip(true); leaveCall(true); callInit = false; call.state = {};
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'rules', 'workflows']) $(id).hidden = true;
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
   BOARD.stop(); NOTES.stop(); if (typeof RULES !== 'undefined') RULES.stop(); if (typeof MCP !== 'undefined') MCP.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
   clearInterval(assistTimer); assistTimer = null; assistLoaded = false; $('assistLog').textContent = '';
   for (const o of [...watching.keys()]) closeWatch(o);
@@ -6578,7 +6578,7 @@ $('adminClearChat').replaceWith(confirmButton('Clear chat history', () => adminC
 // (api() signs out then); any other failure keeps it and shows the sign-in page with what went wrong.
 // Never a black page: when no screen at all is showing and something failed (or opening takes over 20 s), the sign-in
 // form comes back and says what went wrong (the session is kept; it is also in the browser console).
-const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'library', 'workflows'];
+const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows'];
 function nothingShown() { return SCREENS.every((id) => !$(id) || $(id).hidden); }
 function bootTrouble(msg) {
   if (!nothingShown()) return;

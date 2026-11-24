@@ -121,6 +121,8 @@ pub struct Connectors {
     /// connector id -> its running copy's id
     copies: Mutex<HashMap<String, String>>,
     used: Mutex<HashMap<String, u64>>,
+    /// tool calls running now, by connector (never idle while one runs)
+    calls: Mutex<HashMap<String, usize>>,
     starting: Mutex<()>,
     links: Mutex<HashMap<String, Arc<LinkQ>>>,
     ready: Mutex<Option<(Instant, Result<(), String>)>>,
@@ -160,7 +162,7 @@ impl Connectors {
             tick_secs: c["tickSeconds"].as_u64().unwrap_or(30).clamp(1, 600),
             jcodepgm: c["jcodepgm"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from),
             host_domain: c["hostDomain"].as_str().unwrap_or("").trim().trim_start_matches('.').to_lowercase(),
-            dir, db: Mutex::new(db), mgr, pending: Default::default(), codes: Default::default(), copies: Default::default(), used: Default::default(), starting: Default::default(), links: Default::default(), ready: Default::default(), reconciled: Default::default(),
+            dir, db: Mutex::new(db), mgr, pending: Default::default(), codes: Default::default(), copies: Default::default(), used: Default::default(), calls: Default::default(), starting: Default::default(), links: Default::default(), ready: Default::default(), reconciled: Default::default(),
         }
     }
 
@@ -362,6 +364,14 @@ impl Connectors {
         let sid = lock(&self.copies).remove(id);
         if let Some(sid) = sid { let _ = self.mgr.stop(&Self::actor(id), &sid); }
     }
+    /// Stop exactly that copy of the connector, and forget it only if it is still the connector's copy (a newer one
+    /// started meanwhile is left alone): what the housekeeping and a failed call stop
+    fn stop_this_copy(&self, id: &str, sid: &str) {
+        { let mut c = lock(&self.copies); if c.get(id).map(String::as_str) == Some(sid) { c.remove(id); } }
+        let _ = self.mgr.stop(&Self::actor(id), sid);
+    }
+    /// Whether a call to the connector is running now (its container is never idle then)
+    fn busy(&self, id: &str) -> bool { lock(&self.calls).get(id).copied().unwrap_or(0) > 0 }
     /// The hub's own copy of Jcode PGM for the containers (config mcp.jcodepgm): readable and runnable by the container's
     /// user whatever the original's mode, and a running container keeps its copy when the original is swapped. Copied
     /// again when the original changed (size or time); None when there is none.
@@ -400,20 +410,27 @@ impl Connectors {
         let extra = Extra { mounts, env: vec![("HOME".into(), "/work/home".into()), ("JCODE_NO_AUTO_UPDATE".into(), "1".into())] };
         let s = self.mgr.start_with(&who, &format!("MCP connector {}", c.name), &StartOpts { network: c.network, image: None }, extra).map_err(|e| e.msg)?;
         match s.state {
-            State::Running => { lock(&self.copies).insert(c.id.clone(), s.id.clone()); self.touch(&c.id); Ok(s.id) }
-            State::Queued => { lock(&self.copies).insert(c.id.clone(), s.id.clone()); Err(format!("Every connector container slot is in use: this one is waiting (place {}). Try again in a moment.", s.queue_position.unwrap_or(1))) }
+            // used first, then known: the housekeeping must never see a copy it knows with no use yet (it took it for
+            // idle and stopped it while its first call was starting: two containers, one left behind, R678)
+            State::Running => { self.touch(&c.id); lock(&self.copies).insert(c.id.clone(), s.id.clone()); Ok(s.id) }
+            State::Queued => { self.touch(&c.id); lock(&self.copies).insert(c.id.clone(), s.id.clone()); Err(format!("Every connector container slot is in use: this one is waiting (place {}). Try again in a moment.", s.queue_position.unwrap_or(1))) }
             _ => Err(s.error.unwrap_or_else(|| "The connector's container did not start.".into())),
         }
     }
     /// tools/list or tools/call to a server connector's Jcode: its result, or (code, message).
     fn server_call(&self, c: &Conn, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        // while it runs the connector is busy: a long call is never stopped for being idle
+        *lock(&self.calls).entry(c.id.clone()).or_default() += 1;
+        struct Done<'a>(&'a Connectors, String);
+        impl Drop for Done<'_> { fn drop(&mut self) { let mut m = lock(&self.0.calls); if let Some(n) = m.get_mut(&self.1) { *n = n.saturating_sub(1); if *n == 0 { m.remove(&self.1); } } } }
+        let _done = Done(self, c.id.clone());
         for attempt in 0..2 {
             let sid = self.copy_for(c).map_err(|e| (-32002, e))?;
             self.touch(&c.id);
             match self.mgr.mcp_request(&Self::actor(&c.id), &sid, method, params.clone(), Some(self.call_timeout)) {
                 Ok(v) => { self.touch(&c.id); return Ok(v); }
                 Err(e) if e.status == 422 => { let code = e.msg.rsplit_once("(MCP error ").and_then(|(_, r)| r.trim_end_matches(')').parse::<i64>().ok()).unwrap_or(-32603); return Err((code, e.msg.rsplit_once(" (MCP error ").map(|(m, _)| m.to_string()).unwrap_or(e.msg))); }
-                Err(e) if attempt == 0 && matches!(e.status, 404 | 409 | 502) => { lock(&self.copies).remove(&c.id); let _ = self.mgr.stop(&Self::actor(&c.id), &sid); continue; }
+                Err(e) if attempt == 0 && matches!(e.status, 404 | 409 | 502) => { self.stop_this_copy(&c.id, &sid); continue; }
                 Err(e) => return Err((-32603, e.msg)),
             }
         }
@@ -455,8 +472,8 @@ impl Connectors {
         for (cid, sid) in list {
             let st = self.mgr.status(&sid).ok().map(|s| s.state);
             let idle = t.saturating_sub(lock(&self.used).get(&cid).copied().unwrap_or(0)) >= self.idle_ms;
-            if !matches!(st, Some(State::Running) | Some(State::Queued) | Some(State::Starting)) { lock(&self.copies).remove(&cid); }
-            else if idle && st == Some(State::Running) { println!("[vr-hub] MCP connector {cid}: idle for {} minutes, its container is stopped (the next call starts it again)", self.idle_ms / 60_000); self.stop_copy(&cid); }
+            if !matches!(st, Some(State::Running) | Some(State::Queued) | Some(State::Starting)) { let mut c = lock(&self.copies); if c.get(&cid) == Some(&sid) { c.remove(&cid); } }
+            else if idle && st == Some(State::Running) && !self.busy(&cid) { println!("[vr-hub] MCP connector {cid}: idle for {} minutes, its container is stopped (the next call starts it again)", self.idle_ms / 60_000); self.stop_this_copy(&cid, &sid); }
         }
         let used = lock(&self.used).clone();
         let changed = lock(&self.db).connectors.iter().any(|c| used.get(&c.id).is_some_and(|u| *u > c.last_used + 60_000));

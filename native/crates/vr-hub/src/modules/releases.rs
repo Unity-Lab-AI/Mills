@@ -3,7 +3,7 @@
 //!   GET /api/releases                                  products → releases (version, date, notes, assets: name, size, platform)
 //!   GET /api/releases/file?product=&tag=&asset=        one asset, fetched from Forgejo with that token and streamed
 //! The token (env VR_FORGEJO_TOKEN, else forgejo.json "releaseToken", else its "token"; with none of those, the signed-in
-//! person's own from Settings → My Forgejo) stays in the hub: it is only ever
+//! person's own from Settings → My Forgejo, also asked when the hub's cannot see a repo) stays in the hub: it is only ever
 //! sent to the Forgejo address, never to the page, never logged. Which repos: config "releases": [{product, repo, label}]
 //! (default: the four PGM products). The list is cached for a few minutes. AI hosts keep updating through /node/update.
 use serde_json::{json, Value};
@@ -68,38 +68,56 @@ pub fn platform(name: &str) -> &'static str {
     else { "" }
 }
 fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
-/// Whose token reads the release repos (they are private): the hub's own when it has one, else the signed-in person's,
-/// from Settings → My Forgejo (bridge/forgejo-users.json; live and dev had no hub token, 2026-11-23: R680)
+/// Whose tokens read the release repos (they are private), in order: the hub's own when it has one, then the signed-in
+/// person's from Settings → My Forgejo (bridge/forgejo-users.json). A repo the first cannot see is asked again with the
+/// next: live and dev had no hub token (2026-11-23), and a hub token may not reach every repo (R680)
 #[derive(Clone)]
-enum Who { Hub(String), Person(String, String), Nobody }
+struct Who { hub: String, person: Option<(String, String)> }
 fn who(hub: &Hub, user: &str) -> Who {
-    let t = token(hub);
-    if !t.is_empty() { return Who::Hub(t); }
     let rec = std::fs::read_to_string(hub.root.join("forgejo-users.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["users"][user].clone()).unwrap_or(Value::Null);
-    match rec["token"].as_str().map(str::trim).filter(|t| !t.is_empty()) { Some(t) => Who::Person(t.to_string(), rec["login"].as_str().unwrap_or(user).to_string()), None => Who::Nobody }
+    let person = rec["token"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| (t.to_string(), rec["login"].as_str().unwrap_or(user).to_string()));
+    Who { hub: token(hub), person }
 }
 impl Who {
-    fn token(&self) -> &str { match self { Who::Hub(t) | Who::Person(t, _) => t, Who::Nobody => "" } }
-    fn key(&self) -> String { if self.token().is_empty() { String::new() } else { vr_core::crypto::sha256_hex(self.token().as_bytes()) } }
-    /// what a refusal from Forgejo means for this caller
+    /// the tokens to try, in order ("" = no token at all)
+    fn tokens(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = vec![];
+        if !self.hub.is_empty() { v.push(&self.hub); }
+        if let Some((t, _)) = &self.person { v.push(t); }
+        if v.is_empty() { v.push(""); }
+        v
+    }
+    fn key(&self) -> String { vr_core::crypto::sha256_hex(format!("{}|{}", self.hub, self.person.as_ref().map(|p| p.0.as_str()).unwrap_or("")).as_bytes()) }
+    /// what a refusal from Forgejo means for this caller (after every token was tried)
     fn why(&self, status: u16, repo: &str) -> String {
-        let denied = matches!(status, 401 | 403 | 404);
-        match self {
-            Who::Nobody if denied => format!("Forgejo answered {status}: {repo} is private. Connect your Forgejo account (Settings → My Forgejo) to see it."),
-            Who::Person(_, login) if denied => format!("Forgejo answered {status}: your Forgejo account ({login}) cannot see {repo}. Ask for access to it."),
-            _ => format!("Forgejo answered {status}."),
+        if !matches!(status, 401 | 403 | 404) { return format!("Forgejo answered {status}."); }
+        match &self.person {
+            None => format!("Forgejo answered {status}: {repo} is private. Connect your Forgejo account (Settings → My Forgejo) to see it."),
+            Some((_, login)) => format!("Forgejo answered {status}: your Forgejo account ({login}) cannot see {repo}. Ask for access to it."),
         }
     }
+    /// GET `url` with each token in turn until one is let in: the answer, or the last status (0 = no answer)
+    async fn get(&self, http: &reqwest::Client, url: &str, wait: Duration) -> Result<reqwest::Response, u16> {
+        let mut last = 0;
+        for t in self.tokens() {
+            let mut rb = http.get(url).header("accept", "application/json");
+            if !t.is_empty() { rb = rb.header("authorization", format!("token {t}")); }
+            match tokio::time::timeout(wait, rb.send()).await {
+                Ok(Ok(r)) if r.status().is_success() => return Ok(r),
+                Ok(Ok(r)) => { last = r.status().as_u16(); if !matches!(last, 401 | 403 | 404) { return Err(last); } }
+                _ => return Err(0),
+            }
+        }
+        Err(last)
+    }
 }
-fn auth(w: &Who, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder { let t = w.token(); if t.is_empty() { rb } else { rb.header("authorization", format!("token {t}")) } }
 
 async fn fetch_one(w: &Who, http: &reqwest::Client, base: &str, product: &str, repo: &str, label: &str) -> Value {
     let url = format!("{base}/api/v1/repos/{repo}/releases?limit=50");
-    let res = tokio::time::timeout(Duration::from_secs(15), auth(w, http.get(&url).header("accept", "application/json")).send()).await;
-    let list = match res {
-        Ok(Ok(r)) if r.status().is_success() => r.json::<Value>().await.ok(),
-        Ok(Ok(r)) => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": w.why(r.status().as_u16(), repo) }),
-        _ => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": "Forgejo did not answer." }),
+    let list = match w.get(http, &url, Duration::from_secs(15)).await {
+        Ok(r) => r.json::<Value>().await.ok(),
+        Err(0) => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": "Forgejo did not answer." }),
+        Err(s) => return json!({ "product": product, "label": label, "repo": repo, "releases": [], "error": w.why(s, repo) }),
     };
     let releases: Vec<Value> = list.as_ref().and_then(Value::as_array).map(|a| a.iter().filter(|r| r["draft"] != json!(true)).map(|r| {
         let assets: Vec<Value> = r["assets"].as_array().map(|a| a.iter().filter_map(|x| { let n = x["name"].as_str()?; Some(json!({ "name": n, "size": x["size"].as_u64().unwrap_or(0), "platform": platform(n) })) }).collect()).unwrap_or_default();
@@ -164,10 +182,10 @@ async fn file(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Rout
     let (tag, asset) = (tag.to_string(), asset.to_string());
     let url = format!("{}/{repo}/releases/download/{}/{}", base(hub), enc(&tag), enc(&asset));
     let http = vr_core::hub::http_client(Duration::from_secs(10)).expect("http");
-    let resp = match tokio::time::timeout(Duration::from_secs(30), auth(w, http.get(&url)).send()).await {
-        Ok(Ok(x)) if x.status().is_success() => x,
-        Ok(Ok(x)) => return answer(502, json!({ "error": format!("Forgejo answered {}.", x.status().as_u16()) })),
-        _ => return answer(502, json!({ "error": "Forgejo did not answer." })),
+    let resp = match w.get(&http, &url, Duration::from_secs(30)).await {
+        Ok(x) => x,
+        Err(0) => return answer(502, json!({ "error": "Forgejo did not answer." })),
+        Err(s) => return answer(502, json!({ "error": format!("Forgejo answered {s}.") })),
     };
     let len = resp.content_length();
     let name: String = asset.chars().filter(|c| !c.is_control() && !"\"\\/;".contains(*c)).collect();
