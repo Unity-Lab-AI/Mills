@@ -13,6 +13,5 @@
   ],
   "tunnel": true,
   "cloudflared": "C:\\Program Files (x86)\\cloudflared\\cloudflared.exe",
-  "gistId": "",
   "assistant": {  }
 }

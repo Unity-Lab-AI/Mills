@@ -99,7 +99,7 @@ The legacy `aiNodes.gee-pc` secret in the server's `config.local.json` keeps wor
 ## 6. Deploys
 
 Push to `main` on Forgejo; within a minute the server has it (`/srv/apps/VibeRoller/autodeploy.log`, and the version in
-Settings). The GitHub Pages copy is no longer the address; it keeps deploying but points at the tunnel-era hub lookup.
+Settings). The hub serves the page itself; there is no other copy of it.
 
 ## 7. The dev hub (dev.portal.unityailab.com)
 

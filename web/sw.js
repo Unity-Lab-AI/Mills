@@ -9,7 +9,7 @@ self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) =
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   const own = url.origin === self.location.origin && e.request.method === 'GET' && !url.pathname.includes('/api/') && !url.pathname.includes('/v1/');
-  if (!own) return; // the hub, the tunnel, GitHub's API, YouTube: straight to the network
+  if (!own) return; // the hub's answers, other sites, YouTube: straight to the network
   e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)).catch(() => {}); } return r; })
     .catch(() => caches.match(e.request, { ignoreSearch: url.pathname.endsWith('index.html') || url.pathname.endsWith('/') }).then((hit) => hit || new Response('VibeRoller Chat is offline and this file is not cached yet.', { status: 503, headers: { 'Content-Type': 'text/plain' } }))));
 });

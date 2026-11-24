@@ -20,7 +20,7 @@ Restart=on-failure
 RestartSec=5
 SuccessExitStatus=0 2
 UMask=0007
-NoNewPrivileges=yes
+# No NoNewPrivileges: Work runs may use sudo (deploy/grant-work-root.sh; Sponge, 2026-11-24)
 
 [Install]
 WantedBy=default.target

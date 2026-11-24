@@ -14,5 +14,7 @@
   "hubRepoUrl": "https://git.unityailab.com/GFourteen/VibeRoller.git",
   "projectsGitBase": "gee@git.unityailab.com:/srv/apps/sharedwork",
   "aiNodes": { "gee-pc": "__NODE_SECRET__" },
+  "_allowedTools": "On the team's server a Work run may run any shell command (Sponge, 2026-11-24: deploy, Forgejo, nginx, certbot, sites up and down), and with deploy/grant-work-root.sh also as root through sudo. A hub on a home PC keeps bridge/config.json's short list.",
+  "allowedTools": ["mcp__pc", "mcp__board", "mcp__team", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch", "Bash"],
   "assistant": { "via": "node" }
 }

@@ -110,7 +110,7 @@ function writeConfig(rustBin) {
   const cfg = {
     port: PORT, defaultUsername: real.defaultUsername || 'mills', permissionMode: real.permissionMode || 'acceptEdits', model: '',
     models: real.models || [{ id: 'claude-haiku-5-5', label: 'Haiku' }], allowedTools: [...(real.allowedTools || []).filter((t) => !/^Bash\((ssh|fj)/.test(t)), ...TOOLS_EXTRA],
-    tunnel: false, gistId: '', allowedOrigins: [], hostGroup: ACCOUNT_LIST.map(([n]) => n),
+    tunnel: false, allowedOrigins: [], hostGroup: ACCOUNT_LIST.map(([n]) => n),
     assistant: { ollamaUrl: base, imageUrl: base, voiceUrl: base, speechUrl: base, searchUrl: base + '/search', youtubeUrl: base + '/results', via: 'node' },
     worktreeRoot: path.join(HUB, 'worktrees'), projectsRoot: path.join(HUB, 'projects'),
     claudeCommand: 'claude', // the REAL one on PATH (its model calls go through the environment's ANTHROPIC_BASE_URL relay)

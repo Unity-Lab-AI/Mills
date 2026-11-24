@@ -1,8 +1,8 @@
 'use strict';
 // Shared by server.js (the bridge app), run.js (the supervisor that owns the tunnel and keeps
 // the app running) and restart.js: profile resolution, config merge and the JSON helpers.
-// Keeping it in one place means all three always agree on which port, state file, flag file
-// and gist belong to which person.
+// Keeping it in one place means all three always agree on which port, state file and flag file
+// belong to which person.
 const fs = require('fs');
 const path = require('path');
 
@@ -56,7 +56,7 @@ function loadProfile(PROFILE) {
     console.error(`Missing bridge/profiles/${PROFILE}/config.json (at least {"user": "<display name>"}).`);
     process.exit(1);
   }
-  if (PROFILE) { delete baseConfig.port; delete baseConfig.gistId; delete baseConfig.admin; } // never share a port, a gist or the default account's admin flag between profiles
+  if (PROFILE) { delete baseConfig.port; delete baseConfig.admin; } // never share a port or the default account's admin flag between profiles
   const config = Object.assign({
     port: 7777,
     user: '', // display name of the account ('' = its username, capitalised)
@@ -72,7 +72,6 @@ function loadProfile(PROFILE) {
     ],
     tunnel: true,
     cloudflared: 'cloudflared',
-    gistId: '',
   }, baseConfig, profileConfig);
   if (PROFILE && !profileConfig.user) config.user = PROFILE[0].toUpperCase() + PROFILE.slice(1);
 
@@ -83,10 +82,9 @@ function loadProfile(PROFILE) {
     AUTH_FILE: path.join(PROFILE_DIR, 'auth.json'),
     STATE_FILE: path.join(PROFILE_DIR, 'state.json'),
     MCP_RUNTIME: path.join(PROFILE_DIR, '.mcp-runtime.json'),
-    TUNNEL_FILE: path.join(PROFILE_DIR, 'tunnel.json'),   // written by run.js: gist id + current public URL
+    TUNNEL_FILE: path.join(PROFILE_DIR, 'tunnel.json'),   // written by run.js: the current public (tunnel) URL
     RESTART_FLAG: path.join(PROFILE_DIR, '.restart'),      // dropped by restart.js, consumed by server.js
     ARCHIVE_DIR: PROFILE ? path.join(MILLS_DIR, 'Archive', PROFILE) : path.join(MILLS_DIR, 'Archive'), // saved conversations, one JSON file each
-    GIST_FILE: PROFILE ? `mills-bridge-${PROFILE}.json` : 'mills-bridge.json', // what the web app looks for
   };
 }
 

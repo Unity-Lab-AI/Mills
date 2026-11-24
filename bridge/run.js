@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// VibeRoller supervisor — what start.bat / start.sh run. It owns the Cloudflare quick tunnel and the
-// gist that advertises it, and keeps the bridge app (server.js) running underneath:
+// VibeRoller supervisor — what start.bat / start.sh run. It owns the Cloudflare tunnel (its address recorded in
+// tunnel.json), and keeps the bridge app (server.js) running underneath:
 //   - app exits 75  → it asked to restart (Claude changed code/config and the current run has
 //                     finished): respawned at once, under the SAME tunnel, so the public address
 //                     does not change and the web app just reconnects.
@@ -13,11 +13,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFile } = require('child_process');
-const { ROOT, readJson, writeJson, profileFromArgv, loadProfile } = require('./common');
+const { spawn } = require('child_process');
+const { ROOT, writeJson, profileFromArgv, loadProfile } = require('./common');
 
 const PROFILE = profileFromArgv();
-const { config, STATE_FILE, TUNNEL_FILE, GIST_FILE } = loadProfile(PROFILE);
+const { config, TUNNEL_FILE } = loadProfile(PROFILE);
 const NO_TUNNEL = !config.tunnel || process.argv.includes('--no-tunnel');
 const tag = `[mills${PROFILE ? ':' + PROFILE : ''}]`;
 
@@ -113,29 +113,16 @@ function startApp() {
 }
 
 // ---------- tunnel ----------
-// The web app finds the current tunnel URL in a gist named "Mills bridge address" (or
-// "Mills bridge address (<profile>)") on the host GitHub account (the one gh is logged in to), created here on first run. Each
-// profile has its own gist and its own file name (mills-bridge-<profile>.json). The gist id is
-// kept in tunnel.json (older bridges kept it in state.json, which is read as a fallback).
+// The current tunnel URL is only recorded here, in tunnel.json (the hub reads it: tunnelUrl), and logged. Nothing is
+// published anywhere (the GitHub gist that advertised it is gone, 5.83.0): the page is opened from its hub's own address.
 function publishUrl(publicUrl) {
-  const content = JSON.stringify({ url: publicUrl, updated: new Date().toISOString() });
-  const gistId = config.gistId || readJson(TUNNEL_FILE, {}).gistId || readJson(STATE_FILE, {}).gistId || '';
-  const description = 'Mills bridge address' + (PROFILE ? ` (${PROFILE})` : '');
-  const args = gistId
-    ? ['api', '-X', 'PATCH', `gists/${gistId}`, '-f', `files[${GIST_FILE}][content]=${content}`]
-    : ['api', '-X', 'POST', 'gists', '-f', `description=${description}`, '-F', 'public=true',
-       '-f', `files[${GIST_FILE}][content]=${content}`, '--jq', '.id'];
-  execFile('gh', args, (err, stdout) => {
-    if (err) return console.log(`${tag} Could not publish tunnel URL (is gh logged in?): ` + err.message);
-    writeJson(TUNNEL_FILE, { gistId: gistId || stdout.trim(), url: publicUrl, updated: new Date().toISOString() });
-    console.log(`${tag} Published tunnel URL for the web app.`);
-  });
+  try { writeJson(TUNNEL_FILE, { url: publicUrl, updated: new Date().toISOString() }); console.log(`${tag} Recorded the tunnel URL in ${path.basename(TUNNEL_FILE)}.`); }
+  catch (e) { console.log(`${tag} Could not record the tunnel URL: ` + e.message); }
 }
-// Two kinds of tunnel. Default: a QUICK tunnel (random *.trycloudflare.com address, published to the gist
-// each start). With "tunnelName" + "tunnelHostname" in config.json: a NAMED tunnel (the host ran
-// `cloudflared tunnel login`, `cloudflared tunnel create <name>` and `cloudflared tunnel route dns <name> <hostname>`
-// once), whose address never changes; it is published the same way, and the web app must be deployed
-// with the MILLS_HUB_HOST repository variable set to https://<hostname> so its security policy allows it.
+// Two kinds of tunnel. Default: a QUICK tunnel (random *.trycloudflare.com address, new each start). With
+// "tunnelName" + "tunnelHostname" in config.json: a NAMED tunnel (the host ran `cloudflared tunnel login`,
+// `cloudflared tunnel create <name>` and `cloudflared tunnel route dns <name> <hostname>` once), whose address never
+// changes; it is recorded the same way. Either way the hub serves the page itself at that address.
 function startTunnel() {
   const named = !!config.tunnelName;
   const args = named
@@ -145,7 +132,7 @@ function startTunnel() {
   let announced = false;
   if (named) {
     const host = String(config.tunnelHostname || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
-    if (!host) console.log(`${tag} tunnelName is set but tunnelHostname is not: add "tunnelHostname": "<hostname>" to config.json so the address can be published.`);
+    if (!host) console.log(`${tag} tunnelName is set but tunnelHostname is not: add "tunnelHostname": "<hostname>" to config.json so the address can be recorded.`);
     else { announced = true; console.log(`${tag} Public URL (named tunnel): https://${host}`); publishUrl('https://' + host); }
   }
   const scan = (d) => {
