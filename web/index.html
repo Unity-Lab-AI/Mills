@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- Network reach of this page: itself, the hub (a Cloudflare tunnel) and the GitHub API that publishes
-     the hub's address. No outside scripts, frames or plugins, so injected code has nowhere to send
+<!-- Network reach of this page: itself (the hub serves it: the portal, a tunnel or localhost), a local Ollama
+     and the desktop app's bridge. No outside scripts, frames or plugins, so injected code has nowhere to send
      anything except by loading an image; markdown images (https) are allowed for that reason only and
      are fetched without a referrer. The page script is inline: the hub serves this page with 'unsafe-inline'
      replaced by that script's own sha256 (bridge/server.js pinScripts), so no other inline script or
      inline event handler can run; only a static copy of the file (no hub in front) still says 'unsafe-inline'. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:11434 https://*.trycloudflare.com https://api.github.com ipc: http://ipc.localhost __MILLS_HUB_HOST__; img-src 'self' https: data: blob:; media-src 'self' blob:; font-src 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:11434 ipc: http://ipc.localhost; img-src 'self' https: data: blob:; media-src 'self' blob:; font-src 'self'; frame-src https://www.youtube-nocookie.com; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>VibeRoller</title>
 <!-- VibeRoller Chat as an installable app (index.html?app=1): manifest + icons; app.js registers the service worker -->
 <link rel="manifest" href="manifest.webmanifest">
@@ -356,6 +356,7 @@
   .mcpAddr { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; } .mcpAddr code { flex: 1; min-width: 12rem; font-size: .8rem; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; user-select: all; }
   .mcpWhat { font-size: .75rem; color: var(--muted); min-width: 11rem; } .mcpNote { font-size: .78rem; color: var(--muted); flex-basis: 100%; } .mcpWarn { font-size: .82rem; color: var(--bad); }
   .mcpSwitch { display: inline-flex; gap: .3rem; align-items: center; font-size: .82rem; } .mcpSwitch input { width: auto; } .mcpSwitch[hidden] { display: none; }
+  .mcpTools summary { cursor: pointer; font-size: .82rem; opacity: .85; } .mcpToolGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .2rem .8rem; margin-top: .35rem; }
   .mcpCard button.danger { color: var(--bad); }
   .ruVer { border-top: 1px solid var(--line); padding: .35rem 0; } .ruVerTop { display: flex; gap: .5rem; align-items: center; font-size: .82rem; } .ruVerTop button { padding: .15rem .5rem; font-size: .75rem; } .ruGrow { flex: 1; min-width: 0; color: var(--muted); }
   #ruEmpty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 1rem; text-align: center; }
@@ -1819,7 +1820,7 @@
         <small>Each start is a new session in your own worktree of the project (branch work/you).</small>
         <div class="startList" id="startProjects"></div></section>
       <section class="startCard" id="startClone"><h3>2 · Clone a repo</h3>
-        <div class="row"><input id="startUrl" type="text" placeholder="https://github.com/owner/repo.git or a Forgejo address" spellcheck="false" autocomplete="off"><input id="startCloneName" type="text" placeholder="name (optional)" spellcheck="false" autocomplete="off"><button id="startCloneGo">Clone and start</button></div>
+        <div class="row"><input id="startUrl" type="text" placeholder="https://git.unityailab.com/owner/repo.git or any git address" spellcheck="false" autocomplete="off"><input id="startCloneName" type="text" placeholder="name (optional)" spellcheck="false" autocomplete="off"><button id="startCloneGo">Clone and start</button></div>
         <div class="row"><input id="startRepoQ" type="search" placeholder="…or search the Forgejo repos you can see" spellcheck="false" autocomplete="off"></div>
         <small id="startRepoNote"></small>
         <div class="startList" id="startRepos"></div></section>
@@ -1866,10 +1867,8 @@ MD.resolveImage = async (p) => {
     const url = URL.createObjectURL(file); imgUrlCache.set(key, url); return url;
   } catch { return null; }
 };
-const GH_USER = '__MILLS_GIST_OWNER__'; // filled in at deploy time from the MILLS_GIST_OWNER repository variable
 // One VibeRoller hub serves every account; people sign in with username + password.
 // An old ?user=<name> link still works: it just fills in the username.
-const GIST_FILE = 'mills-bridge.json';
 // A PGM product serving this page as its own (5.2.0: PGM ShaDow Chat, Hyper Prod Man): its server fills __MILLS_PRODUCT__
 // with base64 JSON { id, name, base, screens, ai }. VibeRoller's hub leaves it as it is: PRODUCT is null and nothing
 // changes. A product's page keeps everything it stores in the browser under its own name (NS), so on a shared origin
@@ -1977,40 +1976,15 @@ function appForget() { try { localStorage.removeItem(APP_KEEP_KEY); } catch {} }
 let token = sessionStorage.getItem(TOKEN_KEY) || (appKeep() || {}).token || null;
 let base = null;
 
-// ---------- find the bridge (its tunnel address changes each time the hub starts) ----------
-// The hub publishes its address in the gist file mills-bridge.json.
-// Only a Cloudflare tunnel address is ever accepted from the gist, so whoever can edit that gist
-// cannot point everyone at some other server (the CSP below enforces the same list).
-// A named tunnel's fixed address (https://<hostname>) is filled in at deploy time from the MILLS_HUB_HOST
-// repository variable; without it (local dev, quick tunnels only) only *.trycloudflare.com addresses count.
-const HUB_HOST = (() => { const v = '__MILLS_HUB_HOST__'; return /^https:\/\/[a-z0-9.-]+$/i.test(v) ? v.toLowerCase() : ''; })();
+// ---------- find the hub ----------
 // The hub fills this in when it serves the page itself (any name that reaches it: the portal, a tunnel, localhost):
-// then the hub is simply this page's own origin, and no published address is looked up.
+// then the hub is simply this page's own origin. Nothing is looked up anywhere else (the GitHub gist is gone, 5.83.0):
+// a copy of the page that no hub serves (a file, another site) only says to open VibeRoller from its hub's address.
 const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';
-// The GitHub Pages copy is retired (4.1.4): VibeRoller lives at its hub, so the page from anywhere else goes there.
-if (!SERVED_BY_HUB && HUB_HOST && location.protocol === 'https:' && location.origin !== HUB_HOST) location.replace(HUB_HOST + '/');
-const HUB_URL_RE = HUB_HOST ? new RegExp('^(?:' + HUB_HOST.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|https://[a-z0-9-]+\\.trycloudflare\\.com)$') : /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
-async function findBridge(fresh) {
-  if (SERVED_BY_HUB || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname.endsWith('trycloudflare.com') || (HUB_HOST && location.origin === HUB_HOST)) return location.origin + (PRODUCT ? PRODUCT.base : '');
-  // Last good address first: skips two GitHub API round trips (and its 60-an-hour limit) on every load.
-  const cached = store.get('mills.hub');
-  if (!fresh && cached && HUB_URL_RE.test(cached)) {
-    const st = await fetch(cached + '/api/status').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (st && st.hub) return cached;
-  }
-  const url = await gistBridge();
-  if (!HUB_URL_RE.test(url)) throw new Error('The published hub address is not a Cloudflare tunnel address; refusing it.');
-  store.set('mills.hub', url);
-  return url;
-}
-async function gistBridge() {
-  const list = await fetch(`https://api.github.com/users/${GH_USER}/gists?per_page=100`).then((r) => r.json());
-  const gist = Array.isArray(list) && list.find((g) => g.files && g.files[GIST_FILE]);
-  if (!gist) throw new Error('VibeRoller is not running yet.');
-  const full = await fetch(gist.url).then((r) => r.json());
-  const url = JSON.parse(full.files[GIST_FILE].content).url;
-  if (!url) throw new Error('VibeRoller is not running yet.');
-  return url;
+const NOT_SERVED = 'This page is not served by a VibeRoller hub: open VibeRoller from its hub\'s address (the team\'s is https://portal.unityailab.com).';
+async function findBridge() {
+  if (SERVED_BY_HUB || location.hostname === 'localhost' || location.hostname === '127.0.0.1') return location.origin + (PRODUCT ? PRODUCT.base : '');
+  throw Object.assign(new Error(NOT_SERVED), { noHub: true });
 }
 async function connect() {
   const s = $('bridgeStatus');
@@ -2022,6 +1996,7 @@ async function connect() {
     return true;
   } catch (e) {
     base = null;
+    if (e.noHub) { s.textContent = e.message; s.className = 'status'; return false; } // no hub to wait for: no retry
     s.textContent = e.message + ' Retrying…'; s.className = 'status';
     setTimeout(connect, 15000);
     return false;
@@ -2093,12 +2068,12 @@ async function api(path, opts = {}) {
       if (res.status === 401 && path !== '/api/login') { signOut(); throw new Error('Session expired — sign in again.'); }
       return res;
     }
-    // No bridge behind the address: it is restarting after a code change (back within seconds,
-    // same address) or the admin restarted its window (new address, found again via the gist).
+    // No hub behind the address: it is restarting after a code change or a deploy (back within seconds,
+    // same address); every fourth try the hub's address is found again (this page's own origin).
     if (attempt >= 40) { reconnecting = false; connState(true); connBadge('VibeRoller is not responding', 'down'); throw new Error('VibeRoller is not responding — ask the admin to check it.'); }
     if (!reconnecting) { reconnecting = true; connState(false); }
     await sleep(3000);
-    if (attempt % 4 === 0) { try { base = await findBridge(true); } catch {} }
+    if (attempt % 4 === 0) { try { base = await findBridge(); } catch {} }
   }
 }
 // The page follows the hub by itself; nobody has to do anything. Every signed-in answer names the hub's build

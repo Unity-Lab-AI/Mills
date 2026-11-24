@@ -7,6 +7,62 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.83.0 — 2026-11-24
+
+MINOR: **MCP connectors are all of Jcode, faster and leaner** (T-419, T-420 hub side, T-417 hub side, T-418). From
+Sponge's two Gemini telemetry exports: about 200 ms per call even for tiny ones, a 14 KB write coming back as 19 KB, an
+"Allow" for every read, and dotnet not found on the computer. The Jcode PGM side is Jcode PGM 1.5.0.
+
+### Added
+- **Tools you can switch off, per connector** (T-420). Each connector's card on the MCP screen has a Tools list: every
+  tool its Jcode offered the last time an AI site listed them, all on until you switch one off. A tool switched off is
+  left out of the list the AI site gets, a call to it is refused without ever reaching Jcode, and the computer is told
+  which ones are off in every poll (`deny`), so Jcode refuses them too. R683.
+- **Where each call's time goes** (T-419 item 1). The card shows the last tool call and the typical one of the last 50:
+  Jcode's own time (a newer Jcode reports it), the way there and back, the wait for the computer and the hub's share,
+  with the bytes in and out. R684.
+- **Jcode's own prompts and resources** come through (its skills: `jcode-skill-…`, `jcode://skills/…`) when the
+  computer offers them, listed after the team's; they can never replace the team's rules. The AI site is told the folder
+  Jcode works in, so it uses relative paths and stops `cd`-ing into it on every call (item 10). R686.
+- **Jcode PGM updates itself through the VibeRoller sign-in** (T-417): `GET /api/releases/latest?product=` answers a
+  product's newest release in the releases API's shape, each file at this hub, for the signed-in person. R687.
+
+### Changed
+- **Big bodies go compressed** (item 6): a poll answer carrying a big write, a reply from the computer, and a big answer
+  to an AI site that takes gzip. A 20 KB write travels as a few hundred bytes. R685.
+- **No disk write per call** (item 3): calls are counted in memory and written down by the housekeeping.
+- **No account and team scan per call** (item 4): a checked OAuth token is believed for 30 s; any change to the
+  connectors (a revoke, a switch, a delete) forgets them all at once, and a revoke while a token is being checked is
+  never believed away (R676 still cuts it off on the next call).
+- **A server connector's container starts when an AI site connects** (item 8), not on its first tool call. R678 now
+  checks that.
+- The MCP screen's help says that a computer's connector answers in the folder `jcodepgm mcp run` is started in, and
+  that `jcodepgm mcp install` keeps it answering without a terminal (Jcode PGM 1.5.0).
+- **Work runs on the team's server may do what a person at the server could.** Sponge: "we should be able to do
+  virtually anything that we would be able to do, if we were running claude or jcode locally".
+  - The server's `allowedTools` is one `Bash` (any shell command) instead of a list of command patterns. That covers
+    building any project, Forgejo, deploying, and sites up and down. A run could not build Jcode PGM before.
+  - The hub units no longer set `NoNewPrivileges`, which kept every process a run starts from using `sudo`.
+  - The new `deploy/grant-work-root.sh` (root runs it once) writes the sudoers entry for the hub's account: full, or
+    `--scoped` to nginx, certbot, systemctl and packages. It then restarts both hubs at a quiet moment.
+  - A home PC's hub keeps the short list. README "What Claude may run" says how each works.
+
+### Removed
+- **The last GitHub leftovers in the hub** (T-418): the default allowed origin `https://unity-lab-ai.github.io` (the
+  GitHub Pages copy of the page, gone since 5.82.2) in `bridge/common.js`, `bridge/config.json`, the example server
+  config and the Rust hub; the README no longer tells anyone to log in to `gh` or set a GitHub variable. Also gone:
+  - the gist: `run.js` never calls `gh`; it only writes the tunnel's address to `tunnel.json` and prints it (the
+    Cloudflare tunnel, quick or named, stays). `gistId` and `GIST_FILE` are gone from `bridge/common.js` and
+    `bridge/config.json`.
+  - the page's hub lookup through GitHub: no `api.github.com`, `*.trycloudflare.com` or deploy-time hub host in its
+    security policy, and no gist lookup. The hub is always the page's own origin; a copy no hub serves says to open
+    VibeRoller from its hub's address. The "Clone and start" box shows a Forgejo address.
+  - the README and `deploy/README.md` sentences about the GitHub Pages copy, the gist and `MILLS_GIST_OWNER`.
+  R18, R95, R121, R139 and R169 check the new behaviour.
+
+Not in this version: one persistent connection for the computer's link (item 5). The timing above will say first
+whether the hops are worth it.
+
 ## 5.82.6 — 2026-11-23
 
 PATCH: **the MCP screen no longer gets the sign-in box thrown over it**. Sponge, on live: making and deleting

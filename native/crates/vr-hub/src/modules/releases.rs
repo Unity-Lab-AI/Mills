@@ -148,6 +148,9 @@ pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
     match (r.method.clone(), r.path.as_str()) {
         (hyper::Method::GET, "/api/releases") => Some(answer(200, catalogue(hub, &who(hub, user)).await)),
         (hyper::Method::GET, "/api/releases/file") => Some(file(hub, &who(hub, user), &p("product"), &p("tag"), &p("asset")).await),
+        // a product's own updater (T-417: Jcode PGM signed in with `jcodepgm hub login`, no Forgejo token of its own):
+        // its newest release in the releases API's shape, the files fetched through /api/releases/file with the same sign-in
+        (hyper::Method::GET, "/api/releases/latest") => Some(latest(hub, r, &who(hub, user), &p("product")).await),
         // a one-time link for the browser's own download (its download bar and progress; it cannot send the sign-in header)
         (hyper::Method::POST, "/api/releases/ticket") => {
             let b = r.json();
@@ -162,6 +165,23 @@ pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
         }
         _ => None,
     }
+}
+/// The newest release of `product` that is not a pre-release (the newest of all when every one is), as Forgejo's (and
+/// GitHub's) `…/releases/latest` gives it, each file's address on this hub. The address is the one the caller used
+/// (a hub reached as 127.0.0.1 or through its public name answers with that), so the updater's sign-in goes with it.
+async fn latest(hub: &Hub, r: &Req, w: &Who, product: &str) -> Routed {
+    let cat = catalogue(hub, w).await;
+    let Some(p) = cat["products"].as_array().and_then(|a| a.iter().find(|x| x["product"] == json!(product))).cloned() else { return answer(404, json!({ "error": "No such product." })) };
+    if let Some(e) = p["error"].as_str() { return answer(502, json!({ "error": e })); }
+    let rels = p["releases"].as_array().cloned().unwrap_or_default();
+    let Some(rel) = rels.iter().find(|x| x["prerelease"] != json!(true)).or(rels.first()).cloned() else { return answer(404, json!({ "error": "No releases yet." })) };
+    let public = hub.mods.public_url(&hub.cfg).trim_end_matches('/').to_string();
+    let host = r.header("host").unwrap_or("").to_string();
+    let public_host = public.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+    let origin = if host.is_empty() || host.eq_ignore_ascii_case(public_host) { public.clone() } else { format!("http://{host}") };
+    let tag = rel["version"].as_str().unwrap_or("").to_string();
+    let assets: Vec<Value> = rel["assets"].as_array().map(|a| a.iter().map(|x| { let n = x["name"].as_str().unwrap_or(""); json!({ "name": n, "size": x["size"], "browser_download_url": format!("{origin}/api/releases/file?product={}&tag={}&asset={}", enc(product), enc(&tag), enc(n)) }) }).collect()).unwrap_or_default();
+    answer(200, json!({ "tag_name": tag, "name": rel["name"], "html_url": "", "published_at": rel["date"], "target_commitish": "", "prerelease": rel["prerelease"], "body": rel["notes"], "assets": assets }))
 }
 /// GET /api/releases/file?ticket=: the browser's download, with no sign-in of its own; the link is used up by it
 pub async fn by_ticket(hub: &Hub, id: &str) -> Routed {

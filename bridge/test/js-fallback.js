@@ -31,7 +31,7 @@ async function probe(opts = {}) {
     const port = await freePort(opts.portFrom || 7950);
     const H0 = 'http://127.0.0.1:' + port; // the fake Claude's PC relay calls this hub (its MCP config names the config port 7777 on purpose)
     const node = 'probe-node', secret = 'probe-node-secret-0123456789abcdef';
-    fs.writeFileSync(path.join(B, 'config.json'), JSON.stringify({ port: 7777, tunnel: false, gistId: '', rustHub: false, aiNodes: { [node]: secret }, worktreeRoot: path.join(root, 'worktrees'), projectsRoot: path.join(root, 'projects'), projectsLocalClone: true, claudeCommand: process.execPath, claudeArgs: [path.join(B, 'test', 'fake-claude.js')] })); // port 7777 on purpose: MILLS_PORT must win (the fallback takes the port vr-run serves)
+    fs.writeFileSync(path.join(B, 'config.json'), JSON.stringify({ port: 7777, tunnel: false, rustHub: false, aiNodes: { [node]: secret }, worktreeRoot: path.join(root, 'worktrees'), projectsRoot: path.join(root, 'projects'), projectsLocalClone: true, claudeCommand: process.execPath, claudeArgs: [path.join(B, 'test', 'fake-claude.js')] })); // port 7777 on purpose: MILLS_PORT must win (the fallback takes the port vr-run serves)
     fs.writeFileSync(path.join(root, '.gitignore'), ['bridge/profiles/', 'bridge/*.json', 'Chat/', 'Archive/', 'worktrees/', 'projects/', ''].join('\n'));
     const g = (...a) => spawnSync('git', a, { cwd: root, stdio: 'ignore', windowsHide: true });
     g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress'); g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');

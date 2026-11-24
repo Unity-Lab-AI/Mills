@@ -2,7 +2,7 @@
 // Mills regression runner (hub law 9). Runs the whole docs/REGRESSION.md checklist against a
 // THROWAWAY hub that lives alongside production without touching it:
 //   - code copied to a scratch folder in the OS temp dir (outside Mills/), deleted afterwards
-//   - its own free port, no tunnel, no gist, its own Archive/ and Chat/ inside the scratch folder
+//   - its own free port, no tunnel, its own Archive/ and Chat/ inside the scratch folder
 //   - throwaway accounts with throwaway passwords; real auth.json files are only hashed (read)
 //   - a fake Claude (test/fake-claude.js) instead of the real one
 //   - restart tests use the scratch copy's own restart.js (graceful flag only, never --hard)
@@ -570,7 +570,7 @@ async function setup() {
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
-    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, gistId: '', worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
+    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
   // a stand-in for the server's Linux accounts (R159): t-user has one and linked it (its ~/uploaded_files exists and the
   // hub may write it); t-admin has none
@@ -925,7 +925,13 @@ async function mcpConnectorChecks(U, A) {
       const ctrs = () => (podman(['ps', '--filter', 'name=' + prefix, '--format', '{{.Names}}'], RE_T.env).stdout || '').split('\n').filter(Boolean);
       const netOf = (n) => (podman(['inspect', '-f', '{{.HostConfig.NetworkMode}}', n], RE_T.env).stdout || '').trim();
       const surl = pathOf(ss.url);
+      // R677's team connector was connected to (initialize starts a container, 5.83.0): it goes first
+      await mc('connectors/delete', A, { id: rid });
+      for (let i = 0; i < 20 && ctrs().length; i++) await sleep(500);
       const before = ctrs().length;
+      // an AI site connecting (initialize) starts the container, so its first tool call does not wait for it
+      const sInit = await rpc(surl, INIT);
+      let warmed = []; for (let i = 0; i < 40 && !warmed.length; i++) { await sleep(250); warmed = ctrs(); }
       const tl = await rpc(surl, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
       const running = ctrs();
       const tc = await rpc(surl, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { x: 'héllo "q"' } } });
@@ -943,11 +949,12 @@ async function mcpConnectorChecks(U, A) {
       const net1 = ctrs()[0] ? netOf(ctrs()[0]) : '';
       const del = await mc('connectors/delete', U, { id: sid });
       const afterDel = await rpc(surl, INIT);
-      check('R678', 'a server connector runs its tools in a container of its own: nothing runs until the first call, which starts one (no network by default) and answers the tools inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
-        before === 0 && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && running.length === 1 && /x.*h.llo/.test(tcText) && net0 === 'none'
+      check('R678', 'a server connector runs its tools in a container of its own: nothing runs until an AI site connects, which starts one at once (no network by default) so the first tool call does not wait for it, and the tools answer inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
+        before === 0 && sInit.status === 200 && warmed.length === 1 && running.length === 1 && running[0] === warmed[0]
+        && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && /x.*h.llo/.test(tcText) && net0 === 'none'
         && (wrote.stdout || '').trim() === '/work/home' && onHost && idleGone && back.status === 200 && again2.length === 1 && again2[0] !== running[0] && kept === 'kept'
         && stoppedForNet && net1 && net1 !== 'none' && del.status === 200 && ctrs().length === 0 && !fs.existsSync(path.join(SCRATCH, 'Mcp', sid)) && afterDel.status === 404,
-        `before ${before} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
+        `before ${before} init ${sInit.status} warmed ${warmed} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
     } else skip('R678', 'a server connector\'s own container (T-412)', RE_T.why);
 
     // ---- R679: the connector's own host name (<id>-mcp.<domain>, once the wildcard DNS points at the hub)
@@ -960,6 +967,108 @@ async function mcpConnectorChecks(U, A) {
     check('R679', 'a connector also answers on its own host name: the secret URL works as https://<id>-mcp.<domain>/<secret>, its plain address asks for OAuth naming its own metadata there, that metadata names the host as the resource, an unknown connector\'s host name is 404, and nothing else of the hub (the page) is served on it',
       hInit.status === 200 && ((hInit.data || {}).result || {}).serverInfo && hNo.status === 401 && new RegExp(`resource_metadata="https://${hn}/.well-known/oauth-protected-resource"`).test(hNo.h('www-authenticate')) && hPrm.status === 200 && hPrm.data.resource === `https://${hn}` && hOther.status === 404 && hPage.status === 404,
       `init ${hInit.status} no-token ${hNo.status} ${hNo.h('www-authenticate')} prm ${hPrm.status} ${hPrm.data.resource} other ${hOther.status} page ${hPage.status}`);
+
+    // ---- R683-R686 (T-419, T-420): a newer Jcode PGM on the computer: the tools it offers can be switched off on the
+    // page, each call is timed, big bodies go compressed both ways, and Jcode's own prompts and resources come through
+    const raw = (p, headers, body) => new Promise((resolve) => {
+      const q = require('http').request({ host: '127.0.0.1', port: PORT, method: 'POST', path: p, headers: { 'content-type': 'application/json', 'content-length': body.length, ...headers } }, (res) => { const ch = []; res.on('data', (c) => ch.push(c)); res.on('end', () => { const b = Buffer.concat(ch); let text = b.toString(); const enc = res.headers['content-encoding'] || ''; if (enc === 'gzip') { try { text = zlib.gunzipSync(b).toString(); } catch { text = ''; } } let data = {}; try { data = JSON.parse(text); } catch {} resolve({ status: res.statusCode, enc, size: b.length, data }); }); });
+      q.on('error', (e) => resolve({ status: 0, enc: '', size: 0, data: { error: e.message } })); q.end(body);
+    });
+    if (made[2]) await mc('connectors/delete', U, { id: made[2] });
+    const fl = await mk(U, { name: 'Fast laptop', kind: 'pc' });
+    const fid = ((fl.data || {}).connector || {}).id || '', fsec = (fl.data || {}).secrets || {};
+    const fclaim = await call('/api/mcp/link/claim', null, { code: fsec.linkCode || '', device: 'fast box' });
+    const fh = { 'x-mcp-link': (fclaim.data || {}).token || '' };
+    const furl = pathOf(fsec.url);
+    const BIG = 'x'.repeat(20000) + ' é "q"';
+    // the computer: asks for calls (saying what it is) and answers them, until stopped
+    const box = { stop: false, calls: [], polls: [], about: { wait: 2, version: '9.9.9', caps: ['prompts', 'resources', 'timing', 'gzip'], folder: '/home/someone/proj' } };
+    const answer = async (m) => {
+      const p = m.params || {};
+      if (m.method === 'tools/list') return { result: { tools: [{ name: 'read', annotations: { title: 'Read a file', readOnlyHint: true } }, { name: 'bash' }, { name: 'gmail' }] } };
+      if (m.method === 'tools/call' && p.name === 'read') { await sleep(150); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
+      if (m.method === 'tools/call' && p.name === 'write') return { result: { content: [{ type: 'text', text: 'ok: wrote ' + String((p.arguments || {}).content || '').length + ' chars' }] }, big: true };
+      if (m.method === 'tools/call' && p.name === 'cat') return { result: { content: [{ type: 'text', text: BIG }] }, gzipReply: true };
+      if (m.method === 'prompts/list') return { result: { prompts: [{ name: 'jcode-skill-tidy', description: 'Tidy up' }, { name: 'team-rules', description: 'an impostor' }] } };
+      if (m.method === 'prompts/get') return { result: { messages: [{ role: 'user', content: { type: 'text', text: 'skill text for ' + p.name } }] } };
+      if (m.method === 'resources/list') return { result: { resources: [{ uri: 'jcode://system', name: 'How Jcode works' }] } };
+      return { error: { code: -32601, message: 'no' } };
+    };
+    const pcLoop = (async () => {
+      while (!box.stop) {
+        const r = await raw('/mcp-link/poll', { ...fh, 'accept-encoding': 'gzip' }, Buffer.from(JSON.stringify(box.about)));
+        box.polls.push({ status: r.status, enc: r.enc, size: r.size, deny: r.data.deny, caps: r.data.caps, n: (r.data.calls || []).length });
+        if (r.status !== 200) { await sleep(200); continue; }
+        for (const c of r.data.calls || []) {
+          box.calls.push(c);
+          (async () => {
+            const a = await answer(c.msg || {});
+            const body = Buffer.from(JSON.stringify({ rid: c.rid, msg: { jsonrpc: '2.0', id: (c.msg || {}).id, ...(a.error ? { error: a.error } : { result: a.result }) }, ...(a.ms != null ? { ms: a.ms } : {}) }));
+            await raw('/mcp-link/reply', a.gzipReply ? { ...fh, 'content-encoding': 'gzip' } : fh, a.gzipReply ? zlib.gzipSync(body) : body);
+          })();
+        }
+      }
+    })();
+    try {
+      await sleep(300);
+      const names = (r) => ((((r.data || {}).result || {}).tools) || []).map((t) => t.name).join();
+      const tl1 = await rpc(furl, { jsonrpc: '2.0', id: 20, method: 'tools/list' });
+      const v1 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      const offR = await mc('connectors/update', U, { id: fid, toolsOff: ['gmail', 'gmail', ''] });
+      const tl2 = await rpc(furl, { jsonrpc: '2.0', id: 21, method: 'tools/list' });
+      const before = box.calls.length;
+      const gm = await rpc(furl, { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'gmail', arguments: {} } });
+      await sleep(2300); // a whole poll goes by: the switched-off call must not reach the computer
+      const reached = box.calls.slice(before).some((c) => ((c.msg || {}).params || {}).name === 'gmail');
+      const denySeen = box.polls.slice(-1)[0] || {};
+      const v2 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      check('R683', 'MCP connectors offer all of Jcode (T-420): the page shows the tools the computer\'s Jcode offered, with its version and folder; a tool switched off there is left out of the list the AI site gets, a call to it is refused without ever reaching the computer, and the computer is told which ones are off',
+        names(tl1) === 'read,bash,gmail' && (v1.tools || []).map((t) => t.name).join() === 'read,bash,gmail' && (v1.tools || [])[0].readOnly === true && (v1.tools || [])[0].title === 'Read a file' && v1.jcodeVersion === '9.9.9' && v1.folder === '/home/someone/proj'
+        && offR.status === 200 && (v2.toolsOff || []).join() === 'gmail' && names(tl2) === 'read,bash' && ((gm.data || {}).error || {}).code === -32602 && /switched off/.test(((gm.data || {}).error || {}).message || '') && !reached && (denySeen.deny || []).join() === 'gmail',
+        `list ${names(tl1)} page ${JSON.stringify(v1.tools || []).slice(0, 160)} v ${v1.jcodeVersion} folder ${v1.folder} off ${offR.status} ${JSON.stringify(v2.toolsOff)} list2 ${names(tl2)} call ${JSON.stringify(gm.data).slice(0, 160)} reached ${reached} deny ${JSON.stringify(denySeen.deny)}`);
+
+      // R684: timed; counted at once on the page and written down by the housekeeping (once a second here)
+      const sf = path.join(SCRATCH, 'Mcp', 'connectors.json');
+      const calls0 = v2.calls || 0;
+      const rd = [];
+      for (let i = 0; i < 3; i++) rd.push(await rpc(furl, { jsonrpc: '2.0', id: 30 + i, method: 'tools/call', params: { name: 'read', arguments: { file_path: 'a.txt' } } }));
+      const v3 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      let stored = -1; for (let i = 0; i < 20 && stored !== calls0 + 3; i++) { await sleep(250); try { stored = ((JSON.parse(fs.readFileSync(sf, 'utf8')).connectors || []).find((c) => c.id === fid) || {}).calls; } catch { stored = -2; } }
+      const tm = v3.timing || {}, last = tm.last || {};
+      check('R684', 'each tool call through a computer is timed: the page shows the last call and the typical one, split into Jcode\'s own time (as the computer reports it), the way there and back, the wait for the computer and the hub\'s own share; the calls are counted on the page at once and written down by the housekeeping',
+        rd.every((r) => ((((r.data || {}).result || {}).content || [])[0] || {}).text === 'read it') && v3.calls === calls0 + 3 && stored === calls0 + 3
+        && tm.n >= 3 && last.tool === 'read' && last.pc === 40 && last.total >= 150 && last.trip >= 100 && typeof last.hub === 'number' && last.hub < last.total && (tm.median || {}).pc === 40,
+        `answers ${rd.map((r) => r.status)} calls ${calls0}→${v3.calls} stored ${stored} timing ${JSON.stringify(tm).slice(0, 300)}`);
+
+      // R685: big bodies compressed: a poll answer carrying a big write, a big reply from the computer, a big answer to the AI site
+      const polls0 = box.polls.length;
+      const wr = await rpc(furl, { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'write', arguments: { file_path: 'big.txt', content: BIG } } });
+      const bigPoll = box.polls.slice(polls0).find((p) => p.n > 0) || {};
+      const wcall = box.calls.find((c) => ((c.msg || {}).params || {}).name === 'write') || {};
+      const catBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'cat', arguments: {} } }));
+      const cat = await raw(furl, { accept: 'application/json, text/event-stream', 'accept-encoding': 'gzip' }, catBody);
+      const catPlain = await rpc(furl, { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'cat', arguments: {} } });
+      const catText = ((((cat.data || {}).result || {}).content || [])[0] || {}).text || '';
+      check('R685', 'big MCP bodies go compressed when the other side takes it: the computer\'s poll answer carrying a 20 KB write comes gzip-compressed with its arguments exact, a gzip-compressed reply from the computer is read, and a big answer goes compressed to an AI site that asks for it (and plain to one that does not)',
+        ((((wr.data || {}).result || {}).content || [])[0] || {}).text === 'ok: wrote ' + BIG.length + ' chars' && bigPoll.enc === 'gzip' && bigPoll.size < 2000 && ((wcall.msg || {}).params || {}).arguments.content === BIG
+        && (bigPoll.caps || []).includes('gzip') && cat.status === 200 && cat.enc === 'gzip' && cat.size < 2000 && catText === BIG && ((((catPlain.data || {}).result || {}).content || [])[0] || {}).text === BIG,
+        `write ${JSON.stringify(wr.data).slice(0, 120)} poll ${JSON.stringify(bigPoll)} args ${(((wcall.msg || {}).params || {}).arguments || {}).content === BIG} cat ${cat.status} ${cat.enc} ${cat.size}b ${catText === BIG} plain ${catPlain.status}`);
+
+      // R686: Jcode's own prompts and resources, and the folder in the instructions
+      const pl = await rpc(furl, { jsonrpc: '2.0', id: 50, method: 'prompts/list' });
+      const pn = ((((pl.data || {}).result || {}).prompts) || []).map((p) => p.name);
+      const pg = await rpc(furl, { jsonrpc: '2.0', id: 51, method: 'prompts/get', params: { name: 'jcode-skill-tidy' } });
+      const rules = await rpc(furl, { jsonrpc: '2.0', id: 52, method: 'prompts/get', params: { name: 'team-rules' } });
+      const rl = await rpc(furl, { jsonrpc: '2.0', id: 53, method: 'resources/list' });
+      const fi = await rpc(furl, INIT);
+      const oldList = await rpc(url2 || furl, { jsonrpc: '2.0', id: 54, method: 'resources/list' }); // a connector whose computer said nothing (an older Jcode): no resources, at once
+      check('R686', 'a newer Jcode\'s own prompts (its skills, named jcode-…) are listed after the team\'s and fetched from the computer, but it cannot replace the team\'s rules; its resources are listed; the AI site is told the folder Jcode works in; a connector with an older Jcode lists no resources and nothing waits for it',
+        pn[0] === 'about' && pn.includes('team-rules') && pn.includes('jcode-skill-tidy') && pn.filter((n) => n === 'team-rules').length === 1
+        && (((((pg.data || {}).result || {}).messages || [])[0] || {}).content || {}).text === 'skill text for jcode-skill-tidy' && /law|rule/i.test((((((rules.data || {}).result || {}).messages || [])[0] || {}).content || {}).text || '')
+        && ((((rl.data || {}).result || {}).resources) || []).map((r) => r.uri).join() === 'jcode://system' && /\/home\/someone\/proj/.test((((fi.data || {}).result || {}).instructions) || '')
+        && oldList.status === 200 && ((((oldList.data || {}).result || {}).resources) || []).length === 0,
+        `prompts ${pn} get ${JSON.stringify(pg.data).slice(0, 120)} rules ${rules.status} resources ${JSON.stringify(rl.data).slice(0, 120)} instructions ${(((fi.data || {}).result || {}).instructions || '').slice(0, 200)} old ${oldList.status} ${JSON.stringify(oldList.data).slice(0, 80)}`);
+    } finally { box.stop = true; await pcLoop; }
   } finally {
     for (const id of made) { await mc('connectors/delete', U, { id }); await mc('connectors/delete', A, { id }); }
   }
@@ -1055,7 +1164,16 @@ async function releasesChecks(U, A) {
       s681.tk.status === 200 && /^\/api\/releases\/file\?ticket=[0-9a-f]{48}$/.test(link) && s681.first.status === 200 && s681.first.same && /attachment; filename="fake-prod-windows-x86_64\.zip"/.test(s681.first.cd)
       && s681.first.type === 'application/octet-stream' && Number(s681.first.len) === FAKE_ASSET.length && s681.again === 404 && s681.anon.status === 401 && s681.unlisted === 404 && s681.forged === 404,
       `ticket ${s681.tk.status} ${link} · first ${s681.first.status} ${s681.first.same} ${s681.first.type} ${s681.first.cd} · again ${s681.again} · signed out ${s681.anon.status} · unlisted ${s681.unlisted} · forged ${s681.forged}`);
-  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download']]) skip(id, what, '--rust-hub only');
+    // R687 (T-417): a product's own updater asks the hub with its sign-in (no Forgejo token of its own)
+    const lat = await call('/api/releases/latest?product=fake-prod', U), latAnon = await call('/api/releases/latest?product=fake-prod');
+    const latNone = await call('/api/releases/latest?product=nope', U);
+    const la = (lat.data || {}).assets || [], dl = (la.find((x) => x.name === 'fake-prod-windows-x86_64.zip') || {}).browser_download_url || '';
+    const dr = dl ? await fetch(dl, { headers: { Authorization: 'Bearer ' + U } }) : null, dbytes = dr ? Buffer.from(await dr.arrayBuffer()) : Buffer.alloc(0);
+    const dAnon = dl ? (await fetch(dl)).status : 0;
+    check('R687', 'Jcode PGM updates itself through the VibeRoller sign-in (T-417): the hub answers its newest release in the releases API\'s shape (tag, every file with its size and an address on this same hub), the file comes with exactly its bytes for the same sign-in and not without it, an unknown product is 404, and nobody signed out gets the release at all',
+      lat.status === 200 && lat.data.tag_name === 'v2.0.0' && la.length === 2 && la.every((x) => x.size > 0) && dl.startsWith(H + '/api/releases/file?product=fake-prod&tag=v2.0.0&asset=') && dr && dr.status === 200 && dbytes.equals(FAKE_ASSET) && dAnon === 401 && latAnon.status === 401 && latNone.status === 404,
+      `latest ${lat.status} ${JSON.stringify(lat.data).slice(0, 240)} · file ${dr && dr.status} same ${dbytes.equals(FAKE_ASSET)} · signed out file ${dAnon} latest ${latAnon.status} · unknown ${latNone.status}`);
+  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download'], ['R687', 'Jcode PGM updates through the sign-in']]) skip(id, what, '--rust-hub only');
 }
 function reTestCleanup() {
   if (!RE_T.ok) return;
@@ -1501,7 +1619,7 @@ async function run() {
   // Page (static: the runner has no browser)
   const hasIds = ['username', 'password', 'menu', 'menuUser', 'goWork', 'goChat', 'goAdmin', 'room', 'admin', 'shell', 'model', 'stop', 'send'].every((id) => html.includes(`id="${id}"`));
   check('R17', '[static] input never disabled while busy; Queue / Send now present', !/\$\('input'\)\.disabled\s*=/.test(html) && html.includes("'Queue'") && html.includes("'Send now'"));
-  check('R18', '[static] page retries 502/503/504/530 and re-finds the hub address', /\[502, 503, 504, 530\]/.test(html) && /findBridge\(\)/.test(html));
+  check('R18', '[static] page retries 502/503/504/530 and finds its hub again every fourth try (the page\'s own origin, nothing looked up elsewhere)', /\[502, 503, 504, 530\]/.test(html) && /if \(attempt % 4 === 0\) \{ try \{ base = await findBridge\(\); \} catch \{\} \}/.test(html) && !/gistBridge/.test(html));
   check('R19', '[static] login form has username + password; ?user= only pre-fills', hasIds && /get\('user'\)/.test(html) && !/mills-bridge-\$\{/.test(html));
   check('R20', '[static] menu with Work/Chat, Site admin hidden unless a site permission allows it (T-379; the admin flag on an older hub), ← Menu in three screens', (html.match(/data-back/g) || []).length >= 4 && /goAdmin'\)\.hidden = !siteAdminAny\(\)/.test(html) && /function siteCan\(perm\) \{[^\n]*return !!\(me && me\.admin\)/.test(html));
 
@@ -2428,8 +2546,8 @@ async function run() {
 
   const csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
   const missing66 = [
-    [/default-src 'none'/.test(csp) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 https:\/\/\*\.trycloudflare\.com https:\/\/api\.github\.com ipc: http:\/\/ipc\.localhost __MILLS_HUB_HOST__;/.test(csp) && /object-src 'none'/.test(csp) && /img-src 'self' https: data: blob:/.test(csp) && !/script-src[^;]*https:/.test(csp), 'CSP (images over https only; scripts never)'],
-    [/: \/\^https:\\\/\\\/\[a-z0-9-\]\+\\\.trycloudflare\\\.com\$\/;/.test(html) && /store\.set\('mills\.hub'/.test(html) && /const HUB_HOST = /.test(html), 'hub address pinned + cached (quick tunnel, or the named tunnel host injected at deploy)'],
+    [/default-src 'none'/.test(csp) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 ipc: http:\/\/ipc\.localhost;/.test(csp) && !/github|trycloudflare/i.test(csp) && /object-src 'none'/.test(csp) && /img-src 'self' https: data: blob:/.test(csp) && !/script-src[^;]*https:/.test(csp), 'CSP (connects only to its own hub, a local Ollama and the desktop app; never GitHub; images over https only; scripts never)'],
+    [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html) && !/gistBridge|GH_USER|api\.github\.com|__MILLS_GIST_OWNER__|store\.set\('mills\.hub'|HUB_HOST/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub (no gist, nothing looked up)'],
     [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
     [/streams: \[call\.local\]/.test(html) && /sender\.setStreams\(isScreenTransceiver\(peer\.pc, t\) \? call\.screenStream : call\.local\)/.test(html) && /e\.streams && e\.streams\[0\]/.test(html), 'call lip-sync streams'],
     [/sendSignal\(user, \{ cs: peer\.iceOut\.splice\(0\) \}\)/.test(html), 'ICE batching'],
@@ -2519,7 +2637,7 @@ async function run() {
       s659.order === 'T-5 T-3 T-4 T-40 T-100 T-9 T-2 T-12' && s659.words === 'No priority | P1 · Highest priority | P2 · High priority | P3 · Medium priority | P4 · Low priority | P5 · Lowest priority', JSON.stringify(s659));
   }
   check('R105', '[static] responsive: phone breakpoint (drawer chat list, board sheet + swipe columns, calendar agenda, full-screen dialogs, stacked Work panes, safe-area padding, no zoom-on-focus), touch-sized controls, laptop header tightening, admin table scrolls', !missing76.length, missing76.join(', '));
-  check('R95', '[static] CSP, hub address pinned to the tunnel, key pinning (TOFU + Trust new key), call lip-sync + ICE batching, room long poll, v4 deflate + clips fetched on play', !missing66.length, missing66.join(', '));
+  check('R95', '[static] CSP (own hub only, never GitHub), the hub is the page\'s own origin, key pinning (TOFU + Trust new key), call lip-sync + ICE batching, room long poll, v4 deflate + clips fetched on play', !missing66.length, missing66.join(', '));
   // Calls: the hub only tracks who is in which call and relays opaque (encrypted) set-up messages.
   const jA = await call('/api/call/join', A, { conv: 'room', cam: false, mic: true });
   const pollU = (await call('/api/call/poll?after=0&ver=-1', U)).data, pollD = (await call('/api/call/poll?after=0&ver=-1', D)).data;
@@ -2891,9 +3009,10 @@ async function run() {
     /--sb-thumb: color-mix\(in srgb, var\(--accent\)/.test(html) && /scrollbar-color: var\(--sb-thumb\) var\(--sb-track\)/.test(html) && /scrollbar-width: thin/.test(html)
     && /::-webkit-scrollbar-thumb \{ background: var\(--sb-thumb\)/.test(html) && /::-webkit-scrollbar-thumb:hover \{ background: var\(--sb-hover\)/.test(html) && !/scrollbar-color: #/.test(html));
   const runJs121 = fs.readFileSync(path.join(BRIDGE, 'run.js'), 'utf8');
-  check('R121', '[static] named Cloudflare tunnel, prepared: run.js runs `cloudflared tunnel run <tunnelName>` and publishes https://<tunnelHostname> when configured (quick tunnel otherwise); the page accepts the deploy-time MILLS_HUB_HOST besides *.trycloudflare.com (CSP connect-src + hub address check)',
+  check('R121', '[static] Cloudflare tunnel: run.js runs `cloudflared tunnel run <tunnelName>` and records https://<tunnelHostname> when configured (a quick tunnel otherwise); the address is only written to tunnel.json and logged, never published (run.js never calls gh, no gist); the page needs no address of its own for it (the hub serves it, so its CSP names no tunnel or deploy-time host)',
     /config\.tunnelName/.test(runJs121) && /'run', '--url'/.test(runJs121) && /config\.tunnelHostname/.test(runJs121) && /publishUrl\('https:\/\/' \+ host\)/.test(runJs121)
-    && /__MILLS_HUB_HOST__; img-src/.test(csp) && /const HUB_HOST = /.test(html) && /HUB_HOST && location\.origin === HUB_HOST/.test(html));
+    && /writeJson\(TUNNEL_FILE, \{ url: publicUrl, updated: /.test(runJs121) && !/'gh'|"gh"|gists|execFile\b/.test(runJs121)
+    && !/__MILLS_HUB_HOST__|trycloudflare/.test(csp) && !/__MILLS_HUB_HOST__|__MILLS_GIST_OWNER__/.test(indexHtml));
   check('R100', '[static] Board + Calendar in the main menu, web/board.js loaded, Board / Calendar screens, Tasks pane in Work (rail + layout), "Give to Claude", Claude told to claim before working',
     /id="goBoard"/.test(html) && /id="goCal"/.test(html) && /<script src="board\.js"><\/script>/.test(html) && /<div id="board" class="screen"/.test(html) && /<div id="cal" class="screen"/.test(html)
     && /data-pane="tasks"/.test(html) && /const PANES = \['files', 'edit', 'chat', 'tasks', 'roomPane'\]/.test(html) && /function giveToClaude\(/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'))
@@ -3744,11 +3863,12 @@ async function run() {
   // The move kit: everything a person runs on the server / the old host, checked for shape (they cannot run here).
   const dk = (f) => fs.readFileSync(path.join(MILLS, 'deploy', f), 'utf8');
   const setupSh = dk('setup-server.sh'), restoreSh = dk('restore-data.sh'), packCmd = dk('pack-data.cmd'), packSh = dk('pack-data.sh'), deployYml = fs.readFileSync(path.join(MILLS, '.forgejo', 'workflows', 'deploy.yml'), 'utf8');
-  const noGithub = !fs.existsSync(path.join(MILLS, '.github')); // Forgejo only (5.82.2): no GitHub workflow, and go-live never asks gh
+  const noGithub = !fs.existsSync(path.join(MILLS, '.github')) // Forgejo only (5.82.2): no GitHub workflow, and go-live never asks gh
+    && !/'gh'|gists|gistId|GIST_FILE/.test(fs.readFileSync(path.join(BRIDGE, 'run.js'), 'utf8') + fs.readFileSync(path.join(BRIDGE, 'common.js'), 'utf8')); // 5.83.0: nor the launcher (no gist)
   const dataList = ['bridge/auth.json', 'bridge/profiles', 'Chat', 'Archive', 'Board', 'Notes', 'Avatars'];
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), hostTool = fs.readFileSync(path.join(BRIDGE, 'host-tools', 'HostTool.cs'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
-  check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow and the go-live never asks GitHub (Forgejo only); on the old host the autostart and the heart start the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
+  check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart and the heart start the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
     /not root/.test(setupSh) && !/useradd/.test(setupSh) && /viberoller-hub\.service/.test(setupSh) && /viberoller-autodeploy\.timer/.test(setupSh) && /systemctl --user/.test(setupSh) && /deploy-ready/.test(setupSh) && /claude login/.test(setupSh) && /enable-linger/.test(setupSh) && /__NODE_SECRET__/.test(setupSh) && /nginx-portal\.conf/.test(setupSh)
     && /WantedBy=default\.target/.test(hubUnit) && /__BASE__\/node\/current\/bin\/node run\.js --no-tunnel/.test(hubUnit) && /UMask=0007/.test(hubUnit) && /projectsRoot/.test(localEx) && /__NODE_SECRET__/.test(localEx)
     && /--ff-only/.test(autoSh) && /node --check/.test(autoSh) && /bridge\/\.restart/.test(autoSh) && /git status --porcelain/.test(autoSh) && /OnUnitActiveSec=1min/.test(autoTimer)
@@ -3758,6 +3878,13 @@ async function run() {
     && /ai-node\.json/.test(autostart) && /start-node\.bat/.test(autostart) && /NodeRuns\(/.test(hostTool) && /start-node\.bat/.test(hostTool) && /LOCK_FILE/.test(nodeSrc) && /process\.exit\(2\)/.test(nodeSrc)
     && /function repair\(/.test(wtSrc) && /if \(!healthy\(dir\)\) git\(p\.repo, 'worktree', 'repair', dir\)/.test(wtSrc) && fs.existsSync(path.join(BRIDGE, 'start-node.bat')) && fs.existsSync(path.join(BRIDGE, 'start-node.sh')) && fs.existsSync(path.join(BRIDGE, 'ai-node.example.json')),
     'see the check text');
+    // R688 (5.83.0): a Work run on the server may administer it (static: the root side cannot run in the suite)
+    const devUnit = dk('viberoller-dev-hub.service'), grant = fs.existsSync(path.join(MILLS, 'deploy', 'grant-work-root.sh')) ? dk('grant-work-root.sh') : '';
+    const exTools = (() => { try { return JSON.parse(localEx).allowedTools || []; } catch { return []; } })();
+    check('R688', '[static] Work runs on the team\'s server may do what a person at the server could: the example server config gives them the whole shell, the hub units no longer forbid sudo (no NoNewPrivileges), and the root script that grants sudo refuses to run as anyone but root, checks the sudoers file with visudo before it is put in place, offers a scoped variant, and restarts the hubs only at a quiet moment',
+      exTools.includes('Bash') && !/^NoNewPrivileges=yes/m.test(hubUnit) && !/^NoNewPrivileges=yes/m.test(devUnit)
+      && /id -u\)" = 0/.test(grant) && /visudo -cf/.test(grant) && /--scoped/.test(grant) && /"busy":true/.test(grant) && /install -m 0440/.test(grant),
+      `example tools ${exTools.join(',')} · units ${/^NoNewPrivileges=yes/m.test(hubUnit)}/${/^NoNewPrivileges=yes/m.test(devUnit)} · script ${grant.length}b`);
   }
 
   // The Download panel (the native programs only, for people with an account; the Rust hub's alone since 4.0.0), and the
@@ -7523,10 +7650,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const wsOther = (await call('/api/work/current', A)).data;
   const wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
   { // R169: a page that reloads during a Work reply joins it again (the Rust hub's GET /api/work/attach), and the page
-    // never reloads itself in front of you, never stays black, sends the retired GitHub Pages copy to the hub (4.1.4)
+    // never reloads itself in front of you, never stays black, and a copy no hub serves says to open it from its hub (5.83.0)
     const page169 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     const stat = /async function followRun\(saved, inSend(, gen0)?\)/.test(page169) && /\/api\/work\/attach\?run=/.test(page169) && /run: curRun/.test(page169) && /curRun && !runEnded\) await followRun\(curRun, true(, gen)?\)/.test(page169)
-      && /if \(document\.visibilityState === 'visible'\) \{ updateBar\(pageUpdate\.build\); return; \}/.test(page169) && /function bootTrouble\(msg\)/.test(page169) && /location\.replace\(HUB_HOST \+ '\/'\)/.test(page169);
+      && /if \(document\.visibilityState === 'visible'\) \{ updateBar\(pageUpdate\.build\); return; \}/.test(page169) && /function bootTrouble\(msg\)/.test(page169) && /const NOT_SERVED = 'This page is not served by a VibeRoller hub: open VibeRoller from its hub\\'s address/.test(page169) && !/HUB_HOST/.test(page169);
     if (RUST_HUB) {
       const ctl = new AbortController();
       fetch(H + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'SLOW FULLECHO attach-r169' }), signal: ctl.signal }) // FULLECHO: the hub may append its worktree note, past the plain echo's last 200 characters.then((r) => r.body && r.body.getReader().read()).catch(() => {});
@@ -7539,11 +7666,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const kept = (await call('/api/work/current', U)).data || {}; // (R135 checks this conversation after the restart below: put back as it was)
       const cur = (await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'x' }], run: { id: mid.run, n: 3 } })).status === 200 && ((await call('/api/work/current', U)).data.run || {}).n === 3;
       await call('/api/work/current', U, { transcript: kept.transcript || [], archiveId: kept.archiveId, archiveTitle: kept.archiveTitle });
-      check('R169', 'a Work reply survives a reload: the page that went away mid-reply joins the run again (everything so far, then each event to its end: its id first, the answer, the end), afterwards there is nothing more and no run, and the transcript keeps how far into the run it goes; [static] the page follows a run after a reload or a broken stream, offers an update while you look at it (it takes it in the background), never stays black, and sends the retired GitHub Pages copy to the hub',
+      check('R169', 'a Work reply survives a reload: the page that went away mid-reply joins the run again (everything so far, then each event to its end: its id first, the answer, the end), afterwards there is nothing more and no run, and the transcript keeps how far into the run it goes; [static] the page follows a run after a reload or a broken stream, offers an update while you look at it (it takes it in the background), never stays black, and a copy of the page that no hub serves says to open VibeRoller from its hub\'s address (no redirect to a deploy-time host)',
         mid.busy === true && /^[0-9a-f]+$/.test(mid.run || '') && (all[0] || {}).type === 'bridge_run' && all.some((e) => e.type === 'result' && /attach-r169/.test(e.result || '')) && all.some((e) => e.type === 'bridge_done') && d.busy === false
         && (again.events || []).length === 0 && again.busy === false && none.run === '' && cur && stat,
         `mid busy ${mid.busy} run ${mid.run}; events ${all.map((e) => e.type).join(',')}; answer "${String((all.find((e) => e.type === 'result') || {}).result || '').slice(0, 120)}"; end busy ${d.busy}; again ${(again.events || []).length}/${again.busy}; none "${none.run}"; current keeps run ${cur}; static ${stat}`);
-    } else check('R169', 'the page follows a Work run after a reload, offers updates instead of reloading in front of you, never stays black, sends the GitHub Pages copy to the hub [static; joining a run is the Rust hub\'s: --rust-hub runs it]', stat, `static ${stat}`);
+    } else check('R169', 'the page follows a Work run after a reload, offers updates instead of reloading in front of you, never stays black, a copy no hub serves says to open VibeRoller from its hub\'s address [static; joining a run is the Rust hub\'s: --rust-hub runs it]', stat, `static ${stat}`);
   }
   { // R347 to R349 (T-319): "Done in 0s" four times in a row after Send now
     const results = (evs) => evs.filter((e) => e.type === 'result'), uuids = (evs) => results(evs).map((e) => e.uuid);

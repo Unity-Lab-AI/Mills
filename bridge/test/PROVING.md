@@ -31,7 +31,7 @@ read-only shell commands (no `ssh`, no `fj`).
 ## Never touches
 
 The live hub (port 7777, /srv/apps/VibeRoller/app), its data, accounts, hosts, board or Forgejo mirror; no tunnel, no
-gist, no `aiNodes` from the live config. Branches a scenario pushes to `Sponge/proving-ground` are real: delete the
+`aiNodes` from the live config. Branches a scenario pushes to `Sponge/proving-ground` are real: delete the
 ones you no longer need.
 
 ## Driving a scenario

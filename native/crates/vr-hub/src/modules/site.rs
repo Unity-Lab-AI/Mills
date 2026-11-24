@@ -69,10 +69,6 @@ pub async fn restart_when_asked(hub: Arc<Hub>) {
     }
 }
 fn mime(ext: &str) -> &'static str { match ext { "html" => "text/html", "js" => "text/javascript", "css" => "text/css", "svg" => "image/svg+xml", "png" => "image/png", "webmanifest" => "application/manifest+json", "json" => "application/json", _ => "application/octet-stream" } }
-fn public_url(hub: &Hub) -> String {
-    let u = hub.cfg.get("publicUrl").and_then(Value::as_str).unwrap_or("").trim_end_matches('/').to_lowercase();
-    if regex::Regex::new(r"^https://[a-z0-9.-]+(:\d+)?$").unwrap().is_match(&u) { u } else { String::new() }
-}
 /// GET of anything that is not /api/: web/<path> (index.html for /).
 pub fn page(hub: &Arc<Hub>, path: &str) -> Routed {
     let web = hub.root.join("..").join("web");
@@ -87,7 +83,6 @@ pub fn page(hub: &Arc<Hub>, path: &str) -> Routed {
     if name == "index.html" {
         let Ok(mut html) = std::fs::read_to_string(&f) else { return nf() };
         html = html.replace("__MILLS_SERVED__", "hub");
-        let pu = public_url(hub); if !pu.is_empty() { html = html.replace("__MILLS_HUB_HOST__", &pu); }
         if let Some(band) = dev_band(hub) {
             html = html.replacen("<title>", "<title>DEV · ", 1).replacen("<head>", "<head>\n<meta name=\"robots\" content=\"noindex, nofollow\">", 1);
             // the body tag at the start of a line (the stylesheet's comments mention "<body>" too)
