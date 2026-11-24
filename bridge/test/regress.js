@@ -925,7 +925,13 @@ async function mcpConnectorChecks(U, A) {
       const ctrs = () => (podman(['ps', '--filter', 'name=' + prefix, '--format', '{{.Names}}'], RE_T.env).stdout || '').split('\n').filter(Boolean);
       const netOf = (n) => (podman(['inspect', '-f', '{{.HostConfig.NetworkMode}}', n], RE_T.env).stdout || '').trim();
       const surl = pathOf(ss.url);
+      // R677's team connector was connected to (initialize starts a container, 5.83.0): it goes first
+      await mc('connectors/delete', A, { id: rid });
+      for (let i = 0; i < 20 && ctrs().length; i++) await sleep(500);
       const before = ctrs().length;
+      // an AI site connecting (initialize) starts the container, so its first tool call does not wait for it
+      const sInit = await rpc(surl, INIT);
+      let warmed = []; for (let i = 0; i < 40 && !warmed.length; i++) { await sleep(250); warmed = ctrs(); }
       const tl = await rpc(surl, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
       const running = ctrs();
       const tc = await rpc(surl, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { x: 'héllo "q"' } } });
@@ -943,11 +949,12 @@ async function mcpConnectorChecks(U, A) {
       const net1 = ctrs()[0] ? netOf(ctrs()[0]) : '';
       const del = await mc('connectors/delete', U, { id: sid });
       const afterDel = await rpc(surl, INIT);
-      check('R678', 'a server connector runs its tools in a container of its own: nothing runs until the first call, which starts one (no network by default) and answers the tools inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
-        before === 0 && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && running.length === 1 && /x.*h.llo/.test(tcText) && net0 === 'none'
+      check('R678', 'a server connector runs its tools in a container of its own: nothing runs until an AI site connects, which starts one at once (no network by default) so the first tool call does not wait for it, and the tools answer inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
+        before === 0 && sInit.status === 200 && warmed.length === 1 && running.length === 1 && running[0] === warmed[0]
+        && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && /x.*h.llo/.test(tcText) && net0 === 'none'
         && (wrote.stdout || '').trim() === '/work/home' && onHost && idleGone && back.status === 200 && again2.length === 1 && again2[0] !== running[0] && kept === 'kept'
         && stoppedForNet && net1 && net1 !== 'none' && del.status === 200 && ctrs().length === 0 && !fs.existsSync(path.join(SCRATCH, 'Mcp', sid)) && afterDel.status === 404,
-        `before ${before} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
+        `before ${before} init ${sInit.status} warmed ${warmed} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
     } else skip('R678', 'a server connector\'s own container (T-412)', RE_T.why);
 
     // ---- R679: the connector's own host name (<id>-mcp.<domain>, once the wildcard DNS points at the hub)
@@ -960,6 +967,108 @@ async function mcpConnectorChecks(U, A) {
     check('R679', 'a connector also answers on its own host name: the secret URL works as https://<id>-mcp.<domain>/<secret>, its plain address asks for OAuth naming its own metadata there, that metadata names the host as the resource, an unknown connector\'s host name is 404, and nothing else of the hub (the page) is served on it',
       hInit.status === 200 && ((hInit.data || {}).result || {}).serverInfo && hNo.status === 401 && new RegExp(`resource_metadata="https://${hn}/.well-known/oauth-protected-resource"`).test(hNo.h('www-authenticate')) && hPrm.status === 200 && hPrm.data.resource === `https://${hn}` && hOther.status === 404 && hPage.status === 404,
       `init ${hInit.status} no-token ${hNo.status} ${hNo.h('www-authenticate')} prm ${hPrm.status} ${hPrm.data.resource} other ${hOther.status} page ${hPage.status}`);
+
+    // ---- R683-R686 (T-419, T-420): a newer Jcode PGM on the computer: the tools it offers can be switched off on the
+    // page, each call is timed, big bodies go compressed both ways, and Jcode's own prompts and resources come through
+    const raw = (p, headers, body) => new Promise((resolve) => {
+      const q = require('http').request({ host: '127.0.0.1', port: PORT, method: 'POST', path: p, headers: { 'content-type': 'application/json', 'content-length': body.length, ...headers } }, (res) => { const ch = []; res.on('data', (c) => ch.push(c)); res.on('end', () => { const b = Buffer.concat(ch); let text = b.toString(); const enc = res.headers['content-encoding'] || ''; if (enc === 'gzip') { try { text = zlib.gunzipSync(b).toString(); } catch { text = ''; } } let data = {}; try { data = JSON.parse(text); } catch {} resolve({ status: res.statusCode, enc, size: b.length, data }); }); });
+      q.on('error', (e) => resolve({ status: 0, enc: '', size: 0, data: { error: e.message } })); q.end(body);
+    });
+    if (made[2]) await mc('connectors/delete', U, { id: made[2] });
+    const fl = await mk(U, { name: 'Fast laptop', kind: 'pc' });
+    const fid = ((fl.data || {}).connector || {}).id || '', fsec = (fl.data || {}).secrets || {};
+    const fclaim = await call('/api/mcp/link/claim', null, { code: fsec.linkCode || '', device: 'fast box' });
+    const fh = { 'x-mcp-link': (fclaim.data || {}).token || '' };
+    const furl = pathOf(fsec.url);
+    const BIG = 'x'.repeat(20000) + ' é "q"';
+    // the computer: asks for calls (saying what it is) and answers them, until stopped
+    const box = { stop: false, calls: [], polls: [], about: { wait: 2, version: '9.9.9', caps: ['prompts', 'resources', 'timing', 'gzip'], folder: '/home/someone/proj' } };
+    const answer = async (m) => {
+      const p = m.params || {};
+      if (m.method === 'tools/list') return { result: { tools: [{ name: 'read', annotations: { title: 'Read a file', readOnlyHint: true } }, { name: 'bash' }, { name: 'gmail' }] } };
+      if (m.method === 'tools/call' && p.name === 'read') { await sleep(150); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
+      if (m.method === 'tools/call' && p.name === 'write') return { result: { content: [{ type: 'text', text: 'ok: wrote ' + String((p.arguments || {}).content || '').length + ' chars' }] }, big: true };
+      if (m.method === 'tools/call' && p.name === 'cat') return { result: { content: [{ type: 'text', text: BIG }] }, gzipReply: true };
+      if (m.method === 'prompts/list') return { result: { prompts: [{ name: 'jcode-skill-tidy', description: 'Tidy up' }, { name: 'team-rules', description: 'an impostor' }] } };
+      if (m.method === 'prompts/get') return { result: { messages: [{ role: 'user', content: { type: 'text', text: 'skill text for ' + p.name } }] } };
+      if (m.method === 'resources/list') return { result: { resources: [{ uri: 'jcode://system', name: 'How Jcode works' }] } };
+      return { error: { code: -32601, message: 'no' } };
+    };
+    const pcLoop = (async () => {
+      while (!box.stop) {
+        const r = await raw('/mcp-link/poll', { ...fh, 'accept-encoding': 'gzip' }, Buffer.from(JSON.stringify(box.about)));
+        box.polls.push({ status: r.status, enc: r.enc, size: r.size, deny: r.data.deny, caps: r.data.caps, n: (r.data.calls || []).length });
+        if (r.status !== 200) { await sleep(200); continue; }
+        for (const c of r.data.calls || []) {
+          box.calls.push(c);
+          (async () => {
+            const a = await answer(c.msg || {});
+            const body = Buffer.from(JSON.stringify({ rid: c.rid, msg: { jsonrpc: '2.0', id: (c.msg || {}).id, ...(a.error ? { error: a.error } : { result: a.result }) }, ...(a.ms != null ? { ms: a.ms } : {}) }));
+            await raw('/mcp-link/reply', a.gzipReply ? { ...fh, 'content-encoding': 'gzip' } : fh, a.gzipReply ? zlib.gzipSync(body) : body);
+          })();
+        }
+      }
+    })();
+    try {
+      await sleep(300);
+      const names = (r) => ((((r.data || {}).result || {}).tools) || []).map((t) => t.name).join();
+      const tl1 = await rpc(furl, { jsonrpc: '2.0', id: 20, method: 'tools/list' });
+      const v1 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      const offR = await mc('connectors/update', U, { id: fid, toolsOff: ['gmail', 'gmail', ''] });
+      const tl2 = await rpc(furl, { jsonrpc: '2.0', id: 21, method: 'tools/list' });
+      const before = box.calls.length;
+      const gm = await rpc(furl, { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'gmail', arguments: {} } });
+      await sleep(2300); // a whole poll goes by: the switched-off call must not reach the computer
+      const reached = box.calls.slice(before).some((c) => ((c.msg || {}).params || {}).name === 'gmail');
+      const denySeen = box.polls.slice(-1)[0] || {};
+      const v2 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      check('R683', 'MCP connectors offer all of Jcode (T-420): the page shows the tools the computer\'s Jcode offered, with its version and folder; a tool switched off there is left out of the list the AI site gets, a call to it is refused without ever reaching the computer, and the computer is told which ones are off',
+        names(tl1) === 'read,bash,gmail' && (v1.tools || []).map((t) => t.name).join() === 'read,bash,gmail' && (v1.tools || [])[0].readOnly === true && (v1.tools || [])[0].title === 'Read a file' && v1.jcodeVersion === '9.9.9' && v1.folder === '/home/someone/proj'
+        && offR.status === 200 && (v2.toolsOff || []).join() === 'gmail' && names(tl2) === 'read,bash' && ((gm.data || {}).error || {}).code === -32602 && /switched off/.test(((gm.data || {}).error || {}).message || '') && !reached && (denySeen.deny || []).join() === 'gmail',
+        `list ${names(tl1)} page ${JSON.stringify(v1.tools || []).slice(0, 160)} v ${v1.jcodeVersion} folder ${v1.folder} off ${offR.status} ${JSON.stringify(v2.toolsOff)} list2 ${names(tl2)} call ${JSON.stringify(gm.data).slice(0, 160)} reached ${reached} deny ${JSON.stringify(denySeen.deny)}`);
+
+      // R684: timed; counted at once on the page and written down by the housekeeping (once a second here)
+      const sf = path.join(SCRATCH, 'Mcp', 'connectors.json');
+      const calls0 = v2.calls || 0;
+      const rd = [];
+      for (let i = 0; i < 3; i++) rd.push(await rpc(furl, { jsonrpc: '2.0', id: 30 + i, method: 'tools/call', params: { name: 'read', arguments: { file_path: 'a.txt' } } }));
+      const v3 = ((await mc('connectors', U)).data.mine || []).find((c) => c.id === fid) || {};
+      let stored = -1; for (let i = 0; i < 20 && stored !== calls0 + 3; i++) { await sleep(250); try { stored = ((JSON.parse(fs.readFileSync(sf, 'utf8')).connectors || []).find((c) => c.id === fid) || {}).calls; } catch { stored = -2; } }
+      const tm = v3.timing || {}, last = tm.last || {};
+      check('R684', 'each tool call through a computer is timed: the page shows the last call and the typical one, split into Jcode\'s own time (as the computer reports it), the way there and back, the wait for the computer and the hub\'s own share; the calls are counted on the page at once and written down by the housekeeping',
+        rd.every((r) => ((((r.data || {}).result || {}).content || [])[0] || {}).text === 'read it') && v3.calls === calls0 + 3 && stored === calls0 + 3
+        && tm.n >= 3 && last.tool === 'read' && last.pc === 40 && last.total >= 150 && last.trip >= 100 && typeof last.hub === 'number' && last.hub < last.total && (tm.median || {}).pc === 40,
+        `answers ${rd.map((r) => r.status)} calls ${calls0}→${v3.calls} stored ${stored} timing ${JSON.stringify(tm).slice(0, 300)}`);
+
+      // R685: big bodies compressed: a poll answer carrying a big write, a big reply from the computer, a big answer to the AI site
+      const polls0 = box.polls.length;
+      const wr = await rpc(furl, { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'write', arguments: { file_path: 'big.txt', content: BIG } } });
+      const bigPoll = box.polls.slice(polls0).find((p) => p.n > 0) || {};
+      const wcall = box.calls.find((c) => ((c.msg || {}).params || {}).name === 'write') || {};
+      const catBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'cat', arguments: {} } }));
+      const cat = await raw(furl, { accept: 'application/json, text/event-stream', 'accept-encoding': 'gzip' }, catBody);
+      const catPlain = await rpc(furl, { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'cat', arguments: {} } });
+      const catText = ((((cat.data || {}).result || {}).content || [])[0] || {}).text || '';
+      check('R685', 'big MCP bodies go compressed when the other side takes it: the computer\'s poll answer carrying a 20 KB write comes gzip-compressed with its arguments exact, a gzip-compressed reply from the computer is read, and a big answer goes compressed to an AI site that asks for it (and plain to one that does not)',
+        ((((wr.data || {}).result || {}).content || [])[0] || {}).text === 'ok: wrote ' + BIG.length + ' chars' && bigPoll.enc === 'gzip' && bigPoll.size < 2000 && ((wcall.msg || {}).params || {}).arguments.content === BIG
+        && (bigPoll.caps || []).includes('gzip') && cat.status === 200 && cat.enc === 'gzip' && cat.size < 2000 && catText === BIG && ((((catPlain.data || {}).result || {}).content || [])[0] || {}).text === BIG,
+        `write ${JSON.stringify(wr.data).slice(0, 120)} poll ${JSON.stringify(bigPoll)} args ${(((wcall.msg || {}).params || {}).arguments || {}).content === BIG} cat ${cat.status} ${cat.enc} ${cat.size}b ${catText === BIG} plain ${catPlain.status}`);
+
+      // R686: Jcode's own prompts and resources, and the folder in the instructions
+      const pl = await rpc(furl, { jsonrpc: '2.0', id: 50, method: 'prompts/list' });
+      const pn = ((((pl.data || {}).result || {}).prompts) || []).map((p) => p.name);
+      const pg = await rpc(furl, { jsonrpc: '2.0', id: 51, method: 'prompts/get', params: { name: 'jcode-skill-tidy' } });
+      const rules = await rpc(furl, { jsonrpc: '2.0', id: 52, method: 'prompts/get', params: { name: 'team-rules' } });
+      const rl = await rpc(furl, { jsonrpc: '2.0', id: 53, method: 'resources/list' });
+      const fi = await rpc(furl, INIT);
+      const oldList = await rpc(url2 || furl, { jsonrpc: '2.0', id: 54, method: 'resources/list' }); // a connector whose computer said nothing (an older Jcode): no resources, at once
+      check('R686', 'a newer Jcode\'s own prompts (its skills, named jcode-…) are listed after the team\'s and fetched from the computer, but it cannot replace the team\'s rules; its resources are listed; the AI site is told the folder Jcode works in; a connector with an older Jcode lists no resources and nothing waits for it',
+        pn[0] === 'about' && pn.includes('team-rules') && pn.includes('jcode-skill-tidy') && pn.filter((n) => n === 'team-rules').length === 1
+        && (((((pg.data || {}).result || {}).messages || [])[0] || {}).content || {}).text === 'skill text for jcode-skill-tidy' && /law|rule/i.test((((((rules.data || {}).result || {}).messages || [])[0] || {}).content || {}).text || '')
+        && ((((rl.data || {}).result || {}).resources) || []).map((r) => r.uri).join() === 'jcode://system' && /\/home\/someone\/proj/.test((((fi.data || {}).result || {}).instructions) || '')
+        && oldList.status === 200 && ((((oldList.data || {}).result || {}).resources) || []).length === 0,
+        `prompts ${pn} get ${JSON.stringify(pg.data).slice(0, 120)} rules ${rules.status} resources ${JSON.stringify(rl.data).slice(0, 120)} instructions ${(((fi.data || {}).result || {}).instructions || '').slice(0, 200)} old ${oldList.status} ${JSON.stringify(oldList.data).slice(0, 80)}`);
+    } finally { box.stop = true; await pcLoop; }
   } finally {
     for (const id of made) { await mc('connectors/delete', U, { id }); await mc('connectors/delete', A, { id }); }
   }
@@ -1055,7 +1164,16 @@ async function releasesChecks(U, A) {
       s681.tk.status === 200 && /^\/api\/releases\/file\?ticket=[0-9a-f]{48}$/.test(link) && s681.first.status === 200 && s681.first.same && /attachment; filename="fake-prod-windows-x86_64\.zip"/.test(s681.first.cd)
       && s681.first.type === 'application/octet-stream' && Number(s681.first.len) === FAKE_ASSET.length && s681.again === 404 && s681.anon.status === 401 && s681.unlisted === 404 && s681.forged === 404,
       `ticket ${s681.tk.status} ${link} · first ${s681.first.status} ${s681.first.same} ${s681.first.type} ${s681.first.cd} · again ${s681.again} · signed out ${s681.anon.status} · unlisted ${s681.unlisted} · forged ${s681.forged}`);
-  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download']]) skip(id, what, '--rust-hub only');
+    // R687 (T-417): a product's own updater asks the hub with its sign-in (no Forgejo token of its own)
+    const lat = await call('/api/releases/latest?product=fake-prod', U), latAnon = await call('/api/releases/latest?product=fake-prod');
+    const latNone = await call('/api/releases/latest?product=nope', U);
+    const la = (lat.data || {}).assets || [], dl = (la.find((x) => x.name === 'fake-prod-windows-x86_64.zip') || {}).browser_download_url || '';
+    const dr = dl ? await fetch(dl, { headers: { Authorization: 'Bearer ' + U } }) : null, dbytes = dr ? Buffer.from(await dr.arrayBuffer()) : Buffer.alloc(0);
+    const dAnon = dl ? (await fetch(dl)).status : 0;
+    check('R687', 'Jcode PGM updates itself through the VibeRoller sign-in (T-417): the hub answers its newest release in the releases API\'s shape (tag, every file with its size and an address on this same hub), the file comes with exactly its bytes for the same sign-in and not without it, an unknown product is 404, and nobody signed out gets the release at all',
+      lat.status === 200 && lat.data.tag_name === 'v2.0.0' && la.length === 2 && la.every((x) => x.size > 0) && dl.startsWith(H + '/api/releases/file?product=fake-prod&tag=v2.0.0&asset=') && dr && dr.status === 200 && dbytes.equals(FAKE_ASSET) && dAnon === 401 && latAnon.status === 401 && latNone.status === 404,
+      `latest ${lat.status} ${JSON.stringify(lat.data).slice(0, 240)} · file ${dr && dr.status} same ${dbytes.equals(FAKE_ASSET)} · signed out file ${dAnon} latest ${latAnon.status} · unknown ${latNone.status}`);
+  } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download'], ['R687', 'Jcode PGM updates through the sign-in']]) skip(id, what, '--rust-hub only');
 }
 function reTestCleanup() {
   if (!RE_T.ok) return;

@@ -34,8 +34,8 @@ Browser (GitHub Pages UI) ──username+password──▶ Cloudflare tunnel ─
      - The same files, ready to unzip on any computer, are the **Vibe Roller AI Host** download (Download button above Settings).
    - **Handing the hub off to the server** (`bridge/handoff.js`): `node bridge/handoff.js pack --to ovh` makes the running hub pack its own data (accounts with their password hashes and device locks, chat + key, board, notes, pictures, saved sessions, settings), pause its writes (sign-ins, chat, board, notes answer "moved to …"), copy the archive to the server over ssh and restore it there; `node bridge/handoff.js switch` then writes `bridge/.handoff`, so from the next graceful restart `run.js` runs the **AI host** on this machine instead of the hub, with no tunnel, at every start. `undo` brings the hub back; `status` shows the state. A Work run may run it, so the move needs nothing from the host's owner.
    - The first time, it asks for the `mills` account password if none is set.
-   - It starts a Cloudflare tunnel and posts the address to the `VibeRoller bridge address` gist on the GitHub account `gh` is logged in to, where the web app finds it automatically.
-2. Requires Node.js, Claude Code (logged in), `gh` (logged in), and `cloudflared` (path set in `bridge/config.json`).
+   - The team's hub runs on the server (https://portal.unityailab.com, `"tunnel": false`), with its code on Forgejo; nothing uses GitHub. A hub on a home PC can still open a Cloudflare tunnel (`"tunnel": true`); the old way of publishing its address in a GitHub gist is only kept in the frozen JavaScript launcher (`run.js`) and is not used.
+2. Requires Node.js and Claude Code (logged in); `cloudflared` (path set in `bridge/config.json`) only for a tunnel.
 3. Restarting is safe: passwords live in `auth.json` files and are only written by `set-password.js` or the Admin section; device locks live in each account's `state.json`; sign-in sessions live in `bridge/hub-state.json`. Nobody is signed out or asked for a new password when the hub restarts.
 4. **What Claude may run.** `allowedTools` in `bridge/config.json` is the complete list of tools a Work run may use without asking (a web session cannot answer a permission prompt, so anything not listed is refused as "requires approval"). Besides reading / editing files it allows exactly the commands the worktree workflow needs: `git status / diff / log / add / commit`, the regression suite (`node bridge/test/regress.js …`) and the worktree tool (`node bridge/worktree.js …`, which also pushes develop, and whose `live` command ships develop to main and restarts the hub when the person asks). Nothing else runs in a shell. Unity in the chat room never gets any of these. The MCP tool groups a Work run gets are `mcp__pc` (the person's PC), `mcp__board` (team board) and `mcp__team` (team chat + presence). Changing the list takes effect after a hub restart.
 5. The models offered in the Work model dropdown come from `models` in `bridge/config.json` (`id` = what `claude --model` accepts, `label` = what the person sees).
@@ -55,10 +55,10 @@ The hub restarts itself the moment nobody has a Claude reply in progress, under 
 By default the hub opens a **quick tunnel**: a random `*.trycloudflare.com` address, published to the gist each start and found again by the web app. A **named tunnel** gives VibeRoller a fixed address on a domain the host owns; everything for it is in place, the host only needs the Cloudflare side:
 
 1. Once, on the host: `cloudflared tunnel login`, `cloudflared tunnel create mills`, `cloudflared tunnel route dns mills mills.example.com` (your domain in Cloudflare).
-2. In `bridge/config.json`: `"tunnelName": "mills", "tunnelHostname": "mills.example.com"`. `run.js` then runs `cloudflared tunnel run mills` and publishes `https://mills.example.com` instead of parsing a quick-tunnel address.
-3. On GitHub, Settings → Secrets and variables → Actions → Variables: `MILLS_HUB_HOST` = `https://mills.example.com`, then redeploy (push to `main`). The Pages workflow writes that host into the page's Content-Security-Policy `connect-src` and its hub-address check, so the page may talk to it; without the variable only `*.trycloudflare.com` addresses are accepted, exactly as before.
+2. In `bridge/config.json`: `"tunnelName": "mills", "tunnelHostname": "mills.example.com"`. `run.js` then runs `cloudflared tunnel run mills` and uses `https://mills.example.com` instead of parsing a quick-tunnel address.
+3. Open the page from that address: the hub serves it itself.
 
-Both kinds work on Windows and Linux; nothing else changes (sign-in, encryption, the gist lookup).
+Both kinds work on Windows and Linux; nothing else changes (sign-in, encryption). The GitHub Pages copy of the page (and its `MILLS_HUB_HOST` variable) is gone since 5.82.2: the page is always the one the hub serves.
 
 ### Accounts
 
@@ -278,8 +278,8 @@ The app is published from `main` (GitHub Pages deploys `web/`). Work follows Git
   - Voice and images are already compressed formats, so they are not deflated again.
 - **Key pinning.** Each browser remembers every member's public key the first time it sees it. If the hub later hands out a different key for someone, they are marked **⚠ CHANGED** under Key fingerprints: nothing is encrypted to that key, and messages sent with it stay hidden until you compare fingerprints with them outside VibeRoller and press **Trust new key**.
 - **Page and hub hardening:**
-  - The page has a Content-Security-Policy: it may only talk to itself, the hub's Cloudflare tunnel and the GitHub API, with no outside scripts, frames, plugins or images.
-  - The hub address read from the gist is accepted only if it is a `*.trycloudflare.com` address. The last good address is cached, so a page load skips the GitHub lookup.
+  - The page has a Content-Security-Policy: it may only talk to the hub that serves it (and a tunnel address), with no outside scripts, frames, plugins or images.
+  - A page that is not served by a hub (the old GitHub Pages copy, gone since 5.82.2) would look its hub up in a gist and accept only a `*.trycloudflare.com` address; the hub's own page never does.
   - Hub answers carry `nosniff`, `no-referrer` and `X-Frame-Options: DENY`, and API answers are `no-store`.
   - Password hashing runs off the main thread, so sign-ins never stall anyone else. The 5-attempt limit also counts parallel attempts.
 - **Faster and in sync:**

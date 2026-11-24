@@ -5,7 +5,7 @@
 // AI site's OAuth sign-in opens (/#mcp-authorize=<id>).
 const MCP = (() => {
   // shown: the secrets the hub gave this page (made, regenerated), by connector id: kept only while the page is open
-  const S = { d: null, timer: null, shown: {}, wired: false };
+  const S = { d: null, timer: null, shown: {}, open: {}, wired: false };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const btn = (text, cls, icon) => { const b = el('button', cls === 'primary' ? '' : cls || 'ghost'); b.type = 'button'; if (icon) label(b, icon, text); else b.textContent = text; return b; };
   const msg = (t, bad) => { const m = $('mcpMsg'); if (!m) return; m.textContent = t || ''; m.className = 'status' + (bad ? '' : ' on'); if (t) setTimeout(() => { if (m.textContent === t) m.textContent = ''; }, 6000); };
@@ -111,7 +111,7 @@ const MCP = (() => {
     }
     if (shown.url) box.append(addr('Secret URL (shown once)', shown.url, 'For an AI site without OAuth: whoever has this URL can use the connector. Keep it like a password.'));
     else if (c.url && c.manage) box.append(el('div', 'mcpNote', 'The secret URL is on; it was shown once when it was made. Make a new one to see one again (the old one stops at once).'));
-    if (shown.linkCommand) box.append(addr('Link this computer (shown once, 10 minutes)', shown.linkCommand, 'Run it in the folder the tools should work in, then keep "jcodepgm mcp run" running. Nothing needs a port forwarded.'));
+    if (shown.linkCommand) box.append(addr('Link this computer (shown once, 10 minutes)', shown.linkCommand, 'Run it once on your computer, then start "jcodepgm mcp run" in the folder the tools should work in and keep it running (or "jcodepgm mcp install" to have it run by itself). Nothing needs a port forwarded.'));
     if (!c.manage) { box.append(el('div', 'mcpNote', 'Managed by the team\'s admins.')); return box; }
     // the switches and the rest
     const sw = el('div', 'mcpRow');
@@ -130,8 +130,38 @@ const MCP = (() => {
     const del = btn('Delete', 'ghost danger', 'trash');
     del.onclick = () => { if (confirm('Delete "' + c.name + '"? Its addresses stop working' + (c.kind === 'server' ? ', and its container and workspace are deleted' : '') + '.')) { delete S.shown[c.id]; act('connectors/delete', { id: c.id }, 'Deleted.'); } };
     more.append(name, del);
-    box.append(more, el('div', 'mcpNote', 'Used ' + ago(c.lastUsed) + ' · ' + (c.calls || 0) + ' calls' + (c.decidedBy ? ' · approved by ' + c.decidedBy : '')));
+    box.append(more, el('div', 'mcpNote', 'Used ' + ago(c.lastUsed) + ' · ' + (c.calls || 0) + ' calls' + (c.decidedBy ? ' · approved by ' + c.decidedBy : '')
+      + (c.folder ? ' · works in ' + c.folder : '') + (c.jcodeVersion ? ' · Jcode PGM ' + c.jcodeVersion : '')));
+    if (c.timing) box.append(el('div', 'mcpNote', timingText(c.timing)));
+    box.append(toolSwitches(c));
     return box;
+  }
+  // where a call's time went (T-419): the last one, and the middle value of the last 50
+  const ms = (n) => (n == null ? '?' : n >= 1000 ? (n / 1000).toFixed(1) + ' s' : n + ' ms');
+  const kb = (n) => (n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B');
+  function timingText(t) {
+    const part = (x) => [x.pc != null ? 'Jcode ' + ms(x.pc) : '', x.trip != null ? 'there and back ' + ms(x.trip) : '', x.wait ? 'waiting for the computer ' + ms(x.wait) : '', 'hub ' + ms(x.hub)].filter(Boolean).join(', ');
+    const l = t.last || {}, m = t.median || {};
+    return 'Last call' + (l.tool ? ' (' + l.tool + ')' : '') + ': ' + ms(l.total) + ' (' + part(l) + '; ' + kb(l.bytesIn || 0) + ' in, ' + kb(l.bytesOut || 0) + ' out)'
+      + (t.n > 1 ? ' · typical of the last ' + t.n + ': ' + ms(m.total) + ' (' + part(m) + ')' : '');
+  }
+  // which of Jcode's tools the AI site may use: all of them unless switched off here (T-420)
+  function toolSwitches(c) {
+    const d = el('details', 'mcpTools'), off = new Set(c.toolsOff || []), tools = c.tools || [];
+    // stays open across the page's refresh
+    d.open = !!S.open[c.id]; d.ontoggle = () => { S.open[c.id] = d.open; };
+    d.append(el('summary', '', 'Tools: ' + (tools.length ? (tools.length - tools.filter((t) => off.has(t.name)).length) + ' of ' + tools.length + ' on' : 'all of Jcode\'s') + (off.size ? ' · ' + off.size + ' switched off' : '')));
+    if (!tools.length) { d.append(el('div', 'mcpNote', 'Its tools show here once an AI site has listed them. Every tool is on until you switch it off here.')); return d; }
+    const grid = el('div', 'mcpToolGrid');
+    for (const t of tools) {
+      grid.append(toggle(t.name + (t.readOnly ? ' (read only)' : ''), !off.has(t.name), t.title || t.name, (on, i) => {
+        const next = new Set(off); if (on) next.delete(t.name); else next.add(t.name);
+        i.disabled = true;
+        act('connectors/update', { id: c.id, toolsOff: [...next] }, t.name + (on ? ' is on.' : ' is off: the AI site no longer sees it.')).then(() => { i.disabled = false; });
+      }));
+    }
+    d.append(grid);
+    return d;
   }
   function help() {
     const h = el('div', 'mcpCard mcpHelp');
@@ -141,7 +171,7 @@ const MCP = (() => {
       'ChatGPT: Settings → Connectors (developer mode) → Create, paste the address, sign in.',
       'Gemini, Grok and others: wherever they let you add an MCP server by URL. One without OAuth takes the secret URL.',
       'On the server: Jcode PGM\'s tools (files, search, shell; web with Network on) in a container of its own, 2 CPUs and 4 GB, with a workspace that is kept. It sleeps after ' + ((S.d && S.d.limits.idleMinutes) || 30) + ' idle minutes and wakes on the next call.',
-      'This computer: Jcode PGM\'s tools in the folder you linked, with Jcode\'s own safety (a destructive command is refused). Keep "jcodepgm mcp run" (or Jcode PGM) running.',
+      'This computer: all of Jcode PGM\'s tools (files, search, shell, web, its memory and sessions, its own MCP servers …) in the folder you start "jcodepgm mcp run" in, with Jcode\'s own safety (a destructive command is refused). Keep it running, or run "jcodepgm mcp install" once so it starts with your computer. Switch off any tool under Tools.',
       'Both bring the team\'s rules as prompts.',
     ]) h.append(el('div', 'mcpNote', t));
     return h;

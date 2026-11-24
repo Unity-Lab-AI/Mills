@@ -60,7 +60,7 @@ function loadProfile(PROFILE) {
   const config = Object.assign({
     port: 7777,
     user: '', // display name of the account ('' = its username, capitalised)
-    allowedOrigins: ['https://unity-lab-ai.github.io'],
+    allowedOrigins: [], // other sites whose pages may call this hub (the GitHub Pages copy is gone: Forgejo only, 5.83.0)
     permissionMode: 'acceptEdits',
     allowedTools: ['mcp__pc', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebFetch', 'WebSearch'],
     model: '', // this bridge's default model ('' = Claude Code's own default); the web app's dropdown overrides it

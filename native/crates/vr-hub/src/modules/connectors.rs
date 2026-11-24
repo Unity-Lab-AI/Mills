@@ -78,7 +78,27 @@ pub struct Conn {
     pub created: u64,
     pub last_used: u64,
     pub calls: u64,
+    /// the tools switched off on the page (T-420): never listed to the AI site, never passed to Jcode
+    pub tools_off: Vec<String>,
+    /// the tools its Jcode offered the last time an AI site listed them (what the page's switches show)
+    pub tools_seen: Vec<Seen>,
 }
+
+/// One tool a connector's Jcode offers, as the page shows it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Seen { pub name: String, pub title: String, pub read_only: bool }
+
+/// One answered tool call, timed (T-419): where its time went.
+#[derive(Clone, Debug, Default)]
+struct Timing { at: u64, tool: String, total: u64, wait: u64, pc: Option<u64>, trip: Option<u64>, bytes_in: usize, bytes_out: usize }
+const TIMINGS: usize = 50;
+/// how long a checked OAuth token is believed without looking again (a change to the connectors forgets them all)
+const AUTH_MS: u64 = 30_000;
+
+/// What a linked computer said about itself when it asked for calls (newer Jcode PGM; none from an older one).
+#[derive(Clone, Debug, Default)]
+struct PcInfo { version: String, caps: Vec<String>, folder: String }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -100,8 +120,18 @@ struct Pending { client: String, client_name: String, redirect: String, challeng
 struct Code { client: String, redirect: String, challenge: String, conn: String, user: String, until: u64 }
 
 /// The calls waiting for one linked computer, and who waits for each answer.
+/// An answer from the computer: the message, how long Jcode took on it (`ms`, newer Jcode PGM), when it came in.
+type Answer = (Value, Option<u64>, Instant);
 #[derive(Default)]
-struct LinkQ { q: Mutex<VecDeque<(String, Value)>>, waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>, notify: tokio::sync::Notify, seen: AtomicU64 }
+struct LinkQ {
+    q: Mutex<VecDeque<(String, Value)>>,
+    waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Answer>>>,
+    /// when each call was handed to the computer's poll
+    picked: Mutex<HashMap<String, Instant>>,
+    notify: tokio::sync::Notify,
+    seen: AtomicU64,
+    info: Mutex<PcInfo>,
+}
 
 pub struct Connectors {
     dir: PathBuf,
@@ -125,6 +155,12 @@ pub struct Connectors {
     calls: Mutex<HashMap<String, usize>>,
     starting: Mutex<()>,
     links: Mutex<HashMap<String, Arc<LinkQ>>>,
+    /// tool calls counted since the store was last written (written by the housekeeping, never once per call)
+    counts: Mutex<HashMap<String, u64>>,
+    timings: Mutex<HashMap<String, VecDeque<Timing>>>,
+    /// a checked OAuth access token (its hash) -> (who, which connector, believed until)
+    auth: Mutex<HashMap<String, (String, String, u64)>>,
+    auth_gen: AtomicU64,
     ready: Mutex<Option<(Instant, Result<(), String>)>>,
     reconciled: std::sync::atomic::AtomicBool,
 }
@@ -162,7 +198,7 @@ impl Connectors {
             tick_secs: c["tickSeconds"].as_u64().unwrap_or(30).clamp(1, 600),
             jcodepgm: c["jcodepgm"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from),
             host_domain: c["hostDomain"].as_str().unwrap_or("").trim().trim_start_matches('.').to_lowercase(),
-            dir, db: Mutex::new(db), mgr, pending: Default::default(), codes: Default::default(), copies: Default::default(), used: Default::default(), calls: Default::default(), starting: Default::default(), links: Default::default(), ready: Default::default(), reconciled: Default::default(),
+            dir, db: Mutex::new(db), mgr, pending: Default::default(), codes: Default::default(), copies: Default::default(), used: Default::default(), calls: Default::default(), starting: Default::default(), links: Default::default(), counts: Default::default(), timings: Default::default(), auth: Default::default(), auth_gen: Default::default(), ready: Default::default(), reconciled: Default::default(),
         }
     }
 
@@ -173,7 +209,32 @@ impl Connectors {
         let tmp = self.dir.join("connectors.json.tmp");
         if std::fs::write(&tmp, serde_json::to_vec_pretty(d).unwrap_or_default()).is_ok() { protect_file(&tmp); let _ = std::fs::rename(&tmp, &f); }
     }
-    fn with<T>(&self, f: impl FnOnce(&mut Db) -> T) -> T { let mut d = lock(&self.db); let t = now(); d.tokens.retain(|k| k.until > t); let out = f(&mut d); self.save(&d); out }
+    /// A change to the store, saved at once. Every change forgets the believed tokens (a revoke, a switch, a delete
+    /// is felt by the very next call).
+    fn with<T>(&self, f: impl FnOnce(&mut Db) -> T) -> T { let mut d = lock(&self.db); let t = now(); d.tokens.retain(|k| k.until > t); let out = f(&mut d); self.save(&d); { let mut a = lock(&self.auth); self.auth_gen.fetch_add(1, Ordering::SeqCst); a.clear(); } out }
+    /// One more tool call (in memory; the housekeeping writes them down).
+    fn count(&self, id: &str) { *lock(&self.counts).entry(id.to_string()).or_default() += 1; }
+    fn record(&self, id: &str, t: Timing) { let mut m = lock(&self.timings); let v = m.entry(id.to_string()).or_default(); v.push_back(t); while v.len() > TIMINGS { v.pop_front(); } }
+    /// What the page shows of a connector's last calls: the last one, and the median of each part over the last 50.
+    fn timing_view(&self, id: &str) -> Value {
+        let m = lock(&self.timings);
+        let Some(v) = m.get(id).filter(|v| !v.is_empty()) else { return Value::Null };
+        fn hub_ms(t: &Timing) -> u64 { t.total.saturating_sub(t.wait + t.pc.unwrap_or(0) + t.trip.unwrap_or(0)) }
+        fn med(v: &VecDeque<Timing>, f: fn(&Timing) -> Option<u64>) -> Option<u64> { let mut x: Vec<u64> = v.iter().filter_map(f).collect(); x.sort_unstable(); x.get(x.len() / 2).copied() }
+        let t = v.back().expect("one");
+        json!({ "n": v.len(),
+            "last": { "at": t.at, "tool": t.tool, "total": t.total, "wait": t.wait, "pc": t.pc, "trip": t.trip, "hub": hub_ms(t), "bytesIn": t.bytes_in, "bytesOut": t.bytes_out },
+            "median": { "total": med(v, |t| Some(t.total)), "wait": med(v, |t| Some(t.wait)), "pc": med(v, |t| t.pc), "trip": med(v, |t| t.trip), "hub": med(v, |t| Some(hub_ms(t))) } })
+    }
+    /// tools/list's answer as the AI site gets it: without the tools switched off; what was offered is remembered for
+    /// the page (written only when it changed)
+    fn shape_list(&self, c: &Conn, mut res: Value) -> Value {
+        let Some(all) = res["tools"].as_array() else { return res };
+        let seen: Vec<Seen> = all.iter().filter_map(|t| { let name = t["name"].as_str()?.to_string(); Some(Seen { title: t["annotations"]["title"].as_str().or(t["title"].as_str()).unwrap_or("").to_string(), read_only: t["annotations"]["readOnlyHint"] == json!(true), name }) }).collect();
+        if self.get(&c.id).is_some_and(|x| x.tools_seen != seen) { self.with(|d| if let Some(x) = d.connectors.iter_mut().find(|x| x.id == c.id) { x.tools_seen = seen.clone(); }); }
+        if let Some(tools) = res.get_mut("tools").and_then(Value::as_array_mut) { tools.retain(|t| !c.tools_off.iter().any(|o| t["name"].as_str() == Some(o.as_str()))); }
+        res
+    }
     pub fn get(&self, id: &str) -> Option<Conn> { lock(&self.db).connectors.iter().find(|c| c.id == id).cloned() }
     fn link(&self, id: &str) -> Arc<LinkQ> { lock(&self.links).entry(id.to_string()).or_default().clone() }
     fn online(&self, id: &str) -> bool { lock(&self.links).get(id).map(|q| now().saturating_sub(q.seen.load(Ordering::SeqCst)) < ONLINE_MS).unwrap_or(false) }
@@ -192,8 +253,12 @@ impl Connectors {
         if manage {
             let grants = lock(&self.db).tokens.iter().filter(|t| t.conn == c.id && t.kind == "refresh").count();
             v["requestedBy"] = json!(c.requested_by); v["decidedBy"] = json!(c.decided_by);
-            v["lastUsed"] = json!(lock(&self.used).get(&c.id).copied().unwrap_or(c.last_used)); v["calls"] = json!(c.calls); v["grants"] = json!(grants);
-            if c.kind == "pc" { v["linked"] = json!(!c.link_hash.is_empty()); v["linkDevice"] = json!(c.link_device); v["linkedAt"] = json!(c.linked_at); v["online"] = json!(self.online(&c.id)); v["linkCodeUntil"] = json!(if c.link_code_until > now() { c.link_code_until } else { 0 }); }
+            v["lastUsed"] = json!(lock(&self.used).get(&c.id).copied().unwrap_or(c.last_used)); v["calls"] = json!(c.calls + lock(&self.counts).get(&c.id).copied().unwrap_or(0)); v["grants"] = json!(grants);
+            v["toolsOff"] = json!(c.tools_off); v["tools"] = json!(c.tools_seen); v["timing"] = self.timing_view(&c.id);
+            if c.kind == "pc" {
+                v["linked"] = json!(!c.link_hash.is_empty()); v["linkDevice"] = json!(c.link_device); v["linkedAt"] = json!(c.linked_at); v["online"] = json!(self.online(&c.id)); v["linkCodeUntil"] = json!(if c.link_code_until > now() { c.link_code_until } else { 0 });
+                if let Some(q) = lock(&self.links).get(&c.id) { let i = lock(&q.info); if !i.version.is_empty() { v["jcodeVersion"] = json!(i.version); } if !i.folder.is_empty() { v["folder"] = json!(i.folder); } }
+            }
             if c.kind == "server" { v["running"] = json!(lock(&self.copies).contains_key(&c.id)); }
         }
         v
@@ -222,7 +287,7 @@ impl Connectors {
     }
     fn drop_link(&self, id: &str) {
         if let Some(q) = lock(&self.links).remove(id) {
-            for (_, tx) in lock(&q.waiters).drain() { let _ = tx.send(json!({ "error": { "code": -32001, "message": "The computer's link was ended." } })); }
+            for (_, tx) in lock(&q.waiters).drain() { let _ = tx.send((json!({ "error": { "code": -32001, "message": "The computer's link was ended." } }), None, Instant::now())); }
             q.notify.notify_waiters();
         }
     }
@@ -275,6 +340,11 @@ impl Connectors {
             if let Some(on) = b["url"].as_bool() { if on && c.url_hash.is_empty() { if c.state == "active" { out = self.mint(c, "url", public); } else { c.url_hash = "pending".into(); } } else if !on { c.url_hash.clear(); } }
             if let Some(on) = b["oauth"].as_bool() { c.oauth = on; }
             if let Some(on) = b["network"].as_bool() { if on != c.network { c.network = on; stop = true; } }
+            if let Some(off) = b["toolsOff"].as_array() {
+                let mut off: Vec<String> = off.iter().filter_map(|x| x.as_str()).map(|s| clean(s, 80)).filter(|s| !s.is_empty()).collect();
+                off.sort(); off.dedup(); off.truncate(500);
+                c.tools_off = off;
+            }
             Ok(c.clone())
         })?;
         if !c.oauth { self.with(|d| d.tokens.retain(|t| t.conn != c.id)); }
@@ -436,24 +506,34 @@ impl Connectors {
         }
         Err((-32603, "The connector's Jcode did not answer.".into()))
     }
-    /// The same to a linked computer: queued for its long poll, answered by its reply.
-    async fn pc_call(&self, c: &Conn, method: &str, params: Value) -> Result<Value, (i64, String)> {
-        if c.link_hash.is_empty() { return Err((-32001, "No computer is linked to this connector yet: on your computer, run the link command the VibeRoller MCP page shows (jcodepgm mcp link …), then jcodepgm mcp run.".into())); }
+    /// What the linked computer said about itself (newer Jcode PGM), and whether it is asking for calls now.
+    fn pc_info(&self, id: &str) -> Option<PcInfo> { if !self.online(id) { return None; } lock(&self.links).get(id).map(|q| lock(&q.info).clone()) }
+    fn pc_can(&self, id: &str, cap: &str) -> bool { self.pc_info(id).is_some_and(|i| i.caps.iter().any(|c| c == cap)) }
+    /// The same to a linked computer: queued for its long poll, answered by its reply. With the answer, where its time
+    /// went: (waiting for the computer to ask, Jcode's own time on it, the way there and back).
+    async fn pc_call(&self, c: &Conn, method: &str, params: Value, timeout: u64) -> (Result<Value, (i64, String)>, Option<(u64, Option<u64>, Option<u64>)>) {
+        if c.link_hash.is_empty() { return (Err((-32001, "No computer is linked to this connector yet: on your computer, run the link command the VibeRoller MCP page shows (jcodepgm mcp link …), then jcodepgm mcp run.".into())), None); }
         let q = self.link(&c.id);
-        if now().saturating_sub(q.seen.load(Ordering::SeqCst)) >= ONLINE_MS { return Err((-32001, "The linked computer is not connected right now: on it, run jcodepgm mcp run (or open Jcode PGM).".into())); }
+        if now().saturating_sub(q.seen.load(Ordering::SeqCst)) >= ONLINE_MS { return (Err((-32001, "The linked computer is not connected right now: on it, run jcodepgm mcp run (or open Jcode PGM).".into())), None); }
         let rid = vr_core::crypto::random_hex(8);
         let (tx, rx) = tokio::sync::oneshot::channel();
         lock(&q.waiters).insert(rid.clone(), tx);
+        let queued = Instant::now();
         lock(&q.q).push_back((rid.clone(), json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })));
         q.notify.notify_one();
         self.touch(&c.id);
-        let got = tokio::time::timeout(Duration::from_secs(self.call_timeout), rx).await;
+        let got = tokio::time::timeout(Duration::from_secs(timeout), rx).await;
         lock(&q.waiters).remove(&rid);
         lock(&q.q).retain(|(r, _)| r != &rid);
+        let picked = lock(&q.picked).remove(&rid);
         match got {
-            Ok(Ok(v)) => if let Some(e) = v.get("error").filter(|e| !e.is_null()) { Err((e["code"].as_i64().unwrap_or(-32603), e["message"].as_str().unwrap_or("error").to_string())) } else { Ok(v.get("result").cloned().unwrap_or(json!({}))) },
-            Ok(Err(_)) => Err((-32001, "The linked computer went away.".into())),
-            Err(_) => Err((-32001, "The linked computer did not answer in time.".into())),
+            Ok(Ok((v, ms, at))) => {
+                let parts = picked.map(|p| { let wait = p.saturating_duration_since(queued).as_millis() as u64; let there = at.saturating_duration_since(p).as_millis() as u64; (wait, ms, ms.map(|m| there.saturating_sub(m))) });
+                let r = if let Some(e) = v.get("error").filter(|e| !e.is_null()) { Err((e["code"].as_i64().unwrap_or(-32603), e["message"].as_str().unwrap_or("error").to_string())) } else { Ok(v.get("result").cloned().unwrap_or(json!({}))) };
+                (r, parts)
+            }
+            Ok(Err(_)) => (Err((-32001, "The linked computer went away.".into())), None),
+            Err(_) => (Err((-32001, "The linked computer did not answer in time.".into())), None),
         }
     }
 
@@ -477,7 +557,9 @@ impl Connectors {
         }
         let used = lock(&self.used).clone();
         let changed = lock(&self.db).connectors.iter().any(|c| used.get(&c.id).is_some_and(|u| *u > c.last_used + 60_000));
-        if changed { self.with(|d| for c in d.connectors.iter_mut() { if let Some(u) = used.get(&c.id) { c.last_used = c.last_used.max(*u); } }); }
+        let counts = std::mem::take(&mut *lock(&self.counts));
+        if changed || !counts.is_empty() { self.with(|d| for c in d.connectors.iter_mut() { if let Some(u) = used.get(&c.id) { c.last_used = c.last_used.max(*u); } if let Some(n) = counts.get(&c.id) { c.calls += n; } }); }
+        lock(&self.auth).retain(|_, a| a.2 > t);
         let t = now();
         lock(&self.pending).retain(|_, p| p.until > t);
         lock(&self.codes).retain(|_, k| k.until > t);
@@ -617,11 +699,24 @@ async fn endpoint(hub: &Arc<Hub>, r: &Req, id: &str, sec: Option<&str>, resource
             let challenge = |e: &str| { let mut h = format!("Bearer resource_metadata=\"{meta}\", scope=\"mcp\""); if !e.is_empty() { h.push_str(&format!(", error=\"{e}\"")); } resp(401, json!({ "error": "Sign in to use this connector (OAuth)." }).to_string().into_bytes(), "application/json", &[("www-authenticate", h)]) };
             if tok.is_empty() { return challenge(""); }
             let h = hash(&tok);
-            let t = lock(&mc.db).tokens.iter().find(|t| t.kind == "access" && t.hash == h && t.until > now()).cloned();
-            let Some(t) = t.filter(|t| t.conn == c.id) else { return challenge("invalid_token") };
-            let (admin, teams) = teams_of(hub, &t.user);
-            if !Connectors::may_use(&c, &t.user, admin, &teams) { return challenge("invalid_token"); }
-            Caller { user: t.user }
+            // a token checked in the last 30 s is believed (no search of the tokens, the accounts and the teams on
+            // every call); any change to the connectors forgets them all
+            let known = lock(&mc.auth).get(&h).filter(|a| a.2 > now() && a.1 == c.id).map(|a| a.0.clone());
+            match known {
+                Some(user) => Caller { user },
+                None => {
+                    let gen = mc.auth_gen.load(Ordering::SeqCst);
+                    let t = lock(&mc.db).tokens.iter().find(|t| t.kind == "access" && t.hash == h && t.until > now()).cloned();
+                    let Some(t) = t.filter(|t| t.conn == c.id) else { return challenge("invalid_token") };
+                    let (admin, teams) = teams_of(hub, &t.user);
+                    if !Connectors::may_use(&c, &t.user, admin, &teams) { return challenge("invalid_token"); }
+                    let mut a = lock(&mc.auth);
+                    if a.len() > 10_000 { a.clear(); }
+                    // only when nothing changed while it was checked (a revoke meanwhile must not be believed away)
+                    if mc.auth_gen.load(Ordering::SeqCst) == gen { a.insert(h, (t.user.clone(), c.id.clone(), (now() + AUTH_MS).min(t.until))); }
+                    Caller { user: t.user }
+                }
+            }
         }
     };
     let _ = resource;
@@ -641,7 +736,9 @@ async fn endpoint(hub: &Arc<Hub>, r: &Req, id: &str, sec: Option<&str>, resource
     } else { one(hub, &c, &caller, &body, &mut session).await };
     let mut extra: Vec<(&str, String)> = vec![];
     if !session.is_empty() { extra.push(("mcp-session-id", session)); }
-    match out { Some(v) => resp(200, v.to_string().into_bytes(), "application/json", &extra), None => resp(202, vec![], "", &extra) }
+    // a big answer (a file read) goes compressed to an AI site that takes it
+    let gz = r.header("accept-encoding").is_some_and(|a| a.to_lowercase().contains("gzip"));
+    match out { Some(v) => { let raw = v.to_string().into_bytes(); if gz && raw.len() >= 1024 { if let Some(z) = gzip(&raw) { extra.push(("content-encoding", "gzip".into())); extra.push(("vary", "accept-encoding".into())); return resp(200, z, "application/json", &extra); } } resp(200, raw, "application/json", &extra) } None => resp(202, vec![], "", &extra) }
 }
 
 /// One JSON-RPC message: the answer, or None (a notification, or an answer from the client).
@@ -657,44 +754,90 @@ async fn one(hub: &Arc<Hub>, c: &Conn, caller: &Caller, m: &Value, session: &mut
             let asked = params["protocolVersion"].as_str().unwrap_or("");
             let v = if VERSIONS.contains(&asked) { asked } else { VERSIONS[1] };
             *session = vr_core::crypto::random_hex(16);
-            rpc_ok(&id, json!({ "protocolVersion": v, "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
+            // a server connector's container is started now (an AI site lists the tools and calls one right after),
+            // so the first call does not wait for it
+            if c.kind == "server" && !lock(&mc.copies).contains_key(&c.id) { let (h2, c2) = (hub.clone(), c.clone()); tokio::task::spawn_blocking(move || { let _ = h2.mods.mcp.copy_for(&c2); }); }
+            rpc_ok(&id, json!({ "protocolVersion": v, "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false }, "resources": { "listChanged": false } },
                 "serverInfo": { "name": "viberoller-mcp", "title": format!("VibeRoller · {}", c.name), "version": crate::VERSION },
-                "instructions": about(c) }))
+                "instructions": mc.about(c) }))
         }
         "ping" => rpc_ok(&id, json!({})),
-        "prompts/list" => rpc_ok(&id, json!({ "prompts": prompts(hub, c, caller).into_iter().map(|(n, t, d, _)| json!({ "name": n, "title": t, "description": d })).collect::<Vec<_>>() })),
+        "prompts/list" => {
+            let mut list: Vec<Value> = prompts(hub, c, caller).into_iter().map(|(n, t, d, _)| json!({ "name": n, "title": t, "description": d })).collect();
+            // Jcode's own (its skills, how it works: jcode-…), when the computer offers them
+            if let Some(Ok(v)) = forward(hub, c, "prompts", "prompts/list", json!({})).await { for p in v["prompts"].as_array().cloned().unwrap_or_default() { if p["name"].as_str().is_some_and(|n| n.starts_with("jcode-")) { list.push(p); } } }
+            rpc_ok(&id, json!({ "prompts": list }))
+        }
         "prompts/get" => {
-            let name = params["name"].as_str().unwrap_or("");
+            let name = params["name"].as_str().unwrap_or("").to_string();
             match prompts(hub, c, caller).into_iter().find(|p| p.0 == name) {
                 Some((_, _, d, text)) => rpc_ok(&id, json!({ "description": d, "messages": [{ "role": "user", "content": { "type": "text", "text": text } }] })),
+                None if name.starts_with("jcode-") => match forward(hub, c, "prompts", "prompts/get", params).await { Some(Ok(v)) => rpc_ok(&id, v), Some(Err((code, m))) => rpc_err(&id, code, &m), None => rpc_err(&id, -32602, &format!("No prompt {name}")) },
                 None => rpc_err(&id, -32602, &format!("No prompt {name}")),
             }
         }
-        "resources/list" => rpc_ok(&id, json!({ "resources": [] })),
-        "resources/templates/list" => rpc_ok(&id, json!({ "resourceTemplates": [] })),
+        "resources/list" | "resources/templates/list" | "resources/read" => {
+            let empty = if method == "resources/list" { json!({ "resources": [] }) } else if method == "resources/templates/list" { json!({ "resourceTemplates": [] }) } else { Value::Null };
+            match forward(hub, c, "resources", method, params).await {
+                Some(Ok(v)) => rpc_ok(&id, v),
+                Some(Err((code, m))) if empty.is_null() => rpc_err(&id, code, &m),
+                _ if empty.is_null() => rpc_err(&id, -32002, "No such resource."),
+                _ => rpc_ok(&id, empty),
+            }
+        }
         "logging/setLevel" => rpc_ok(&id, json!({})),
         "tools/list" | "tools/call" => {
-            mc.with(|d| if let Some(x) = d.connectors.iter_mut().find(|x| x.id == c.id) { x.calls += 1; });
-            let res = if c.kind == "pc" { mc.pc_call(c, method, params).await } else {
+            let started = Instant::now();
+            let tool = if method == "tools/call" { params["name"].as_str().unwrap_or("").to_string() } else { String::new() };
+            // a tool switched off on the page never reaches Jcode
+            if c.tools_off.iter().any(|t| *t == tool) { return Some(rpc_err(&id, -32602, &format!("The tool {tool} is switched off for this connector (who manages it can switch it on on VibeRoller's MCP screen)."))); }
+            mc.count(&c.id);
+            let bytes_in = params.to_string().len();
+            let (res, parts) = if c.kind == "pc" { mc.pc_call(c, method, params, mc.call_timeout).await } else {
                 let (mc2, c2, meth) = (hub.clone(), c.clone(), method.to_string());
-                match tokio::task::spawn_blocking(move || mc2.mods.mcp.server_call(&c2, &meth, params)).await { Ok(r) => r, Err(_) => Err((-32603, "The connector failed (a panic inside it); it was logged.".to_string())) }
+                (match tokio::task::spawn_blocking(move || mc2.mods.mcp.server_call(&c2, &meth, params)).await { Ok(r) => r, Err(_) => Err((-32603, "The connector failed (a panic inside it); it was logged.".to_string())) }, None)
             };
-            match res { Ok(v) => rpc_ok(&id, v), Err((code, msg)) => rpc_err(&id, code, &msg) }
+            let res = if method == "tools/list" { res.map(|v| mc.shape_list(c, v)) } else { res };
+            let out = match res { Ok(v) => rpc_ok(&id, v), Err((code, msg)) => rpc_err(&id, code, &msg) };
+            if method == "tools/call" {
+                let (wait, pc, trip) = parts.unwrap_or((0, None, None));
+                mc.record(&c.id, Timing { at: now(), tool, total: started.elapsed().as_millis() as u64, wait, pc, trip, bytes_in, bytes_out: out.to_string().len() });
+            }
+            out
         }
         _ => rpc_err(&id, -32601, &format!("Method not found: {method}")),
     })
 }
 
-fn about(c: &Conn) -> String {
-    if c.kind == "pc" { format!("VibeRoller connector \"{}\": Jcode PGM's tools on its owner's own computer (files, search, shell, web) in the folder they linked. Jcode's own safety rules apply: a destructive command is refused. The prompts are the team's rules.", c.name) }
-    else { format!("VibeRoller connector \"{}\": Jcode PGM's tools (files, search, shell{}) in a container of its own on the team's server; the workspace is /work/ws and is kept between calls. The prompts are the team's rules.", c.name, if c.network { ", web" } else { "; no network" }) }
+impl Connectors {
+    /// What the AI site is told about the connector (initialize's instructions, the `about` prompt).
+    fn about(&self, c: &Conn) -> String {
+        if c.kind == "pc" {
+            let folder = lock(&self.links).get(&c.id).map(|q| lock(&q.info).folder.clone()).unwrap_or_default();
+            let place = if folder.is_empty() { "in the folder Jcode was started in".to_string() } else { format!("in {folder}: relative paths are relative to it and shell commands start there (no need to cd into it)") };
+            format!("VibeRoller connector \"{}\": Jcode PGM on its owner's own computer (files, search, shell, web and the rest of Jcode's tools), {place}. Jcode's own safety rules apply: a destructive command is refused. The prompts are the team's rules (and Jcode's own, jcode-…).", c.name)
+        } else { format!("VibeRoller connector \"{}\": Jcode PGM's tools (files, search, shell{}) in a container of its own on the team's server; the workspace is /work/ws (relative paths are relative to it) and is kept between calls. The prompts are the team's rules.", c.name, if c.network { ", web" } else { "; no network" }) }
+    }
+}
+
+/// prompts/* or resources/* passed on to the connector's Jcode when it offers them (`cap`): a linked computer that
+/// said so, a server connector whose container is running already (never started for this). None = not offered.
+async fn forward(hub: &Arc<Hub>, c: &Conn, cap: &str, method: &str, params: Value) -> Option<Result<Value, (i64, String)>> {
+    let mc = &hub.mods.mcp;
+    if c.kind == "pc" {
+        if !mc.pc_can(&c.id, cap) { return None; }
+        return Some(mc.pc_call(c, method, params, 15).await.0);
+    }
+    if !lock(&mc.copies).contains_key(&c.id) { return None; }
+    let (h2, c2, m2) = (hub.clone(), c.clone(), method.to_string());
+    tokio::task::spawn_blocking(move || h2.mods.mcp.server_call(&c2, &m2, params)).await.ok()
 }
 
 /// The connector's prompts: (name, title, description, text).
 fn prompts(hub: &Hub, c: &Conn, caller: &Caller) -> Vec<(String, String, String, String)> {
     let (team, mine) = hub.mods.rules.prompt(&caller.user, "");
     let team = team.unwrap_or_else(|| std::fs::read_to_string(hub.mods.mills_dir().join("LAWS.md")).unwrap_or_default());
-    let mut v = vec![("about".to_string(), "About this connector".to_string(), "Where its tools run and what they may do.".to_string(), about(c))];
+    let mut v = vec![("about".to_string(), "About this connector".to_string(), "Where its tools run and what they may do.".to_string(), hub.mods.mcp.about(c))];
     if !team.trim().is_empty() { v.push(("team-rules".into(), "The team's rules".into(), "VibeRoller's team laws and knowledge index: work by them.".into(), team)); }
     if !caller.user.is_empty() && !mine.trim().is_empty() { v.push(("my-rules".into(), "My own rules".into(), format!("{}'s own rules and knowledge index.", caller.user), mine)); }
     v
@@ -807,25 +950,67 @@ fn link_claim(hub: &Hub, r: &Req) -> Routed {
 async fn link_poll(hub: &Arc<Hub>, r: &Req) -> Routed {
     let Some(c) = link_conn(hub, r) else { return j(401, json!({ "error": "This link is not valid any more (the connector was deleted, or its link made new)." })) };
     let q = hub.mods.mcp.link(&c.id);
-    let wait = r.json()["wait"].as_u64().unwrap_or(25).min(25);
+    let b = body_json(r);
+    let wait = b["wait"].as_u64().unwrap_or(25).min(25);
+    // what a newer Jcode PGM says about itself: its version, what it can (prompts, resources, timing, gzip), its folder
+    if b.get("version").is_some() || b.get("caps").is_some() {
+        let strs = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|s| clean(s, 40)).take(40).collect()).unwrap_or_default() };
+        *lock(&q.info) = PcInfo { version: clean(b["version"].as_str().unwrap_or(""), 40), caps: strs(&b["caps"]), folder: clean(b["folder"].as_str().unwrap_or(""), 400) };
+    }
+    let gz = r.header("accept-encoding").is_some_and(|a| a.to_lowercase().contains("gzip"));
+    // with every answer: the tools switched off (Jcode refuses them too) and what this hub can
+    // (as they are when it answers: a switch made while the poll waited is in this answer)
+    let answer = |calls: Vec<Value>| {
+        let deny = hub.mods.mcp.get(&c.id).map(|x| x.tools_off).unwrap_or_default();
+        let v = json!({ "calls": calls, "deny": deny, "caps": ["gzip", "deny", "timing", "prompts", "resources"] });
+        if gz { gzipped(200, &v) } else { j(200, v) }
+    };
     let deadline = Instant::now() + Duration::from_secs(wait);
     loop {
         q.seen.store(now(), Ordering::SeqCst);
-        let calls: Vec<Value> = { let mut g = lock(&q.q); let n = g.len().min(16); g.drain(..n).map(|(rid, msg)| json!({ "rid": rid, "msg": msg })).collect() };
-        if !calls.is_empty() { return j(200, json!({ "calls": calls })); }
+        let calls: Vec<Value> = {
+            let mut g = lock(&q.q); let n = g.len().min(16);
+            let t = Instant::now(); let mut p = lock(&q.picked);
+            g.drain(..n).map(|(rid, msg)| { p.insert(rid.clone(), t); json!({ "rid": rid, "msg": msg }) }).collect()
+        };
+        if !calls.is_empty() { return answer(calls); }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() { return j(200, json!({ "calls": [] })); }
+        if left.is_zero() { return answer(vec![]); }
         let _ = tokio::time::timeout(left, q.notify.notified()).await;
         if hub.mods.mcp.get(&c.id).is_none_or(|x| x.link_hash != c.link_hash) { return j(401, json!({ "error": "This link was ended." })); }
     }
 }
 fn link_reply(hub: &Hub, r: &Req) -> Routed {
     let Some(c) = link_conn(hub, r) else { return j(401, json!({ "error": "This link is not valid any more." })) };
-    let b = r.json();
+    let at = Instant::now();
+    let b = body_json(r);
     let q = hub.mods.mcp.link(&c.id);
     q.seen.store(now(), Ordering::SeqCst);
     let tx = lock(&q.waiters).remove(b["rid"].as_str().unwrap_or(""));
-    match tx { Some(tx) => { let _ = tx.send(b["msg"].clone()); j(200, json!({ "ok": true })) } None => j(404, json!({ "error": "Nobody waits for that answer any more (it took too long)." })) }
+    match tx { Some(tx) => { let _ = tx.send((b["msg"].clone(), b["ms"].as_u64(), at)); j(200, json!({ "ok": true })) } None => j(404, json!({ "error": "Nobody waits for that answer any more (it took too long)." })) }
+}
+/// A computer's request body as JSON, gzip-compressed (Content-Encoding: gzip, a newer Jcode PGM's big answers) or not.
+fn body_json(r: &Req) -> Value {
+    if r.header("content-encoding").is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip")) {
+        use std::io::Read;
+        let mut out = vec![];
+        // at most 64 MB unpacked: a small body never becomes a huge one here
+        if flate2::read::GzDecoder::new(&r.body[..]).take(64 << 20).read_to_end(&mut out).is_err() { return Value::Null; }
+        return serde_json::from_slice(&out).unwrap_or(Value::Null);
+    }
+    r.json()
+}
+/// A JSON answer gzip-compressed (a poll answer carrying a big file to write is mostly text: a fifth of the bytes).
+fn gzipped(status: u16, v: &Value) -> Routed {
+    let raw = v.to_string().into_bytes();
+    if raw.len() < 1024 { return resp(status, raw, "application/json", &[]); }
+    match gzip(&raw) { Some(z) => resp(status, z, "application/json", &[("content-encoding", "gzip".into()), ("vary", "accept-encoding".into())]), None => resp(status, raw, "application/json", &[]) }
+}
+fn gzip(raw: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 4 + 64), flate2::Compression::fast());
+    e.write_all(raw).ok()?;
+    e.finish().ok()
 }
 
 // ---------- the page's routes ----------

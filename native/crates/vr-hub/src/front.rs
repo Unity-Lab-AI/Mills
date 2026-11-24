@@ -188,9 +188,10 @@ pub async fn internal(hub: &Hub, path: &str, body: String) -> Option<(u16, Bytes
 /// Every answer: who answered, and the hardening the JavaScript hub puts on its own (no sniffing, no referrer, never framed).
 fn with_front(r: Response<Body>) -> Response<Body> { kit::harden(r, ("x-vr-front", crate::VERSION)) }
 impl Hub {
-    /// config allowedOrigins, this machine's own addresses, and config publicUrl (bridge/server.js).
+    /// config allowedOrigins, this machine's own addresses, and config publicUrl (bridge/server.js). None configured:
+    /// only those (the GitHub Pages copy of the page is gone, 5.83.0: Forgejo only).
     pub fn allowed_origin(&self, o: &str) -> bool {
-        let list = self.cfg.get("allowedOrigins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_else(|| vec!["https://unity-lab-ai.github.io".into()]);
+        let list = self.cfg.get("allowedOrigins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         kit::origin_allowed(o, &list, self.cfg.port, self.cfg.get("publicUrl").and_then(|v| v.as_str()).unwrap_or(""))
     }
 }

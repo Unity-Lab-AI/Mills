@@ -4,7 +4,7 @@
   "tunnel": false,
   "publicUrl": "https://portal.unityailab.com",
   "behindProxy": true,
-  "allowedOrigins": ["https://portal.git.unityailab.com", "https://viberoller.git.unityailab.com", "https://unity-lab-ai.github.io"],
+  "allowedOrigins": ["https://portal.git.unityailab.com", "https://viberoller.git.unityailab.com"],
   "worktreeRoot": "/srv/apps/sharedwork/VibeRoller",
   "projectsRoot": "/srv/apps/sharedwork",
   "forgejoUrl": "https://git.unityailab.com",
