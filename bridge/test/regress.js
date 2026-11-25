@@ -627,11 +627,26 @@ function startAiNode() {
 // built into their own target folder with a test-only release key (the scratch hub signs with it), so they never mix
 // with the real builds of native/build.sh
 const TEST_RELEASE_KEY = { secret: '4570e54a425b32604b04d14d172976b602af918eb6322d14e929867896b61b50', public: '241fc450dffa7aaf2155ed06404cd10d824f590c7c0c00a70b4ec6fa8e9b5a20' };
-// Clean build law (LAWS.md): the suite's native build goes into a temporary folder of its own, deleted when the run ends
-// (and a folder an earlier run left behind, after a crash, is swept once it is a day old). It lives under native/target/tmp
-// (ignored by git) on the disk, not in os.tmpdir(): /tmp is often a RAM disk, and this build beside a deploy's clean build
-// filled the server's 16 GB one (5.34.1: nine cargo checks failed with nothing to show for it)
+// Build law (LAWS.md, 2026-11-25): on the team's server (its shared build environment is there) the suite's cargo builds
+// use the shared compile cache and one kept target folder per worktree, kept bounded by build-sweep.sh when the run ends.
+// Elsewhere, or with VR_CLEAN_BUILD=1, a temporary folder of its own, deleted when the run ends (and a folder an earlier
+// run left behind, after a crash, is swept once it is a day old). That one lives under native/target/tmp (ignored by
+// git) on the disk, not in os.tmpdir(): /tmp is often a RAM disk, and this build beside a deploy's clean build filled
+// the server's 16 GB one (5.34.1: nine cargo checks failed with nothing to show for it)
+const BUILD_ENV = process.env.VR_BUILD_ENV || '/srv/apps/sharedwork/_agents/build-env.sh';
 const NATIVE_TARGET = (() => {
+  if (!WIN && process.env.VR_CLEAN_BUILD !== '1' && fs.existsSync(BUILD_ENV)) {
+    const project = 'viberoller-suite-' + crypto.createHash('sha256').update(path.resolve(MILLS)).digest('hex').slice(0, 8);
+    const r = spawnSync('sh', ['-c', `BUILD_PROJECT=${project} . "${BUILD_ENV}" && env -0`], { encoding: 'utf8' });
+    if (r.status === 0) {
+      // every cargo the suite starts inherits the shared cache and the kept target
+      for (const kv of r.stdout.split('\0')) { const i = kv.indexOf('='); if (i > 0 && /^(PATH|RUSTC_WRAPPER|SCCACHE_|CARGO_|OPENSSL_)/.test(kv.slice(0, i))) process.env[kv.slice(0, i)] = kv.slice(i + 1); }
+      const dir = process.env.CARGO_TARGET_DIR;
+      process.on('exit', () => { try { spawnSync('sh', [path.join(path.dirname(BUILD_ENV), 'build-sweep.sh'), dir], { stdio: 'ignore' }); } catch {} });
+      for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => process.exit(130));
+      return dir;
+    }
+  }
   const base = path.join(__dirname, '..', '..', 'native', 'target', 'tmp');
   fs.mkdirSync(base, { recursive: true });
   try { for (const d of fs.readdirSync(base)) if (/^vr-regress-/.test(d) && Date.now() - fs.statSync(path.join(base, d)).mtimeMs > 86400e3) fs.rmSync(path.join(base, d), { recursive: true, force: true }); } catch {}
@@ -3885,6 +3900,25 @@ async function run() {
       exTools.includes('Bash') && !/^NoNewPrivileges=yes/m.test(hubUnit) && !/^NoNewPrivileges=yes/m.test(devUnit)
       && /id -u\)" = 0/.test(grant) && /visudo -cf/.test(grant) && /--scoped/.test(grant) && /"busy":true/.test(grant) && /install -m 0440/.test(grant),
       `example tools ${exTools.join(',')} · units ${/^NoNewPrivileges=yes/m.test(hubUnit)}/${/^NoNewPrivileges=yes/m.test(devUnit)} · script ${grant.length}b`);
+    // R689 (5.83.1): the build law's sweep, run for real on a scratch kept folder (on the team's server, where it lives)
+    const sweep = path.join(path.dirname(BUILD_ENV), 'build-sweep.sh');
+    if (WIN || !fs.existsSync(sweep)) check('R689', 'a kept build folder is emptied on a new major version, kept on the same one, and nothing outside the kept folders is ever swept (not this server: no build-sweep.sh)', true, 'skipped');
+    else {
+      const kept = path.join(path.dirname(BUILD_ENV), 'targets', `suite-sweep-${process.pid}`, 'release'), outside = fs.mkdtempSync(path.join(MILLS, '.sweep-outside-'));
+      const run689 = (dir, ver) => spawnSync('sh', [sweep, dir, ver], { encoding: 'utf8', timeout: 120000 });
+      let same = false, major = false, refused = false, cleanNote = '', d689 = '';
+      try {
+        fs.mkdirSync(path.join(kept, 'release', 'deps'), { recursive: true });
+        fs.writeFileSync(path.join(outside, 'keep.me'), 'x');
+        const r1 = run689(kept, '1.4.0'); fs.writeFileSync(path.join(kept, 'release', 'deps', 'libfoo.rlib'), 'x');
+        const r2 = run689(kept, '1.5.0'); same = r1.status === 0 && r2.status === 0 && fs.existsSync(path.join(kept, 'release', 'deps', 'libfoo.rlib'));
+        const r3 = run689(kept, '2.0.0'); cleanNote = (r3.stdout || '').split('\n')[0];
+        major = r3.status === 0 && !fs.existsSync(path.join(kept, 'release')) && /major=2/.test(fs.readFileSync(path.join(kept, '.build-stamp'), 'utf8'));
+        const r4 = run689(outside, '9.0.0'); refused = r4.status !== 0 && fs.existsSync(path.join(outside, 'keep.me'));
+        d689 = `same major kept ${same} · new major: ${cleanNote} · outside refused ${refused} (${(r4.stderr || '').trim().slice(0, 80)})`;
+      } finally { fs.rmSync(path.dirname(kept), { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+      check('R689', 'a kept build folder is emptied on a new major version (1.x → 2.x), kept as it is on the same major version, and the sweep refuses any folder outside the kept build folders', same && major && refused, d689);
+    }
   }
 
   // The Download panel (the native programs only, for people with an account; the Rust hub's alone since 4.0.0), and the

@@ -7,6 +7,29 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.83.1 — 2026-11-25
+
+PATCH: **Builds are fast again, and still bounded** (Sponge: "30-40 minutes upwards of an hour is just... somewhat
+insane"). The build law in LAWS.md is rewritten: clean only on a new toolchain or a new MAJOR version, never on every
+build.
+
+### Changed
+- **`native/build.sh`, `native/build-products.sh` and the suite's native build** use the server's shared build
+  environment (`/srv/apps/sharedwork/_agents/build-env.sh`) when it is there: one compile cache for every project and
+  worktree (sccache, capped at 20 GB) and a kept target folder per checkout under `_agents/targets/`, swept after every
+  build by `_agents/build-sweep.sh` (unused 7 days, over 15 GB, a folder nobody built in for 14 days; emptied on a new
+  Rust toolchain or a new major version). `VR_CLEAN_BUILD=1`, and every machine without that environment, keep the old
+  temporary folder. Measured: the hub's release build 12–24 min before, 2½ min cold, about 1½ min after a one-file
+  change.
+- **Jcode PGM releases and the Desktop packages** have their own wrappers (`_agents/build-jcode-release.sh`,
+  `_agents/build-desktop.sh`); the Desktop packages bundle the release's `jcodepgm` when it is the submodule's commit
+  instead of compiling it twice more.
+- Output stays optimized: `codegen-units = 1` and LTO stay (4 units measured: 49 s faster, 12 % bigger, not taken).
+
+### Tests
+- R689: a kept build folder is emptied on a new major version, kept on the same one, and the sweep refuses any folder
+  outside the kept ones (the real script, on a scratch folder).
+
 ## 5.83.0 — 2026-11-24
 
 MINOR: **MCP connectors are all of Jcode, faster and leaner** (T-419, T-420 hub side, T-417 hub side, T-418). From

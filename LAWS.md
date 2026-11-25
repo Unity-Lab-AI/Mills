@@ -216,17 +216,29 @@ to deploy live to actually test anything."* Spec: team note plans/dev-hub.md.
 - **AI hosts connect to live; dev borrows them over the bridge** (plans/dev-hub.md § 9): a person on dev gets the AI
   live gives them (same scopes, caps and owners, counted once on live), and a run's tools stay on dev.
 
-## Clean build law: every build starts clean
+## Build law: fast builds, bounded growth, clean on a major version
 
-Sponge, 2026-10-27: *"a law would need to be put in place to clean build only, meaning we only build with clean builds
-(takes a bit longer), which means we arent bloating any build cache."*
+Sponge, 2026-10-27: *"a law would need to be put in place to clean build only … which means we arent bloating any build
+cache."* Sponge, 2026-11-25, replacing it: *"only run fresh builds like ever major version change like 1.x.x going to
+2.x.x … minimize the build-to-build growth … keeping the builds realativly optimized … 30-40 minutes upwards of an hour
+is just... somewhat insane."*
 
-- Every build (both hubs' server deploys, `native/build.sh`, the suite's native build, `native/build-products.sh`,
-  releases, a run's own `cargo build` / `cargo test`) builds into a **temporary target folder that is deleted
-  afterwards**. No `target/` cache survives a build.
-- What stays is only what is used: the finished builds the fallback chain keeps (current + 2 good, `native/dist/`) and
-  the published release files. The crate download cache (`~/.cargo/registry`) is not a build cache and stays.
-- Slower builds are the accepted price: a disk that never fills with build output.
+- **On the team's server every Rust build goes through `/srv/apps/sharedwork/_agents/build-env.sh`**: one shared
+  compile cache (sccache, capped at 20 GB, least recently used dropped first) and a **kept target folder** per project
+  and profile under `_agents/targets/` (never inside a checkout). `native/build.sh`, `native/build-products.sh` and the
+  suite's native build do this by themselves; a Jcode PGM release is `_agents/build-jcode-release.sh`, the Desktop
+  packages `_agents/build-desktop.sh`.
+- **After every build `_agents/build-sweep.sh` bounds it**: artifacts unused for 7 days go, a folder over 15 GB loses
+  its oldest artifacts, a kept folder nobody built in for 14 days goes entirely.
+- **Clean only when it matters**: a new Rust toolchain or a new MAJOR version of the project (1.x → 2.x) empties the
+  kept folder, and the next build starts fresh. `VR_CLEAN_BUILD=1` forces a temporary folder deleted afterwards (the
+  old way), and that is also what every machine without `build-env.sh` gets.
+- **Build once**: what a release already built is bundled as it is (the Desktop packages take the Jcode PGM release's
+  `jcodepgm` when it is the submodule's commit) instead of being compiled again.
+- **Output stays optimized**: release profiles keep their LTO and `codegen-units = 1`; speed comes from the cache and
+  the kept folders, never from a bigger or slower binary.
+- What stays besides: the finished builds the fallback chain keeps (current + 2 good, `native/dist/`), the published
+  release files and the crate download cache (`~/.cargo/registry`).
 
 ## Nothing breaks, and nothing is lost
 

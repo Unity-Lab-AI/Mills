@@ -26,6 +26,8 @@ pgm-core-internal = { path = "crates/pgm-core-internal" }
 [profile.release]
 opt-level = 3
 lto = "thin"
+# 1 on purpose (measured 2026-11-25 with the shared cache): 4 units cut a one-file rebuild from 82 s to 49 s but made
+# vr-hub 12 % bigger (16 units: 20 %); the cache already took the build from ~12 min to ~1.5 min (build law R-0bcb81)
 codegen-units = 1
 strip = true
 # unwind, not abort: one request's panic is that request's alone (answered 500, logged); the hub, its other

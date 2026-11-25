@@ -54,14 +54,24 @@ export OWNER_HOME
 . "$HERE/tauri-env.sh"
 LINUX_SKIP=""; [ "$HAVE_TAURI_LINUX" = 1 ] || { LINUX_SKIP="--exclude vr-desktop"; echo "no WebKitGTK sysroot (sh native/tauri-env.sh setup): the Linux desktop app is skipped" >&2; }
 cd "$HERE"
-# Clean build law (LAWS.md): every build goes into a temporary target folder that is deleted when this script ends, so no
-# build cache survives (only the staged builds under dist/ do). VR_BUILD_TMP names where the folder goes; the default is
-# native/target/tmp (ignored by git) on the disk, never TMPDIR: /tmp is often a RAM disk, and two clean builds at once
-# (live and dev after a go-live, or the suite beside a deploy) filled the server's 16 GB one (5.34.1).
-mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}"
-TGT=$(mktemp -d "$VR_BUILD_TMP/vr-build-XXXXXX")
-trap 'rm -rf "$TGT"' EXIT INT TERM
-export CARGO_TARGET_DIR="$TGT"
+# Build law (LAWS.md, 2026-11-25): on the team's server (the shared build environment is there) the shared compile cache
+# and one kept target folder per checkout, kept bounded by build-sweep.sh after the build: minutes instead of a full
+# rebuild. Elsewhere, or with VR_CLEAN_BUILD=1, a temporary target folder deleted when this script ends. VR_BUILD_TMP
+# names where that one goes; the default is native/target/tmp (ignored by git) on the disk, never TMPDIR: /tmp is often a
+# RAM disk, and two clean builds at once (live and dev after a go-live, or the suite beside a deploy) filled the
+# server's 16 GB one (5.34.1).
+BUILD_ENV=${VR_BUILD_ENV:-/srv/apps/sharedwork/_agents/build-env.sh}
+if [ -f "$BUILD_ENV" ] && [ "${VR_CLEAN_BUILD:-0}" != 1 ]; then
+  BUILD_PROJECT=viberoller-$(printf %s "$ROOT" | sha256sum | cut -c1-8)
+  . "$BUILD_ENV"
+  TGT=$CARGO_TARGET_DIR
+  trap 'sh "$(dirname "$BUILD_ENV")/build-sweep.sh" "$TGT" "${VR_VERSION:-}" || true' EXIT
+else
+  mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}"
+  TGT=$(mktemp -d "$VR_BUILD_TMP/vr-build-XXXXXX")
+  trap 'rm -rf "$TGT"' EXIT INT TERM
+  export CARGO_TARGET_DIR="$TGT"
+fi
 case "${1:-all}" in
   test) cargo test --workspace $LINUX_SKIP ;;
   check) cargo check --workspace $LINUX_SKIP --target "$LINUX"; [ "$HAVE_WIN" = 1 ] && cargo check --workspace --target "$WIN" ;;

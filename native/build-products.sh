@@ -23,10 +23,18 @@ export OWNER_HOME
 HUB=${PRODUCTS_HUB:-https://portal.unityailab.com}
 GIT=${PRODUCTS_GIT:-https://git.unityailab.com/UnityAILab}
 cd "$HERE"
-# Clean build law (LAWS.md): the builds go into a temporary target folder deleted when this script ends
-mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}" # on the disk, not a RAM disk /tmp (native/build.sh says why)
-TGT=$(mktemp -d "$VR_BUILD_TMP/vr-products-XXXXXX")
-trap 'rm -rf "$TGT"' EXIT INT TERM
+# Build law (LAWS.md): on the team's server the shared compile cache and a kept target folder (bounded by
+# build-sweep.sh afterwards); elsewhere, or with VR_CLEAN_BUILD=1, a temporary target folder deleted when this ends
+BUILD_ENV=${VR_BUILD_ENV:-/srv/apps/sharedwork/_agents/build-env.sh}
+if [ -f "$BUILD_ENV" ] && [ "${VR_CLEAN_BUILD:-0}" != 1 ]; then
+  BUILD_PROJECT=viberoller-products . "$BUILD_ENV"
+  TGT=$CARGO_TARGET_DIR
+  trap 'sh "$(dirname "$BUILD_ENV")/build-sweep.sh" "$TGT" || true' EXIT
+else
+  mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}" # on the disk, not a RAM disk /tmp (native/build.sh says why)
+  TGT=$(mktemp -d "$VR_BUILD_TMP/vr-products-XXXXXX")
+  trap 'rm -rf "$TGT"' EXIT INT TERM
+fi
 # id | name | app identifier (installs beside VibeRoller's and each other's)
 PRODUCTS='prodsuit|PGM Prod Suit|com.psygraphmedia.prodsuit
 shadowchat|PGM ShaDow Chat|com.psygraphmedia.shadowchat
