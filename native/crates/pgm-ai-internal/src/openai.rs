@@ -788,7 +788,42 @@ fn route_model(offers: &[Value], asked: &str) -> Option<(Value, String)> {
     if let Some(m) = asked.strip_prefix("my/") { if let Some(p) = first(offers.iter().filter(|p| p["personal"] == json!(true) && has(p, m)).collect()) { return Some((p, m.to_string())); } }
     let (pre, m) = asked.split_once('/')?;
     let pre = slug(pre);
-    first(offers.iter().filter(|p| has(p, m) && (alias_of(p) == pre || slug(&s(p, "label")) == pre || slug(&s(p, "id")) == pre)).collect()).map(|p| (p, m.to_string()))
+    // T-446: a sub-provider as Jcode PGM names it (viberoller:<model>@<sub> is sent as <sub>/<model>): the slug the
+    // usable list gave it, the owner's name, the host's nickname, the label or the id
+    first(offers.iter().filter(|p| has(p, m) && (sub_slug(p, offers, m) == pre || alias_of(p) == pre || slug(&s(p, "label")) == pre || slug(&s(p, "id")) == pre || (!s(p, "owner").is_empty() && slug(&s(p, "owner")) == pre))).collect()).map(|p| (p, m.to_string()))
+}
+/// `<sub>/<model>` where the model is known but no sub-provider of it is called `<sub>`: refused, never guessed (T-446).
+fn unknown_sub_provider(offers: &[Value], asked: &str) -> Option<String> {
+    let (pre, m) = asked.split_once('/')?;
+    let has = |p: &Value| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(m))).unwrap_or(false);
+    if offers.iter().any(|p| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(asked))).unwrap_or(false)) || !offers.iter().any(has) { return None; }
+    let names: Vec<String> = offers.iter().filter(|p| has(p)).map(|p| sub_slug(p, offers, m)).collect();
+    Some(format!("No sub-provider \"{pre}\" serves \"{m}\" for you (it is served by: {}).", names.join(", ")))
+}
+/// What Jcode PGM calls the provider serving `model` (T-446, `viberoller:<model>@<slug>`): the hub's own Claude is
+/// "hub", a person's own OpenRouter key "my", a team OpenRouter key its name, a shared AI host's provider its owner's
+/// name (the owner and the host's nickname when that owner has several serving this model).
+fn sub_slug(p: &Value, offers: &[Value], model: &str) -> String {
+    if p["kind"] == json!("host") { return "hub".into(); }
+    if crate::openrouter::is_personal(p) && p["kind"] == json!(crate::openrouter::KIND) { return "my".into(); }
+    if p["kind"] == json!(crate::openrouter::KIND) { let l = slug(&s(p, "label")); return if l.is_empty() { slug(&s(p, "id")) } else { l }; }
+    let owner = s(p, "owner");
+    if owner.is_empty() { return alias_of(p); }
+    let serves = |x: &Value| x["models"].as_array().map(|a| a.iter().any(|y| y == &json!(model))).unwrap_or(false);
+    let same_owner = offers.iter().filter(|x| s(x, "owner") == owner && serves(x)).count();
+    if same_owner > 1 { format!("{}-{}", slug(&owner), alias_of(p)) } else { slug(&owner) }
+}
+/// Whether a listed sub-provider is the one a `<alias>/<model>` entry names (its host nickname or label).
+fn alias_of_slug_eq(offers: &[Value], x: &Value, pre: &str) -> bool {
+    offers.iter().find(|p| p["id"] == x["id"]).map(|p| alias_of(p) == slug(pre) || slug(&s(p, "label")) == slug(pre)).unwrap_or(false)
+}
+/// The sub-providers of every model in a usable list (T-446): who serves it, for Jcode PGM's picker.
+fn sub_providers(offers: &[Value], model: &str) -> Vec<Value> {
+    let route = |p: &Value| if p["kind"] == json!(crate::openrouter::KIND) { "openrouter" } else { "hub" };
+    offers.iter().filter(|p| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(model))).unwrap_or(false)).map(|p| json!({
+        "slug": sub_slug(p, offers, model), "label": s(p, "label"), "owner": s(p, "owner"), "kind": s(p, "kind"), "id": s(p, "id"), "route": route(p),
+        "nickname": s(p, "nickname"),
+    })).collect()
 }
 /// Every model once (plain id, the first provider that offers it) with the provider's label, and a `<provider>/<model>`
 /// entry for each provider when two offer the same id: (id, owned_by).
@@ -830,6 +865,9 @@ async fn v1_key(hub: &Arc<dyn AiHub>, r: &Req, user: String, key: KeyCtx) -> Res
         let m = pick_model(&prov, &Some(asked).filter(|m| models.iter().any(|x| x == m)).map(String::from).unwrap_or_else(|| s(&a, "model")));
         Ok((prov, m))
     };
+    if routed.is_none() && !asked.is_empty() {
+        if let Some(why) = unknown_sub_provider(&offers, asked) { return fail(404, &why, "not_found_error"); }
+    }
     let chosen: Result<(Value, String), Resp> = match routed {
         Some(x) => Ok(x),
         None if key.named => {
@@ -844,7 +882,17 @@ async fn v1_key(hub: &Arc<dyn AiHub>, r: &Req, user: String, key: KeyCtx) -> Res
         ("GET", "/v1/models") if r.param("usable").as_deref() == Some("1") && !anthropic => {
             let now: Vec<Value> = offers.iter().filter(|p| usable_now(p)).cloned().collect();
             let ctx = |m: &str| hub.cfg().get("models").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x["id"] == json!(m)).and_then(|x| x["contextWindow"].as_u64().or(x["context"].as_u64())));
-            jout(200, json!({ "object": "list", "data": list_routed(&now).iter().map(|(m, o, rt)| { let mut v = json!({ "id": m, "object": "model", "created": 0, "owned_by": o, "route": rt }); if let Some(c) = ctx(m) { v["context_window"] = json!(c); } v }).collect::<Vec<_>>() }))
+            // T-446: each plain model names its sub-providers (a `<sub>/<model>` or `my/<model>` entry is one already)
+            let base = |m: &str| -> String { m.strip_prefix("my/").map(String::from).unwrap_or_else(|| m.to_string()) };
+            jout(200, json!({ "object": "list", "data": list_routed(&now).iter().map(|(m, o, rt)| {
+                let mut v = json!({ "id": m, "object": "model", "created": 0, "owned_by": o, "route": rt });
+                if let Some(c) = ctx(m) { v["context_window"] = json!(c); }
+                let mut subs = sub_providers(&now, m);
+                if m.starts_with("my/") { subs = sub_providers(&now, &base(m)).into_iter().filter(|x| x["slug"] == json!("my")).collect(); }
+                if subs.is_empty() { if let Some((pre, rest)) = m.split_once('/') { subs = sub_providers(&now, rest).into_iter().filter(|x| x["slug"] == json!(slug(pre)) || alias_of_slug_eq(&now, x, pre)).collect(); } }
+                v["providers"] = json!(subs);
+                v
+            }).collect::<Vec<_>>() }))
         }
         ("GET", "/v1/models") => {
             let list = if !offers.is_empty() { list_models(&offers) } else if key.named { return fail(403, NO_KEY_USE, "permission_error") } else { match legacy() { Ok((prov, _)) => str_list(&prov["models"]).into_iter().map(|x| (x, if prov["kind"] == json!("host") { "mills".to_string() } else { s(&prov, "owner") })).collect(), Err(e) => return e } };

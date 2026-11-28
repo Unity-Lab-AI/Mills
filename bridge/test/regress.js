@@ -9594,6 +9594,22 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && plain651.status === 200 && ((plain651.json || {}).data || []).every((m) => m.route === undefined),
       `on ${usableOn.status} ${JSON.stringify(((usableOn.json || {}).data || []).map((m) => m.id + ':' + m.route + ':' + m.owned_by)).slice(0, 400)}; login "${login.label}"; off ${JSON.stringify(((usableOff.json || {}).data || []).map((m) => m.id)).slice(0, 200)}; node ${up651}/${down651}/${back651}`);
 
+    // R690 (T-446): VibeRoller as a provider in Jcode PGM names each model's sub-providers (viberoller:<model>@<sub>): the
+    // list says who serves a model (slug, label, owner, kind, provider id, route), and `<sub>/<model>` reaches that one
+    const sub690 = note(await g('/v1/models?usable=1', kA.key));
+    const row690 = (id) => (((sub690.json || {}).data || []).find((m) => m.id === id) || {});
+    const subs690 = (id) => (row690(id).providers || []);
+    const local690 = subs690('tiny-local')[0] || {}, team690 = subs690('or/sonnet')[0] || {}, mine690 = subs690('my/or/sonnet')[0] || {};
+    const viaSub = local690.slug ? note(await g('/v1/chat/completions', kA.key, { model: `${local690.slug}/tiny-local`, messages: [{ role: 'user', content: 'r690 through the sub-provider' }] })) : { status: 0 };
+    const noSuch = note(await g('/v1/chat/completions', kA.key, { model: 'no-such-sub-r690/tiny-local', messages: [{ role: 'user', content: 'r690 unknown sub-provider' }] }));
+    const plain690 = note(await g('/v1/models', kA.key));
+    check('R690', 'Jcode PGM\'s VibeRoller provider sees who serves each model (T-446): every model on GET /v1/models?usable=1 lists its sub-providers (slug, label, owner, kind, provider id, route): an AI host\'s local model is served by its owner (slug = the owner\'s name), the team\'s OpenRouter entry by its key (slug = the key\'s name, route openrouter), a person\'s own key as "my"; asking for <sub-provider>/<model> reaches that sub-provider, an unknown sub-provider is refused (404, nothing guessed), and the plain list keeps its old shape (no providers)',
+      sub690.status === 200 && local690.slug && local690.owner && local690.slug === local690.owner.toLowerCase().replace(/[^a-z0-9]+/g, '-') && local690.route === 'hub' && local690.id && local690.kind
+      && team690.route === 'openrouter' && team690.slug && team690.label && mine690.slug === 'my'
+      && viaSub.status === 200 && noSuch.status === 404
+      && plain690.status === 200 && ((plain690.json || {}).data || []).every((m) => m.providers === undefined),
+      `list ${sub690.status}: tiny-local ${JSON.stringify(subs690('tiny-local')).slice(0, 220)}; or/sonnet ${JSON.stringify(team690).slice(0, 160)}; my ${JSON.stringify(mine690).slice(0, 120)}; via ${local690.slug}/tiny-local ${viaSub.status} ${msgOf(viaSub).slice(0, 80)}; unknown ${noSuch.status}`);
+
     for (const t of [A, U]) await my(t, '/api/openrouter/mykey/remove', {});
     if (!hadLocal) { try { fs.unlinkSync(localCfgFile); } catch {} }
     await call('/api/providers/remove', A, { id: tp.id });

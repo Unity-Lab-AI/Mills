@@ -7,6 +7,31 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.83.3 — 2026-11-28
+
+PATCH: **the hub says who serves each model** (T-446: VibeRoller as a provider in Jcode PGM, team note
+plans/viberoller-provider.md). Sponge: *"viberoller publishes sub-providers, so the main provider would be
+viberoller."*
+
+### Added
+- **`GET /v1/models?usable=1` names each model's sub-providers.** Each entry has `providers`: who can serve it now,
+  each with a slug, label, owner, kind, provider id, route and nickname. The slug is what Jcode PGM shows and pins
+  (`viberoller:<model>@<slug>`):
+  - the owner's name for a shared AI host's provider (owner plus host nickname when one owner has several);
+  - the key's name for a team OpenRouter key;
+  - `my` for a person's own key;
+  - `hub` for the hub's own.
+
+  The plain list is unchanged, and an older client ignores the field. Subscription logins stay off the list, as
+  before (Sponge, 2026-11-28: only what can legitimately serve a model API).
+- **`<sub>/<model>` reaches that sub-provider** (the owner's name is accepted next to the nickname, label and id).
+  A model that exists but has no sub-provider by that name is **refused with 404**, naming who does serve it. Before,
+  such a request quietly fell through to the default provider.
+
+### Tests
+- R690: the sub-providers of a host's local model, of a team OpenRouter entry and of a person's own key, `<sub>/<model>`
+  routing, an unknown sub-provider refused, the plain list unchanged.
+
 ## 5.83.2 — 2026-11-28
 
 PATCH: **the server's containers no longer rot in `/var/tmp`** (T-445). The hub kept its Podman store in
