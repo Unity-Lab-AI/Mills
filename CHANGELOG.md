@@ -7,6 +7,24 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.83.2 — 2026-11-28
+
+PATCH: **the server's containers no longer rot in `/var/tmp`** (T-445). The hub kept its Podman store in
+`/var/tmp/gee-podman`. Debian's systemd-tmpfiles deletes files there that nobody has touched for 30 days, so the REA
+base image (built about four weeks earlier) and the other images there had lost their layers. They were still listed,
+so the hub reported REA as ready, but no copy could start.
+
+### Changed
+- **The store is `/var/lib/viberoller-podman`**, with runtime state in `/run/user/<uid>/vr-podman`. Both hubs'
+  `re.engineArgs` and `mcp.engineArgs` say so (server config, backups in `config-backups/`). The REA base image was
+  rebuilt there (`native/containers/re-base`, smoke test 28/0).
+- **The REA base image is published** on Forgejo's container registry,
+  `git.unityailab.com/unityailab/pgm-re-base:1.0.1` (private to the team), so Jcode PGM 1.6.0 can fetch it on
+  anyone's computer. nginx for git.unityailab.com has a `/v2/` block (8 GB bodies, streamed) for its layers.
+- `native/crates/pgm-sandbox-internal` mirrors pgm-libs 5.33.2 (`Cli::pull_as`, `Cli::image_starts`). Its README
+  names the new store and the `/var/tmp` trap. The suite's RE engines look in the new store first.
+- `native/containers/re-base/smoke.sh` is executable, so `build.sh --test` runs it.
+
 ## 5.83.1 — 2026-11-25
 
 PATCH: **Builds are fast again, and still bounded** (Sponge: "30-40 minutes upwards of an hour is just... somewhat

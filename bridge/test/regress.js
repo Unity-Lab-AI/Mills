@@ -727,8 +727,11 @@ function reTestSetup() {
   fs.writeFileSync(path.join(dir, 'fake-rea', 'skill', 'references', 'environments.md'), '# Environments\n\nA reference file.\n');
   let why = 'podman is not available';
   // the engine settings to try, in order: this account's own storage; its real HOME (the shared HOME's overlay folders have ACLs the
-  // engine cannot use); the shared rootless storage on the server (/var/tmp/gee-podman, where the base image lives)
-  const engines = [{ env: {}, pre: [] }, { env: { HOME: os.userInfo().homedir }, pre: [] }, { env: {}, pre: ['--root', '/var/tmp/gee-podman/root', '--runroot', '/var/tmp/gee-podman/run'] }];
+  // engine cannot use); the shared rootless storage on the server (/var/lib/viberoller-podman, where the base image lives)
+  // the server's store moved out of /var/tmp (5.83.2, T-445: systemd-tmpfiles deletes /var/tmp files after 30 days, and
+  // took the image's layers with it); the old one stays last for a machine not moved yet
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const engines = [{ env: {}, pre: [] }, { env: { HOME: os.userInfo().homedir }, pre: [] }, { env: {}, pre: ['--root', '/var/lib/viberoller-podman/root', '--runroot', `/run/user/${uid}/vr-podman`] }, { env: {}, pre: ['--root', '/var/tmp/gee-podman/root', '--runroot', '/var/tmp/gee-podman/run'] }];
   for (const eng of engines) {
     if (podman(['version'], eng).status !== 0) { why = 'podman is not available'; break; }
     for (const from of ['docker.io/library/debian:trixie-slim', 'localhost/pgm-re-base:1.0.1']) {
