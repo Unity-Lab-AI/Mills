@@ -29,7 +29,43 @@ const CACHE_LEDGER_DAYS: u64 = 40;
 /// every host window from here); this copy then keeps what it saw in memory, on top of the file as it was at start.
 /// The cache ledger (T-400, `cache-ledger.jsonl`, the Rust hub's alone) is one line per answered request with its time,
 /// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from.
-pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>> }
+pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf }
+
+/// The most turns one `POST /api/cache-ledger/client` may carry (T-446).
+pub const CLIENT_BATCH_MAX: usize = 500;
+
+/// One turn as Jcode PGM saw it on the person's machine (T-446, `client-ledger.jsonl`, the Rust hub's alone): what the
+/// hub cannot see from the requests it relays: the session, the sub-provider picked, and what the context optimizer
+/// saved before the request left (shaped tool outputs, stashed ones). Numbers and names only, never content.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientTurn {
+    pub at_ms: u64,
+    pub person: String,
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+    /// Tool output tokens before and after the context optimizer shaped them this turn, and how many were stashed.
+    #[serde(default)]
+    pub shaped_original: u64,
+    #[serde(default)]
+    pub shaped_tokens: u64,
+    #[serde(default)]
+    pub shaped_tools: u64,
+    #[serde(default)]
+    pub stashed: u64,
+}
 impl Usage {
     pub fn new(root: &std::path::Path, cfg: &pgm_core_internal::config::Config, persist: bool) -> Usage {
         let file = root.join("usage.json");
@@ -38,7 +74,9 @@ impl Usage {
         if !db["sources"].is_object() { db["sources"] = json!({}); }
         let ledger = root.join("cache-ledger.jsonl");
         prune_ledger(&ledger, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
-        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()) }
+        let client = root.join("client-ledger.jsonl");
+        prune_client(&client, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
+        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()), client }
     }
     /// T-400: the cache ledger from before it existed, once (a marker file says it was done): every Work request in the
     /// accounts' journals of the last 40 days (each session's `work-sessions/<id>.jsonl` and its `.old` generation, the
@@ -75,6 +113,35 @@ impl Usage {
         use std::io::Write;
         let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.ledger) { let _ = writeln!(f, "{line}"); }
+    }
+    /// T-446: turns Jcode PGM reports for `person` (the signed-in account, never what the body says). Each must have a
+    /// time within the ledger's window and not in the future; numbers are taken as they are, names are cut to 200
+    /// characters, anything else in a turn is ignored. Returns how many were kept.
+    pub fn note_client_turns(&self, person: &str, turns: &Value) -> usize {
+        let now = now_ms();
+        let since = now.saturating_sub(CACHE_LEDGER_DAYS * 86_400_000);
+        let cut = |v: &Value| -> String { v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect() };
+        let n = |v: &Value| v.as_u64().unwrap_or(0);
+        let lines: Vec<String> = turns.as_array().into_iter().flatten().take(CLIENT_BATCH_MAX).filter_map(|t| {
+            let at = n(&t["atMs"]);
+            if at < since || at > now + 300_000 { return None; }
+            let c = ClientTurn {
+                at_ms: at, person: person.to_string(), session: cut(&t["session"]), model: cut(&t["model"]), sub: cut(&t["sub"]),
+                input: n(&t["input"]), output: n(&t["output"]), cache_read: n(&t["cacheRead"]), cache_write: n(&t["cacheWrite"]),
+                shaped_original: n(&t["shapedOriginal"]), shaped_tokens: n(&t["shapedTokens"]), shaped_tools: n(&t["shapedTools"]), stashed: n(&t["stashed"]),
+            };
+            serde_json::to_string(&c).ok()
+        }).collect();
+        if lines.is_empty() { return 0; }
+        use std::io::Write;
+        let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.client) else { return 0 };
+        lines.iter().filter(|l| writeln!(f, "{l}").is_ok()).count()
+    }
+    /// T-446: the client turns since `since_ms`, of one person (None: everyone's).
+    pub fn client_rows(&self, since_ms: u64, person: Option<&str>) -> Vec<ClientTurn> {
+        let text = std::fs::read_to_string(&self.client).unwrap_or_default();
+        text.lines().filter_map(|l| serde_json::from_str::<ClientTurn>(l).ok()).filter(|c| c.at_ms >= since_ms && person.map(|p| c.person == p).unwrap_or(true)).collect()
     }
     /// The ledger's requests since `since_ms`, of one person (None: everyone's).
     pub fn cache_rows(&self, since_ms: u64, person: Option<&str>) -> Vec<Row> {
@@ -277,7 +344,40 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     // open question 2 (team view only: every account's tokens): how much a cached read moves a subscription window
     // against a paid token, once 20 intervals of readings carry tokens (null until then)
     let windows = if team { let since = now_ms().saturating_sub(days * 86_400_000); cachestats::window_weights(&rows, &u.window_samples(since), 20).map(|w| json!(w)).unwrap_or(Value::Null) } else { Value::Null };
-    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows })
+    let client = client_summary(&u.client_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
+    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows, "client": client })
+}
+
+/// T-446: what Jcode PGM's turns through VibeRoller say, summed: tokens, the cache hit ratio, and what the context
+/// optimizer saved before the requests left; overall, per sub-provider and per model.
+pub fn client_summary(rows: &[ClientTurn]) -> Value {
+    fn sum<'a>(rows: impl Iterator<Item = &'a ClientTurn>) -> Value {
+        let (mut turns, mut input, mut output, mut read, mut write, mut orig, mut shaped, mut tools, mut stashed) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for r in rows { turns += 1; input += r.input; output += r.output; read += r.cache_read; write += r.cache_write; orig += r.shaped_original; shaped += r.shaped_tokens; tools += r.shaped_tools; stashed += r.stashed; }
+        let total_in = input + read + write;
+        json!({ "turns": turns, "input": input, "output": output, "cacheRead": read, "cacheWrite": write,
+            "hitRatio": if total_in == 0 { 0.0 } else { read as f64 / total_in as f64 },
+            "shapedOriginal": orig, "shapedTokens": shaped, "savedTokens": orig.saturating_sub(shaped), "shapedTools": tools, "stashed": stashed,
+            "savedShare": if orig == 0 { 0.0 } else { orig.saturating_sub(shaped) as f64 / orig as f64 } })
+    }
+    let group = |key: &dyn Fn(&ClientTurn) -> String| -> Vec<Value> {
+        let mut keys: Vec<String> = rows.iter().map(key).collect();
+        keys.sort(); keys.dedup();
+        let mut out: Vec<Value> = keys.into_iter().map(|k| { let s = sum(rows.iter().filter(|r| key(r) == k)); json!({ "key": if k.is_empty() { "(auto)".to_string() } else { k }, "stats": s }) }).collect();
+        out.sort_by(|a, b| b["stats"]["turns"].as_u64().cmp(&a["stats"]["turns"].as_u64()));
+        out.truncate(50);
+        out
+    };
+    json!({ "all": sum(rows.iter()), "bySub": group(&|r: &ClientTurn| r.sub.clone()), "byModel": group(&|r: &ClientTurn| r.model.clone()) })
+}
+
+/// Drop client turns older than the ledger's window (at start).
+fn prune_client(file: &std::path::Path, since_ms: u64) {
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<ClientTurn>(l).map(|c| c.at_ms >= since_ms).unwrap_or(false)).collect();
+    if kept.len() == text.lines().count() { return; }
+    let tmp = file.with_extension("jsonl.tmp");
+    if std::fs::write(&tmp, kept.iter().map(|l| format!("{l}\n")).collect::<String>()).is_ok() { let _ = std::fs::rename(&tmp, file); }
 }
 
 /// The larger window a model can have (Claude's 1M context).
@@ -462,6 +562,37 @@ mod tests {
         let people: Vec<&str> = team["groups"].as_array().unwrap().iter().filter_map(|g| g["key"].as_str()).collect();
         assert!(people.contains(&"mills") && people.contains(&"sponge"), "{team}");
         assert_eq!(cache_stats(&u, "mills", false, false, "nonsense", 0)["by"], json!("engine"), "an unknown grouping is the engine; days clamp to at least 1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // T-446: Jcode PGM's own record of its turns through VibeRoller: kept for the signed-in person (never a name in the
+    // body), only within the ledger's window, numbers only, and summed overall, per sub-provider and per model
+    #[test]
+    fn client_turns_count_for_the_person_signed_in_and_are_summed_per_sub_provider() {
+        let root = std::env::temp_dir().join(format!("pgm-usage-client-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        let u = Usage::new(&root, &cfg, true);
+        let now = now_ms();
+        let turns = json!([
+            { "atMs": now - 1000, "person": "someone-else", "session": "s1", "model": "qwen3-coder", "sub": "gee", "input": 100, "output": 20, "cacheRead": 900, "cacheWrite": 0, "shapedOriginal": 5000, "shapedTokens": 1000, "shapedTools": 2, "stashed": 1, "prompt": "never kept" },
+            { "atMs": now - 500, "session": "s1", "model": "qwen3-coder", "sub": "sponge", "input": 300, "output": 10, "cacheRead": 0, "cacheWrite": 700 },
+            { "atMs": now - 50 * 86_400_000, "model": "too-old" },
+            { "atMs": now + 3_600_000, "model": "in-the-future" }
+        ]);
+        assert_eq!(u.note_client_turns("sponge", &turns), 2);
+        let rows = u.client_rows(0, Some("sponge"));
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.person == "sponge"), "the body's person is ignored");
+        assert!(!std::fs::read_to_string(root.join("client-ledger.jsonl")).unwrap().contains("never kept"), "no content is stored");
+        let s = client_summary(&rows);
+        assert_eq!(s["all"]["turns"], 2);
+        assert_eq!(s["all"]["savedTokens"], 4000);
+        assert!((s["all"]["hitRatio"].as_f64().unwrap() - 900.0 / 2000.0).abs() < 1e-9);
+        let gee = s["bySub"].as_array().unwrap().iter().find(|g| g["key"] == "gee").unwrap();
+        assert_eq!(gee["stats"]["stashed"], 1);
+        assert!(u.client_rows(0, Some("other")).is_empty());
+        assert_eq!(u.note_client_turns("sponge", &json!("not a list")), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

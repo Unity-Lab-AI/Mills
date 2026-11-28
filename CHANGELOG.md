@@ -7,6 +7,44 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.84.0 — 2026-11-28
+
+MINOR (a request naming an unknown sub-provider is now refused instead of answered by the default provider): **the
+hub says who serves each model, and keeps Jcode PGM's own turn record** (T-446: VibeRoller as a provider in Jcode PGM, team note
+plans/viberoller-provider.md). Sponge: *"viberoller publishes sub-providers, so the main provider would be
+viberoller."*
+
+### Added
+- **`GET /v1/models?usable=1` names each model's sub-providers.** Each entry has `providers`: who can serve it now,
+  each with a slug, label, owner, kind, provider id, route and nickname. The slug is what Jcode PGM shows and pins
+  (`viberoller:<model>@<slug>`):
+  - the owner's name for a shared AI host's provider (owner plus host nickname when one owner has several);
+  - the key's name for a team OpenRouter key;
+  - `my` for a person's own key;
+  - `hub` for the hub's own.
+
+  The plain list is unchanged, and an older client ignores the field. Subscription logins stay off the list, as
+  before (Sponge, 2026-11-28: only what can legitimately serve a model API).
+- **`<sub>/<model>` reaches that sub-provider** (the owner's name is accepted next to the nickname, label and id).
+  A model that exists but has no sub-provider by that name is **refused with 404**, naming who does serve it. Before,
+  such a request quietly fell through to the default provider.
+
+- **Jcode PGM's own record of its turns through VibeRoller** (`POST /api/cache-ledger/client`; Sponge: usage synced to
+  the account and the team pool for turns through VibeRoller, local otherwise). Each turn carries what the hub cannot
+  see in the requests it relays: the session, the sub-provider picked, and what the context optimizer saved before the
+  request left (tool outputs shaped and stashed). Numbers and names only; anything else in a turn is dropped.
+  - A batch counts for the person signed in, never for a name in the body; at most 500 turns a call; only times
+    within the ledger's 40 days.
+  - It is kept in `bridge/client-ledger.jsonl` (the Rust hub's alone) and pruned like the cache ledger.
+  - `/api/cache-stats` gains `client`: the summary overall, per sub-provider and per model. It shows the person's own,
+    and the team's for an admin with `team=1`, like the rest of that view.
+
+### Tests
+- R690: the sub-providers of a host's local model, of a team OpenRouter entry and of a person's own key, `<sub>/<model>`
+  routing, an unknown sub-provider refused, the plain list unchanged.
+- R691: a client batch counts for the person signed in; it shows in their cache view with the savings per
+  sub-provider and never in someone else's own view; no content is kept; a bad body gets 400, a signed-out caller 401.
+
 ## 5.83.2 — 2026-11-28
 
 PATCH: **the server's containers no longer rot in `/var/tmp`** (T-445). The hub kept its Podman store in

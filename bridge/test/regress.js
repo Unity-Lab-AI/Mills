@@ -561,7 +561,7 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/client-ledger.jsonl', 'bridge/client-ledger.jsonl.tmp', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
@@ -9593,6 +9593,42 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && down651 && usableOff.status === 200 && !has(usableOff, 'tiny-local') && has(usableOff, 'or/sonnet') && back651
       && plain651.status === 200 && ((plain651.json || {}).data || []).every((m) => m.route === undefined),
       `on ${usableOn.status} ${JSON.stringify(((usableOn.json || {}).data || []).map((m) => m.id + ':' + m.route + ':' + m.owned_by)).slice(0, 400)}; login "${login.label}"; off ${JSON.stringify(((usableOff.json || {}).data || []).map((m) => m.id)).slice(0, 200)}; node ${up651}/${down651}/${back651}`);
+
+    // R690 (T-446): VibeRoller as a provider in Jcode PGM names each model's sub-providers (viberoller:<model>@<sub>): the
+    // list says who serves a model (slug, label, owner, kind, provider id, route), and `<sub>/<model>` reaches that one
+    const sub690 = note(await g('/v1/models?usable=1', kA.key));
+    const row690 = (id) => (((sub690.json || {}).data || []).find((m) => m.id === id) || {});
+    const subs690 = (id) => (row690(id).providers || []);
+    const local690 = subs690('tiny-local')[0] || {}, team690 = subs690('or/sonnet')[0] || {}, mine690 = subs690('my/or/sonnet')[0] || {};
+    const viaSub = local690.slug ? note(await g('/v1/chat/completions', kA.key, { model: `${local690.slug}/tiny-local`, messages: [{ role: 'user', content: 'r690 through the sub-provider' }] })) : { status: 0 };
+    const noSuch = note(await g('/v1/chat/completions', kA.key, { model: 'no-such-sub-r690/tiny-local', messages: [{ role: 'user', content: 'r690 unknown sub-provider' }] }));
+    const plain690 = note(await g('/v1/models', kA.key));
+    check('R690', 'Jcode PGM\'s VibeRoller provider sees who serves each model (T-446): every model on GET /v1/models?usable=1 lists its sub-providers (slug, label, owner, kind, provider id, route): an AI host\'s local model is served by its owner (slug = the owner\'s name), the team\'s OpenRouter entry by its key (slug = the key\'s name, route openrouter), a person\'s own key as "my"; asking for <sub-provider>/<model> reaches that sub-provider, an unknown sub-provider is refused (404, nothing guessed), and the plain list keeps its old shape (no providers)',
+      sub690.status === 200 && local690.slug && local690.owner && local690.slug === local690.owner.toLowerCase().replace(/[^a-z0-9]+/g, '-') && local690.route === 'hub' && local690.id && local690.kind
+      && team690.route === 'openrouter' && team690.slug && team690.label && mine690.slug === 'my'
+      && viaSub.status === 200 && noSuch.status === 404
+      && plain690.status === 200 && ((plain690.json || {}).data || []).every((m) => m.providers === undefined),
+      `list ${sub690.status}: tiny-local ${JSON.stringify(subs690('tiny-local')).slice(0, 220)}; or/sonnet ${JSON.stringify(team690).slice(0, 160)}; my ${JSON.stringify(mine690).slice(0, 120)}; via ${local690.slug}/tiny-local ${viaSub.status} ${msgOf(viaSub).slice(0, 80)}; unknown ${noSuch.status}`);
+
+    // R691 (T-446): Jcode PGM's own record of its turns through VibeRoller lands in the cache view, for the person signed in
+    if (RUST_HUB) {
+      const now691 = Date.now();
+      const post691 = await call('/api/cache-ledger/client', U, { turns: [
+        { atMs: now691 - 2000, person: 't-admin', session: 'r691-s', model: 'tiny-local', sub: 'r691-gee', input: 100, output: 10, cacheRead: 900, cacheWrite: 0, shapedOriginal: 4000, shapedTokens: 1000, shapedTools: 2, stashed: 1, prompt: 'r691 never kept' },
+        { atMs: now691 - 1000, session: 'r691-s', model: 'tiny-local', sub: 'r691-sponge', input: 50, output: 5, cacheRead: 0, cacheWrite: 450 },
+      ] });
+      const bad691 = await call('/api/cache-ledger/client', U, { turns: 'nope' });
+      const anon691 = await fetch(H + '/api/cache-ledger/client', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"turns":[]}' });
+      const mine691 = (await call('/api/cache-stats?days=1', U)).data || {}, theirs691 = (await call('/api/cache-stats?days=1', A)).data || {};
+      const sub691 = (mine691.client && mine691.client.bySub || []).find((g) => g.key === 'r691-gee') || {};
+      const adminSees691 = ((theirs691.client && theirs691.client.bySub) || []).some((g) => g.key === 'r691-gee');
+      const ledger691 = (() => { try { return fs.readFileSync(path.join(SCRATCH, 'bridge', 'client-ledger.jsonl'), 'utf8'); } catch { return ''; } })();
+      check('R691', 'Jcode PGM\'s own record of its turns through VibeRoller reaches the cache view (T-446): a batch counts for the person signed in (never for a name in the body), shows in their /api/cache-stats as the client summary with the context optimizer\'s savings per sub-provider, never in someone else\'s own view, keeps no content; a body that is not a list is refused (400) and nobody signed out may send one (401)',
+        post691.status === 200 && post691.data.kept === 2 && bad691.status === 400 && anon691.status === 401
+        && mine691.client && mine691.client.all.turns >= 2 && sub691.stats && sub691.stats.savedTokens === 3000 && sub691.stats.stashed === 1
+        && !adminSees691 && !ledger691.includes('r691 never kept'),
+        `post ${post691.status} ${JSON.stringify(post691.data)}; bad ${bad691.status}; anon ${anon691.status}; mine ${JSON.stringify(mine691.client && mine691.client.all).slice(0, 160)}; gee ${JSON.stringify(sub691.stats || {}).slice(0, 120)}; admin's own view has it ${adminSees691}; ledger ${ledger691.length}b`);
+    }
 
     for (const t of [A, U]) await my(t, '/api/openrouter/mykey/remove', {});
     if (!hadLocal) { try { fs.unlinkSync(localCfgFile); } catch {} }
