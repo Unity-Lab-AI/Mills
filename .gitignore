@@ -65,6 +65,8 @@ bridge/openrouter-team-ledger.jsonl
 bridge/openrouter-team.json
 # the cache ledger (T-400): one line per answered request, for the cache view over time; data, never shipped
 bridge/cache-ledger.jsonl
+bridge/client-ledger.jsonl
+bridge/client-ledger.jsonl.tmp
 bridge/cache-ledger.jsonl.tmp
 bridge/cache-ledger.backfilled
 bridge/window-ledger.jsonl

@@ -1523,6 +1523,14 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
         "/api/work/plans" if get => answer(200, json!({ "plans": w.open_plans(a, &r.param("session").unwrap_or_default()) })),
         "/api/work/questions" if get => answer(200, json!({ "questions": w.open_questions(a, &r.param("session").unwrap_or_default()) })),
         "/api/usage" if get => answer(200, w.usage_status_of(&**hub, a, &r.param("session").unwrap_or_default())),
+        // T-446: Jcode PGM's own record of its turns through VibeRoller (session, sub-provider, what the context
+        // optimizer saved), numbers only; they count for the person signed in, never for a name in the body
+        "/api/cache-ledger/client" if post => {
+            let b = r.json();
+            if !b["turns"].is_array() { return Some(answer(400, json!({ "error": "turns: a list" }))); }
+            let kept = hub.ai().usage.note_client_turns(u, &b["turns"]);
+            answer(200, json!({ "ok": true, "kept": kept, "max": crate::usage::CLIENT_BATCH_MAX }))
+        }
         // T-400: the cache view over time (the person's own; the team's for an admin with team=1)
         "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7))),
         "/api/model" if post => {
