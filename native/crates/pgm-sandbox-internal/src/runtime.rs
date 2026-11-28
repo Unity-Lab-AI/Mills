@@ -150,6 +150,48 @@ impl Cli {
         let o = self.cmd().args(args).output().map_err(|e| format!("{} is not available: {e}", self.program))?;
         Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()))
     }
+
+    /// Fetch the published image `from` (a registry reference) and tag it `to` (the local name the copies start
+    /// from), so a machine that never built the base image gets it by itself (Jcode PGM T-445). `creds` is
+    /// `(user, token)` for a private registry: Podman takes it per pull (`--creds`), Docker logs in first (the token
+    /// goes in on stdin, never on the command line).
+    pub fn pull_as(&self, from: &str, to: &str, creds: Option<(&str, &str)>) -> Result<(), String> {
+        let registry = from.split('/').next().unwrap_or(from);
+        let mut pull = self.cmd();
+        pull.arg("pull");
+        match (self.flavour, creds) {
+            (Flavour::Podman, Some((user, token))) => {
+                pull.arg("--creds").arg(format!("{user}:{token}"));
+            }
+            (Flavour::Docker, Some((user, token))) => {
+                use std::io::Write;
+                let mut login = self.cmd();
+                login.args(["login", registry, "--username", user, "--password-stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+                let mut child = login.spawn().map_err(|e| format!("{} is not available: {e}", self.program))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(token.as_bytes());
+                }
+                let o = child.wait_with_output().map_err(|e| e.to_string())?;
+                if !o.status.success() {
+                    return Err(format!("{} login {registry} failed: {}", self.program, String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("")));
+                }
+            }
+            _ => {}
+        }
+        // a pull of a GB-sized image takes a while: its progress goes to this process's stderr, the person sees it
+        let st = pull.arg(from).stdout(Stdio::null()).stderr(Stdio::inherit()).status().map_err(|e| format!("{} is not available: {e}", self.program))?;
+        if !st.success() {
+            return Err(format!("{} pull {from} failed (a private registry needs FORGEJO_TOKEN, or `{} login {registry}`)", self.program, self.program));
+        }
+        let (ok, _, err) = self.out(&["tag", from, to])?;
+        if ok { Ok(()) } else { Err(format!("{} tag {from} {to} failed: {err}", self.program)) }
+    }
+
+    /// Whether the image really starts (not only whether it is registered: an engine store whose files were cleaned
+    /// away still lists the image, T-445). Runs `true` in a throw-away container with no network.
+    pub fn image_starts(&self, image: &str) -> bool {
+        self.out(&["run", "--rm", "--network", "none", "--pull=never", "--entrypoint", "true", image]).map(|o| o.0).unwrap_or(false)
+    }
 }
 impl Runtime for Cli {
     fn name(&self) -> &str { &self.program }
@@ -248,5 +290,53 @@ mod tests {
         assert!(Mount { src: tmp.clone(), dst: "/work/ws".into(), read_only: false }.check().is_ok());
         assert!(Mount { src: tmp.join("not-there-pgm-sandbox"), dst: "/work/ws".into(), read_only: false }.check().is_err());
         assert!(env_ok("HOME", "/x") && !env_ok("1A", "x") && !env_ok("A-B", "x") && !env_ok("A", "x\ny"));
+    }
+
+    /// A stand-in engine: a shell script that logs its arguments (and, for `login`, what came in on stdin).
+    #[cfg(unix)]
+    fn fake_engine(dir: &std::path::Path, fail_pull: bool) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("engine");
+        let log = dir.join("log");
+        std::fs::write(&script, format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = login ]; then echo \"stdin:$(cat)\" >> '{}'; fi\nif [ \"$1\" = pull ] && [ {} = 1 ]; then exit 1; fi\nexit 0\n",
+            log.display(), log.display(), if fail_pull { 1 } else { 0 }
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pull_as_fetches_with_the_token_and_tags_the_local_name_podman_and_docker() {
+        let d = std::env::temp_dir().join(format!("pgm-sandbox-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let podman = Cli { program: fake_engine(&d, false).display().to_string(), flavour: Flavour::Podman, env: vec![], args: vec!["--root".into(), "/s".into()] };
+        podman.pull_as("reg.example/team/base:1", "localhost/base:1", Some(("u", "tok"))).unwrap();
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(log.contains("--root /s pull --creds u:tok reg.example/team/base:1"), "{log}");
+        assert!(log.contains("--root /s tag reg.example/team/base:1 localhost/base:1"), "{log}");
+        std::fs::remove_file(d.join("log")).unwrap();
+        let docker = Cli { program: fake_engine(&d, false).display().to_string(), flavour: Flavour::Docker, env: vec![], args: vec![] };
+        docker.pull_as("reg.example/team/base:1", "localhost/base:1", Some(("u", "tok"))).unwrap();
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(log.contains("login reg.example --username u --password-stdin") && log.contains("stdin:tok"), "the token goes in on stdin: {log}");
+        assert!(!log.lines().any(|l| l.starts_with("pull") && l.contains("tok")), "never on a command line: {log}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_pull_says_how_to_sign_in_and_tags_nothing() {
+        let d = std::env::temp_dir().join(format!("pgm-sandbox-pull-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cli = Cli { program: fake_engine(&d, true).display().to_string(), flavour: Flavour::Podman, env: vec![], args: vec![] };
+        let e = cli.pull_as("reg.example/team/base:1", "localhost/base:1", None).unwrap_err();
+        assert!(e.contains("FORGEJO_TOKEN"), "{e}");
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(!log.contains("tag "), "{log}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
