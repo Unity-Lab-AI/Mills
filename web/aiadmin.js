@@ -263,7 +263,7 @@ const AIADMIN = (() => {
   const stepsOf = (e) => (Array.isArray(e.steps) && e.steps.length ? e.steps : [{ model: e.model, provider: (e.providers || [])[0] || '', label: '' }]);
   // T-390: vr-auto-cheap, the hub's own choice: the model's cheapest green (no retention, no training) provider, checked every ~15 min
   const AUTO_CHEAP = 'vr-auto-cheap';
-  const AUTO_WORDS = 'VR auto-cheap: the cheapest green provider (no retention, no training), checked every 15 minutes; within 5% of the cheapest, the fastest';
+  const AUTO_WORDS = 'VR auto-cheap: the green provider (no retention, no training) where a turn of this model\'s own workload costs least, cache reads included; only healthy ones, checked every 15 minutes; within 5% of the cheapest, the fastest';
   /** An entry as the key's models show it: its model, its providers in order (empty = any), whether it is an older chain. */
   function entryView(e) {
     const steps = stepsOf(e).map((s) => ({ model: s.model || e.model, provider: s.provider || '', label: s.label || '' }));
@@ -286,15 +286,21 @@ const AIADMIN = (() => {
     if (v.older) return v.name + ' (an older chain): ' + v.steps.map((s) => s.label || s.model + (s.provider ? ' via ' + s.provider : '')).join(', then ');
     return v.name + ': ' + (v.any ? 'any provider (OpenRouter chooses)' : v.providers.map((x) => x.label || x.route).join(', then '));
   }
-  /** vr-auto-cheap's choice in words: "now DeepInfra (fp4): $0.125/M blended, 50% off, 80 tok/s; then Chutes, Novita (3 green, as of 2 min ago)". */
+  /** vr-auto-cheap's choice in words (T-449: priced by a turn of the model's own workload): "Now Tenstorrent (tenstorrent/fp8):
+   *  $0.00075 a turn ($0.0037/M blended for this workload: 200k in, 98% cached, 270 out), 50% off, 80 tok/s; then Pearl, DeepInfra
+   *  (3 green, 1 left out, 1 backing off, as of 2 min ago)." An older hub (no turnUsd): its blended price as before. */
   function cheapLine(d) {
     const c = d.chosen; if (!c) return 'No green provider for this model right now: nothing is sent.';
-    const bits = [perM(c.blendedPerM) + '/M blended'];
+    const sh = (d.rule || {}).shape, k = (n) => (n >= 1000 ? Math.round(n / 1000) + 'k' : String(Math.round(n || 0)));
+    const usd = (n) => '$' + (n >= 0.01 ? n.toFixed(4) : n.toPrecision(2));
+    const bits = c.turnUsd != null && sh ? [usd(c.turnUsd) + ' a turn (' + perM(c.blendedPerM) + '/M blended for this workload: ' + k(sh.input) + ' in, ' + Math.round(sh.hit * 100) + '% cached, ' + k(sh.output) + ' out)'] : [perM(c.blendedPerM) + '/M blended'];
     if (c.discount) bits.push(Math.round(c.discount * 100) + '% off');
     if (c.tpsP50) bits.push(Math.round(c.tpsP50) + ' tok/s');
     const rest = (d.picks || []).slice(1).map((p) => p.provider || p.route);
     const age = d.ageSec >= 60 ? Math.round(d.ageSec / 60) + ' min ago' : 'just now';
-    return 'Now ' + (c.provider || c.route) + ' (' + c.route + '): ' + bits.join(', ') + (rest.length ? '; then ' + rest.join(', ') : '') + ' (' + (d.picks || []).length + ' green, as of ' + age + ').';
+    const out = (d.leftOut || []).length, cool = (d.cooling || []).length;
+    const counts = [(d.picks || []).length + ' green'].concat(out ? [out + ' left out'] : [], cool ? [cool + ' backing off'] : []);
+    return 'Now ' + (c.provider || c.route) + ' (' + c.route + '): ' + bits.join(', ') + (rest.length ? '; then ' + rest.join(', ') : '') + ' (' + counts.join(', ') + ', as of ' + age + ').';
   }
   function modelsBox(prov, again, edit, adder) {
     const f = mk('div', 'orEntries'); f.append(mk('h4', '', 'Models on this key'));

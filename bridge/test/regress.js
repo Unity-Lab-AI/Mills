@@ -85,7 +85,7 @@ const L647 = { // T-381: AI Admin → Team OpenRouter (r647Check)
   R652: 'AI Admin\'s provider picker says everything OpenRouter does about each provider of a model (T-385): its deal with the price before it, its service tier, every other price and the tiered ones (above a prompt size, or by time of day), uptime over 5 minutes / 30 minutes / a day, limits and parameters, and who runs it (headquarters, datacenters, privacy policy); the model search can be only the models some provider gives a deal on, or only the free ones, and the page shows those facts as words',
   R653: 'each provider of a model shows its data policy from OpenRouter\'s API only (T-386): OpenRouter\'s three documented tiers as green (zero data retention), yellow (safety retention, never trained on) and red (may be kept and trained on, or unclear) with what each means, the hub never reading OpenRouter\'s website; the model search can be only the models with a zero-data-retention endpoint',
   R654: 'a key carries its models, each on the providers its owner ticked in their order (T-387): saved as the page builds them, people pick each by the model\'s id, a request goes to the first ticked provider and, when it is down, to the next one; a model allowed on any provider lets OpenRouter choose; nobody but the person who added the key may change its models (403, admins too); the model search filters by tools, reasoning, image input, input price and context and orders by price; the page says each model\'s providers in words',
-  R658: 'VR auto-cheap (T-390), for any model on a key: its requests go only to the model\'s green providers (no retention, no training), the cheapest first, never to a cheaper one that retains or may train, with OpenRouter\'s own zero-retention and no-data-collection switches on; when no green provider can be found nothing is sent and the caller is told why; the hub shows its current choice and rule (every 15 minutes, 5% counts as a tie that speed decides, input counted three times output), and the page says it in words',
+  R658: 'VR auto-cheap (T-390), for any model on a key: its requests go only to the model\'s green providers (no retention, no training), the cheapest first, never to a cheaper one that retains or may train, with OpenRouter\'s own zero-retention and no-data-collection switches on; when no green provider can be found nothing is sent and the caller is told why; the hub shows its current choice and rule (every 15 minutes, 5% counts as a tie that speed decides; since T-449 priced by a turn of the model\'s workload), and the page says it in words',
   R650: 'the page: AI Admin searches models (words, filters, order) and ticks a model\'s providers by price, speed and data policy to allow them on a key, and changes them later; Work\'s picker names the team\'s entries This hub · OpenRouter and a person\'s own key by its name, and Work shows the OpenRouter line (for that key) only while the session on screen runs on an OpenRouter key',
 };
 const L637 = { // T-379: Site admin and AI Admin (siteRolesCheck)
@@ -265,6 +265,11 @@ Object.assign(R647_ENDPOINTS[0], { service_tier: 'flex', uptime_last_5m: 100, up
 Object.assign(R647_ENDPOINTS[0].pricing, { overrides: [{ utc_start: 1600, utc_end: 0, prompt: '0.0000002', completion: '0.0000008' }] }); // an off-peak price (Tencent's shape)
 Object.assign(R647_ENDPOINTS[1], { max_prompt_tokens: 120000, supported_parameters: ['tools', 'reasoning'] });
 Object.assign(R647_ENDPOINTS[1].pricing, { discount: 0, web_search: '0.01', overrides: [{ min_prompt_tokens: 200000, prompt: '0.0000005', completion: '0.0000019' }] });
+// R693 (T-449): a model whose endpoints price differently on plain input and on cache reads (all green): CheapIn is the
+// cheapest on input, CheapRead on reading the cache, Dipping cheaper still but down to 70 % in the last 5 minutes
+const R693_EP = (provider, tag, inp, read, out, up5) => ({ provider_name: provider, tag, quantization: 'fp8', pricing: { prompt: inp, completion: out, input_cache_read: read }, context_length: 1048576, uptime_last_30m: 100, uptime_last_5m: up5, supports_implicit_caching: true, throughput_last_30m: { p50: 90 }, status: 0 });
+const R693_ENDPOINTS = [R693_EP('CheapIn', 'cheapin/fp4', '0.00000004', '0.000000007', '0.0000001', 100), R693_EP('CheapRead', 'cheapread/fp8', '0.000000054', '0.0000000024', '0.0000003', 100),
+  R693_EP('Flaky', 'flaky/fp8', '0.00000006', '0.0000000025', '0.0000003', 100), R693_EP('Dipping', 'dipping/fp8', '0.00000003', '0.000000001', '0.0000001', 70)];
 const R652_PROVIDERS = [{ name: 'DeepInfra', slug: 'deepinfra', privacy_policy_url: 'https://deepinfra.example/privacy', terms_of_service_url: 'https://deepinfra.example/terms', status_page_url: null, headquarters: 'US', datacenters: ['US', 'DE'] },
   { name: 'Chutes', slug: 'chutes', privacy_policy_url: 'javascript:alert(1)', terms_of_service_url: null, status_page_url: null, headquarters: 'US', datacenters: [] }];
 const R591_KEY = 'sk-or-v1-r591-secret-0123456789';
@@ -282,6 +287,8 @@ function fakeOpenRouter(req, res, body) {
   if (b.model === 'dead/r647') { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 503, message: 'No instances available' } })); } // R648: model 1 is down
   if (b.model === 'midstream/r647') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); return res.end(': OPENROUTER PROCESSING\n\ndata: ' + JSON.stringify({ error: { code: 503, message: 'Provider went away' } }) + '\n\ndata: [DONE]\n\n'); } // R648: a stream that fails as its first event
   if (b.model === 'broke/r647') { res.writeHead(402, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 402, message: 'Insufficient credits', metadata: { limit_source: 'openrouter_credits' } } })); } // R648: credits never switch
+  // R693: the endpoint first in the order throttles this key: OpenRouter's 429 names its provider
+  if (body.includes('R693-THROTTLE') && b.provider && Array.isArray(b.provider.order)) { const ep = R693_ENDPOINTS.find((e) => e.tag === b.provider.order[0]) || {}; res.writeHead(429, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 429, message: 'Provider returned error', metadata: { provider_name: ep.provider_name || '?', raw: 'rate limited' } } })); }
   if (body.includes('OR-ERR')) { res.writeHead(429, { 'Content-Type': 'application/json', 'retry-after': '3' }); return res.end(JSON.stringify({ error: { message: 'Rate limit reached for the pair (r591)', code: 429 } })); }
   const lm = [...(b.messages || [])].reverse().find((m) => m.role === 'user') || { content: '' };
   const text = 'or says: ' + (typeof lm.content === 'string' ? lm.content : JSON.stringify(lm.content));
@@ -441,13 +448,15 @@ function startFakeOllama() {
       if (req.url.startsWith('/orapi/models/') && req.url.endsWith('/endpoints')) {
         fakeOr.catalogAuth = req.headers.authorization || '';
         const id = req.url.slice('/orapi/models/'.length, -'/endpoints'.length), keyed = [R591_KEY, R647_KEY].some((k) => req.headers.authorization === 'Bearer ' + k);
+        if (id === 'r693/coder') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: { id, name: 'R693 Coder', endpoints: R693_ENDPOINTS } })); }
         if (id !== 'deepseek/deepseek-chat-v3.1') { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 404, message: 'Model not found' } })); }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ data: { id, name: 'DeepSeek: V3.1', endpoints: R647_ENDPOINTS.map((e) => ({ ...e, throughput_last_30m: keyed ? e.throughput_last_30m : null, latency_last_30m: keyed ? e.latency_last_30m : null })) } }));
       }
       if (req.url.startsWith('/orapi/deepseek/')) { fakeOr.pageHits = (fakeOr.pageHits || 0) + 1; res.writeHead(404); return res.end(); } // R653: the website, never asked
       if (req.url === '/orapi/providers') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: R652_PROVIDERS })); } // R652
-      if (req.url === '/orapi/endpoints/zdr') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: [{ model_id: 'deepseek/deepseek-chat-v3.1', provider_name: 'DeepInfra', tag: 'deepinfra/fp4', safety_retention: false }, { model_id: 'deepseek/deepseek-chat-v3.1', provider_name: 'SiliconFlow', tag: 'siliconflow/fp8', safety_retention: true }] })); }
+      if (req.url === '/orapi/endpoints/zdr') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: [{ model_id: 'deepseek/deepseek-chat-v3.1', provider_name: 'DeepInfra', tag: 'deepinfra/fp4', safety_retention: false }, { model_id: 'deepseek/deepseek-chat-v3.1', provider_name: 'SiliconFlow', tag: 'siliconflow/fp8', safety_retention: true },
+        ...R693_ENDPOINTS.map((e) => ({ model_id: 'r693/coder', provider_name: e.provider_name, tag: e.tag, safety_retention: false }))] })); }
       if (req.url === '/orapi/credits') { const ok = req.headers.authorization === 'Bearer ' + R647_MGMT; res.writeHead(ok ? 200 : 403, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(ok ? { data: { total_credits: 30, total_usage: 5 } } : { error: { code: 403, message: 'Only management keys can fetch credits' } })); }
       if (req.url === '/orapi/key' && [R591_KEY, R647_KEY].some((k) => req.headers.authorization === 'Bearer ' + k)) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: { label: 'team r647', limit: fakeOr.keyLimit === undefined ? null : fakeOr.keyLimit, limit_remaining: fakeOr.keyLimit === undefined ? null : fakeOr.keyLimit - 1, usage: 1, usage_daily: 0.5, usage_weekly: 1, usage_monthly: 1 } })); }
       if (req.url === '/orapi/key') { const ok = [R606_KEY, R606_KEY_U].some((k) => req.headers.authorization === 'Bearer ' + k); res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(ok ? { data: { label: 'r606 key', usage: 1.5, limit: null } } : { error: { message: 'User not found.', code: 401 } })); } // R606: OpenRouter's GET /key
@@ -9788,15 +9797,49 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         const none = await g('/v1/chat/completions', k.key, { model: 'qwen/qwen3-coder', messages: [{ role: 'user', content: 'hi r658 none' }] });
         s658.none = none.status + ' ' + fakeOr.calls.length + ' ' + /^vr-auto-cheap could not choose a provider for qwen\/qwen3-coder/.test((((none.json || {}).error) || {}).message || '');
         const view = await call('/api/openrouter/catalog/cheap?model=deepseek/deepseek-chat-v3.1', U);
-        s658.view = view.status + ' ' + ((view.data || {}).picks || []).map((x) => x.route).join(',') + ' ' + JSON.stringify((view.data || {}).rule);
+        const rule658 = (view.data || {}).rule || {}; s658.view = view.status + ' ' + ((view.data || {}).picks || []).map((x) => x.route).join(',') + ' ' + JSON.stringify({ refreshMin: rule658.refreshMin, nearPercent: rule658.nearPercent, greenOnly: rule658.greenOnly });
         s658.page = AA.entryLine(ds) + ' | ' + AA.cheapLine(view.data || {});
         await call('/api/providers/update', A, { id: tp.id, pairs: before }); // the earlier entries back for what follows
         check('R658', L647.R658, save.status === 200 && s658.saved === 'deepseek/deepseek-chat-v3.1 vr-auto-cheap [] | qwen/qwen3-coder vr-auto-cheap []'
           && s658.ask === '200 deepseek/deepseek-chat-v3.1 {"order":["deepinfra/fp4"],"allow_fallbacks":false,"zdr":true,"data_collection":"deny"}'
           && s658.none === '503 0 true'
-          && s658.view === '200 deepinfra/fp4 {"refreshMin":15,"nearPercent":5,"inputWeight":3,"greenOnly":true}'
-          && /^DeepSeek auto: VR auto-cheap: the cheapest green provider \(no retention, no training\), checked every 15 minutes; within 5% of the cheapest, the fastest \| Now DeepInfra \(deepinfra\/fp4\): \$0\.42\/M blended(, 80 tok\/s)? \(1 green, as of just now\)\.$/.test(s658.page),
+          && s658.view === '200 deepinfra/fp4 {"refreshMin":15,"nearPercent":5,"greenOnly":true}'
+          && /^DeepSeek auto: VR auto-cheap: the green provider \(no retention, no training\) where a turn of this model's own workload costs least, cache reads included; only healthy ones, checked every 15 minutes; within 5% of the cheapest, the fastest \| Now DeepInfra \(deepinfra\/fp4\): \$0\.0253 a turn \(\$0\.25\/M blended for this workload: 100k in, 95% cached, 300 out\)(, 80 tok\/s)? \(1 green, as of just now\)\.$/.test(s658.page),
           JSON.stringify({ save: save.status, ...s658 }));
+      }
+      // R693 (T-449): vr-auto-cheap scores each green endpoint by what a turn of the model's workload costs there (cache
+      // reads included), leaves out one that is dipping, moves a warm session only when that pays, and backs off from an
+      // endpoint that throttles us
+      if (RUST_HUB) {
+        const s693 = {};
+        const AA = require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8') + '\nAIADMIN', {});
+        const before = (((await call('/api/providers', A)).data.providers || []).find((x) => x.id === tp.id) || {}).pairs || [];
+        const save = await call('/api/providers/update', A, { id: tp.id, pairs: [AA.entryFor('r693/coder', 'R693 auto', AA.AUTO_CHEAP)] });
+        const sent = async (body) => { fakeOr.calls.length = 0; const r = await g('/v1/chat/completions', k.key, { model: 'r693/coder', ...body }); return [r.status, ...fakeOr.calls.map((c) => (c.body.provider || {}).order || [])]; };
+        // a new conversation: no cache anywhere yet, the workload's shape (a coding agent's, with no answers of this model yet) decides
+        s693.fresh = JSON.stringify(await sent({ messages: [{ role: 'user', content: 'hi r693' }] }));
+        // a conversation whose cache is warm on CheapIn: 100k tokens there, one turn behind it, so moving does not pay yet
+        const big = 'x'.repeat(400000);
+        s693.warm = JSON.stringify(await sent({ messages: [{ role: 'user', content: big }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go on r693' }], provider: { order: ['cheapin/fp4'] } }));
+        // a short one pinned there: the cold start is cheap, so it moves to the cheapest
+        s693.short = JSON.stringify(await sent({ messages: [{ role: 'user', content: 'short r693' }], provider: { order: ['cheapin/fp4'] } }));
+        // CheapRead throttles this key: it goes last for a while
+        s693.throttled = JSON.stringify(await sent({ messages: [{ role: 'user', content: 'R693-THROTTLE' }] }));
+        s693.after = JSON.stringify(await sent({ messages: [{ role: 'user', content: 'after r693' }] }));
+        const view = (await call('/api/openrouter/catalog/cheap?model=r693/coder', U)).data || {};
+        s693.view = [(view.picks || []).map((x) => x.route).join(','), (view.leftOut || []).map((x) => x.route + ': ' + x.why).join(','), (view.cooling || []).map((x) => x.route).join(','), JSON.stringify((view.rule || {}).shape || {})].join(' | ');
+        s693.page = AA.cheapLine(view);
+        await call('/api/providers/update', A, { id: tp.id, pairs: before });
+        check('R693', 'VR auto-cheap prices a model\'s green endpoints by what a turn of its workload costs there (T-449): with most of a long prompt read from the cache, the cheapest cache read beats the cheapest input; an endpoint dipping in the last 5 minutes is left out; a conversation warm on one endpoint stays there until moving pays for its cold start; an endpoint that throttles us (a 429 naming it) goes last for a while; the hub and the page say why',
+          save.status === 200
+          && s693.fresh === JSON.stringify([200, ['cheapread/fp8', 'flaky/fp8', 'cheapin/fp4']])
+          && s693.warm === JSON.stringify([200, ['cheapin/fp4', 'cheapread/fp8', 'flaky/fp8']])
+          && s693.short === JSON.stringify([200, ['cheapread/fp8', 'flaky/fp8', 'cheapin/fp4']])
+          && s693.throttled === JSON.stringify([429, ['cheapread/fp8', 'flaky/fp8', 'cheapin/fp4']])
+          && s693.after === JSON.stringify([200, ['flaky/fp8', 'cheapin/fp4', 'cheapread/fp8']])
+          && /^flaky\/fp8,cheapin\/fp4,cheapread\/fp8 \| dipping\/fp8: a dip to 70\.0% in the last 5 minutes \| cheapread\/fp8 \| \{"input":100000,"hit":0\.95,"write":0,"output":300,"from":"default"/.test(s693.view)
+          && /^Now Flaky \(flaky\/fp8\): \$[0-9.]+ a turn \(\$[0-9.]+\/M blended for this workload: 100k in, 95% cached, 300 out\), 90 tok\/s; then CheapIn, CheapRead \(3 green, 1 left out, 1 backing off, as of just now\)\.$/.test(s693.page),
+          JSON.stringify({ save: save.status, ...s693 }));
       }
       // R649: the team key's limits for everyone together, and what is left (the ledger already holds the earlier checks' spend:
       // everything is measured from it)
