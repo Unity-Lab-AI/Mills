@@ -39,16 +39,41 @@ const AIADMIN = (() => {
     const kw = (k) => (k.net >= 0 ? '+' : '') + n(k.net) + (k.pings ? ' (' + k.pings + ' pings)' : '');
     const a = d.all || {};
     box.append(mk('div', 'status', (a.turns ? `${n(a.turns)} requests in ${n(a.sessions)} sessions: ${pct(a.hit_ratio)} read from the cache, ${pct(a.write_share)} written to it, output ${pct(a.output_share)} of the cost; ${n(a.cost_per_turn)} per request (without a cache: ${n(a.turns ? a.uncached / a.turns : 0)}); ${n(a.expiries)} expiries.` : 'No requests in these days yet.') + (d.team ? ' (the whole team)' : '')));
-    if (!a.turns) return;
-    const t = mk('table', 'apiTable'), head = mk('tr');
-    for (const h of [d.by, 'requests', 'from cache', 'written', 'per request', 'pauses <1m / 1-5 / 5-15 / 15-60 / >1h', 'expiries', 'keep-warm always', 'keep-warm rule']) head.append(mk('th', '', h));
-    t.append(head);
-    for (const g of d.groups || []) {
-      const s = g.stats, tr = mk('tr');
-      for (const v of [g.key, n(s.turns), pct(s.hit_ratio), pct(s.write_share), n(s.cost_per_turn), (s.gaps || []).join(' / '), n(s.expiries), kw(s.keep_warm_always), kw(s.keep_warm_rule)]) tr.append(mk('td', '', v));
-      t.append(tr);
+    if (a.turns) {
+      const t = mk('table', 'apiTable'), head = mk('tr');
+      for (const h of [d.by, 'requests', 'from cache', 'written', 'per request', 'pauses <1m / 1-5 / 5-15 / 15-60 / >1h', 'expiries', 'keep-warm always', 'keep-warm rule']) head.append(mk('th', '', h));
+      t.append(head);
+      for (const g of d.groups || []) {
+        const s = g.stats, tr = mk('tr');
+        for (const v of [g.key, n(s.turns), pct(s.hit_ratio), pct(s.write_share), n(s.cost_per_turn), (s.gaps || []).join(' / '), n(s.expiries), kw(s.keep_warm_always), kw(s.keep_warm_rule)]) tr.append(mk('td', '', v));
+        t.append(tr);
+      }
+      box.append(t);
     }
-    box.append(t);
+    renderClient(box, d.client, d.team);
+  }
+  // T-446: Jcode PGM's own record of its turns through the VibeRoller provider (POST /api/cache-ledger/client): the cache
+  // and what its context optimizer saved, per sub-provider and per model. Numbers only; an older hub has no `client`.
+  function clientView(c, team) {
+    const a = c && c.all; if (!a || !a.turns) return null;
+    const pct = (x) => (100 * (x || 0)).toFixed(1) + ' %', n = (x) => Math.round(x || 0).toLocaleString('en-US');
+    const line = `${n(a.turns)} turns${team ? ' (the whole team)' : ''}: ${pct(a.hitRatio)} of the input read from the cache; the context optimizer shaped ${n(a.shapedTools)} tool outputs from ${n(a.shapedOriginal)} to ${n(a.shapedTokens)} tokens (${pct(a.savedShare)} saved, ${n(a.stashed)} stashed and fetchable).`;
+    const tables = [['sub-provider', c.bySub], ['model', c.byModel]].filter(([, rows]) => Array.isArray(rows) && rows.length).map(([title, rows]) => ({
+      head: [title, 'turns', 'from cache', 'input', 'output', 'tool output saved'],
+      rows: rows.map((g) => { const s = g.stats || {}; return [g.key, n(s.turns), pct(s.hitRatio), n((s.input || 0) + (s.cacheRead || 0) + (s.cacheWrite || 0)), n(s.output), s.shapedOriginal ? `${n(s.savedTokens)} (${pct(s.savedShare)})` : '–']; }),
+    }));
+    return { title: 'Jcode PGM through VibeRoller', line, tables };
+  }
+  function renderClient(box, c, team) {
+    const v = clientView(c, team); if (!v) return;
+    box.append(mk('h4', '', v.title), mk('div', 'status', v.line));
+    for (const tb of v.tables) {
+      const t = mk('table', 'apiTable'), head = mk('tr');
+      for (const h of tb.head) head.append(mk('th', '', h));
+      t.append(head);
+      for (const r of tb.rows) { const tr = mk('tr'); for (const x of r) tr.append(mk('td', '', x)); t.append(tr); }
+      box.append(t);
+    }
   }
   async function loadGlobal(manage) {
     let d; try { d = await json('/api/admin/ai'); } catch (e) { d = { error: e.message }; }
@@ -507,5 +532,5 @@ const AIADMIN = (() => {
     }
     box.append(t, note);
   }
-  return { open, myKeys, endpointFacts, modelLine, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP };
+  return { open, myKeys, endpointFacts, modelLine, clientView, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP };
 })();

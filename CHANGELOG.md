@@ -7,6 +7,23 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.84.1 — 2026-11-29
+
+PATCH: **AI Admin → Prompt cache shows Jcode PGM's turns through VibeRoller** (T-446, the hub view of step U1).
+
+### Added
+- Under the Prompt cache table, "Jcode PGM through VibeRoller" shows the turns Jcode PGM reported
+  (`/api/cache-stats` `client`, 5.84.0):
+  - how much of the input came from the cache;
+  - what the context optimizer saved on tool output (shaped, stashed and fetchable);
+  - a table per sub-provider and per model.
+- It shows the person's own turns, and the whole team's for an admin who ticks "The whole team". With nothing
+  recorded (or an older hub) the section stays hidden.
+
+### Tests
+- R692: the page's own words (`aiadmin.js` `clientView`), run on the hub's answer to R691's batch: the totals line,
+  the sub-provider row, and nothing shown without a record.
+
 ## 5.84.0 — 2026-11-28
 
 MINOR (a request naming an unknown sub-provider is now refused instead of answered by the default provider): **the
