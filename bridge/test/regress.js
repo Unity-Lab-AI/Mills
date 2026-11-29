@@ -9628,6 +9628,20 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && mine691.client && mine691.client.all.turns >= 2 && sub691.stats && sub691.stats.savedTokens === 3000 && sub691.stats.stashed === 1
         && !adminSees691 && !ledger691.includes('r691 never kept'),
         `post ${post691.status} ${JSON.stringify(post691.data)}; bad ${bad691.status}; anon ${anon691.status}; mine ${JSON.stringify(mine691.client && mine691.client.all).slice(0, 160)}; gee ${JSON.stringify(sub691.stats || {}).slice(0, 120)}; admin's own view has it ${adminSees691}; ledger ${ledger691.length}b`);
+      // R692 (T-446): AI Admin → Prompt cache shows that record: the page's own words (aiadmin.js clientView), run on what
+      // the hub answered; an answer without a client record (an older hub, nobody on jcode yet) shows nothing
+      const s692 = {};
+      try {
+        const AA = require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8') + '\nAIADMIN', {});
+        const v = AA.clientView(mine691.client, false);
+        s692.line = v && v.line;
+        s692.gee = v && (v.tables.find((t) => t.head[0] === 'sub-provider') || { rows: [] }).rows.find((r) => r[0] === 'r691-gee');
+        s692.none = AA.clientView(undefined, false) === null && AA.clientView({ all: { turns: 0 } }, true) === null;
+      } catch (err) { s692.err = err.message; }
+      check('R692', 'AI Admin → Prompt cache shows Jcode PGM\'s turns through VibeRoller (T-446): how much came from the cache and what the context optimizer saved, in total and per sub-provider and model; nothing when the hub has no such record',
+        !s692.err && /turns: .* of the input read from the cache; the context optimizer shaped 2 tool outputs from 4,000 to 1,000 tokens \(75\.0 % saved, 1 stashed/.test(s692.line || '')
+        && JSON.stringify(s692.gee) === JSON.stringify(['r691-gee', '1', '90.0 %', '1,000', '10', '3,000 (75.0 %)']) && s692.none === true,
+        JSON.stringify(s692));
     }
 
     for (const t of [A, U]) await my(t, '/api/openrouter/mykey/remove', {});
