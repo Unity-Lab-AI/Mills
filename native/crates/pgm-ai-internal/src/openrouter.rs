@@ -147,6 +147,7 @@ pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], hea
     let bv: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
     if let Err(e) = ensure_cheap(hub, p, &s(&bv, "model")).await { return (Err(e), vec![]); }
     let chain = pair(p, &s(&bv, "model")).map(|pr| steps_of(&pr)).filter(|st| st.len() > 1).unwrap_or_default();
+    let auto_model = { let ps = pairs_of(p); let asked = s(&bv, "model"); ps.iter().find(|x| s(x, "id") == asked).or(ps.first()).filter(|pr| crate::openrouter_cheap::is_auto(pr)).map(|pr| s(pr, "model")) };
     let n = chain.len().max(1);
     let (mut lines, mut step) = (vec![], 0usize);
     loop {
@@ -159,6 +160,14 @@ pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], hea
             Ok(r) => {
                 let st = r.status().as_u16();
                 if !(200..300).contains(&st) {
+                    // T-449: an auto-cheap request that failed: the endpoint OpenRouter names backs off (its body is read
+                    // here and sent on ahead of the now empty rest)
+                    if let (Some(model), true, false) = (auto_model.as_deref(), may_switch(st), more) {
+                        let mut r = r; let mut head = Vec::new();
+                        while head.len() < 1 << 20 { match r.chunk().await { Ok(Some(c)) => head.extend_from_slice(&c), _ => break } }
+                        crate::openrouter_cheap::note_failure(model, st, &head);
+                        return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines);
+                    }
                     if !(more && may_switch(st)) { return (Ok(Chained { resp: r, head: bytes::Bytes::new() }), lines); }
                     let t = r.bytes().await.unwrap_or_default(); why_of(st, &t)
                 } else if peek && more {
@@ -214,9 +223,12 @@ pub fn shape(p: &Value, body: &mut Value) {
     if let Some(pr) = ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
         if crate::openrouter_cheap::is_auto(pr) {
             // T-390: the cheapest green endpoints in order, as vr-auto-cheap chose them (the async callers choose first);
-            // a session already on one of them stays there when a later choice reorders the list (T-401)
+            // a session already on one of them stays there when a later choice reorders the list (T-401), unless that
+            // endpoint is backing off or moving pays for the cold start (T-449)
+            let model = s(pr, "model");
+            let mut route = crate::openrouter_cheap::provider_for(&model);
+            let pin = pin.filter(|p| crate::openrouter_cheap::keep_session(&model, p, body));
             body["model"] = pr["model"].clone();
-            let mut route = crate::openrouter_cheap::provider_for(&s(pr, "model"));
             if route["order"].as_array().is_some_and(|o| !o.is_empty()) { wire::keep_pin(&mut route, pin.as_deref()); }
             body["provider"] = route;
             body["usage"] = json!({ "include": true });
@@ -656,7 +668,7 @@ mod tests {
         assert!(pairs[0]["steps"].is_null() && pairs[0]["allowFallbacks"] == json!(false));
         assert!(clean_pairs(&json!([{ "id": "a/b", "model": "a/b", "route": "openrouter-auto" }])).unwrap_err().contains("vr-auto-cheap"));
         let p = json!({ "pairs": pairs });
-        crate::openrouter_cheap::hold_for_test("z-ai/glm-5", vec![crate::openrouter_cheap::Pick { route: "green/a".into(), provider: "green".into(), in_per_m: 0.1, out_per_m: 0.2, blended: 0.125, discount: Some(0.5), tps: Some(80.0), near: true }], std::time::Duration::ZERO);
+        crate::openrouter_cheap::hold_for_test("z-ai/glm-5", vec![crate::openrouter_cheap::Pick::plain("green/a", "green", 0.1, 0.2)], std::time::Duration::ZERO);
         let mut b = json!({ "model": "z-ai/glm-5" });
         shape(&p, &mut b);
         assert_eq!(b["model"], "z-ai/glm-5");

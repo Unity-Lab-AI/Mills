@@ -7,6 +7,56 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.85.0 — 2026-11-29
+
+MINOR (vr-auto-cheap now sends a model's requests to other endpoints than before): **VR auto-cheap prices endpoints by
+what a turn of the model's own workload costs there, not by the label** (T-449; Sponge: "not rely on discounts alone").
+
+Measured first: on OpenRouter's DeepSeek V4.1 Flash 1017 (47 green endpoints, 2026-11-29), the old rule (input counted
+3 : 1 against output, the cache price ignored) picked sail-research/fp4. On a warm agent loop that endpoint costs
+**2.07×** per turn what tenstorrent/fp8 costs.
+
+### Changed
+- **Priced per turn of the workload.** Each green endpoint is priced by what one turn of the model's own workload
+  costs there:
+  - the prompt's cached share at the endpoint's cache-read price, the rest at its input price;
+  - a cache write at its write price;
+  - the answer at its output price.
+
+  The prices are the ones in force now: OpenRouter's time-of-day tiers (DeepSeek's own endpoint doubles at peak) and
+  prompt-size tiers. The workload is the model's newest OpenRouter answers in the cache ledger (at least 20, up to 100,
+  over 7 days), else a coding agent's loop (100k in, 95 % cached, 300 out). A deal counts exactly as much as the price
+  it makes, since OpenRouter's listed prices already have it taken off.
+- **Healthy endpoints only.** An endpoint under 98 % up over 30 minutes, or dipping under 90 % in the last 5, is left
+  out, and the page says why. When none is healthy they all stay, cheapest first. Settings: `openrouter.autoCheap`
+  `minUptime30m`, `minUptime5m`, `minTps`.
+- **A warm conversation moves only when that pays.** It stays on the endpoint its cache is on until the saving per turn,
+  over as many turns as it has behind it, beats paying its whole prompt once at the new endpoint's full input price.
+  Before, it always stayed; a short conversation now moves at once.
+- **Local backoff.** An endpoint OpenRouter names in a 429 or 5xx for one of these requests goes last for 5, then 15,
+  then 60 minutes, and a conversation on it moves. OpenRouter's global uptime cannot see that it throttles our key.
+  The hub's own sends still show OpenRouter's error text: it is read once to see who failed, then sent on.
+- **What the hub and the page show.** `GET /api/openrouter/catalog/cheap` adds, per endpoint, its cache read and write
+  prices, `turnUsd` and `blendedPerM` (the turn's cost per million of its tokens). It also adds `leftOut` (with why),
+  `cooling`, and in `rule` the workload priced, the gate and the backoff steps. `inputWeight` is gone. The page says
+  "$0.00063 a turn ($0.006/M blended for this workload: 100k in, 95% cached, 300 out) … (3 green, 1 left out,
+  1 backing off)".
+
+### Library
+- pgm-libs 5.34.0: `pgm-context-internal::costroute` (`Shape`, `Prices::openrouter`, `turn_cost`, `healthy`,
+  `switch_pays`, `Breaker`), the same file in the hub and pgm-libs. Jcode PGM takes it with its own step of T-449: the
+  Jcode PGM Server feeding the backoff from what it sends, and the scorer for a person's own key.
+
+### Tests
+- R693 (new; it failed on 5.84.1, which sent everything to the dipping endpoint first):
+  - a warm workload goes to the cheapest cache read;
+  - the dipping endpoint is left out;
+  - a long warm conversation stays and a short one moves;
+  - a 429 naming CheapRead puts it last;
+  - the view and the page say all of it.
+- R658: the rule and the page's words as they are now.
+- costroute's 8 tests and vr-auto-cheap's 7, with OpenRouter's real DeepSeek prices.
+
 ## 5.84.1 — 2026-11-29
 
 PATCH: **AI Admin → Prompt cache shows Jcode PGM's turns through VibeRoller** (T-446, the hub view of step U1).

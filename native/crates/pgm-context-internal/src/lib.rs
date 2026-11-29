@@ -33,11 +33,14 @@
 //!   by the planner and never past the providers' 4, and a conversation's sticky `session_id`
 //! - [`cachestats`]: the cache over time (hit ratio, pauses, expiries, keep-warm played on the timeline, the window
 //!   weights); [`keepwarm`]: when to ping a session's prefix; [`epoch`]: when a compaction pays
+//! - [`costroute`]: which endpoint is cheapest for the workload as it is used (cache-read prices, the price tiers in
+//!   force), the health gate, when a warm session should move, and a local backoff per endpoint
 //!
 //! Each arrives behind a switch with the ledger measuring it first.
 
 pub mod assembly;
 pub mod cachestats;
+pub mod costroute;
 pub mod epoch;
 pub mod keepwarm;
 pub mod ledger;
