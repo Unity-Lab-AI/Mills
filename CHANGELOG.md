@@ -7,6 +7,29 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.85.1 — 2026-11-29
+
+PATCH: **vr-auto-cheap reads OpenRouter's failures with the shared helpers** (T-449, the rest of the job). pgm-libs
+5.34.1's `costroute::failed_provider` and `provider_key` are what the hub, the Jcode PGM Server and local jcode now all
+use. So a 429 naming "Pearl Research" also finds the `pearl-research/fp8` endpoint when the names are spelled
+differently.
+
+With it, in Jcode PGM 1.8.0 (its own release):
+- **The Jcode PGM Server** keeps the same local backoff for the team's key, on top of the order the hub hands it:
+  - a provider that throttles or fails (a 429 / 5xx naming it) goes last for 5, 15, then 60 minutes;
+  - so does one that is skipped three times within 10 minutes;
+  - a session pinned to it lets go.
+- **Local jcode** on a person's own OpenRouter key chooses the same way (`[auto_cheap] mode`, green by default). Before,
+  upstream's ranking (speed first) sent a warm agent loop to the fastest endpoint, not the cheapest.
+
+### Tests
+- R693 and R658 unchanged and passing.
+- costroute 9 tests (pgm-libs 5.34.1).
+- Jcode PGM's
+  `the_server_backs_off_from_a_provider_that_throttles_or_keeps_being_skipped`: it drives the real server, and it
+  fails with the backoff turned off.
+- Jcode PGM's `auto_cheap_orders_the_endpoints_keeps_a_warm_pin_first_and_drops_one_that_throttles`.
+
 ## 5.85.0 — 2026-11-29
 
 MINOR (vr-auto-cheap now sends a model's requests to other endpoints than before): **VR auto-cheap prices endpoints by

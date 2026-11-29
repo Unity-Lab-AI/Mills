@@ -144,6 +144,20 @@ pub fn healthy(h: &Health, g: &Gate) -> Result<(), String> {
     Ok(())
 }
 
+/// A provider's name as a key: OpenRouter's display name ("Pearl Research"), an endpoint's tag ("pearl-research/fp8")
+/// and a slug ("pearl_research") all give `pearlresearch`, so a 429 naming a provider can find the endpoints sent.
+pub fn provider_key(name: &str) -> String {
+    name.split('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase()
+}
+
+/// The provider OpenRouter names in a failed answer (`error.metadata.provider_name`), when the failure is one that
+/// provider caused: a 429 or a 5xx. A 429 naming nobody is the key's own limit, a 4xx the request's fault: None.
+pub fn failed_provider(status: u16, body: &str) -> Option<String> {
+    if !(status == 429 || (500..600).contains(&status)) { return None; }
+    let j: Value = serde_json::from_str(body).ok().or_else(|| body.find('{').and_then(|i| serde_json::from_str(&body[i..]).ok()))?;
+    j["error"]["metadata"]["provider_name"].as_str().filter(|n| !n.trim().is_empty()).map(String::from)
+}
+
 /// The local backoff per endpoint (a route name such as `deepinfra/fp8`). Each strike cools it for the next step of
 /// [`Breaker::STEPS_MS`]; strikes are forgotten [`Breaker::FORGET_MS`] after the last one. A soft signal (it was skipped:
 /// someone else served a request it was first for) strikes only once it has come [`Breaker::SOFT_STRIKE`] times within
@@ -183,8 +197,10 @@ impl Breaker {
     /// Until when it cools (None when it does not).
     pub fn until(&self, route: &str, now_ms: u64) -> Option<u64> { self.routes.get(route).map(|c| c.until_ms).filter(|u| *u > now_ms) }
     /// `order` with the cooling routes moved to the end (their own order kept): they are still tried, last.
-    pub fn reorder(&self, order: &[String], now_ms: u64) -> Vec<String> {
-        let (warm, cool): (Vec<String>, Vec<String>) = order.iter().cloned().partition(|r| !self.cooling(r, now_ms));
+    pub fn reorder(&self, order: &[String], now_ms: u64) -> Vec<String> { self.reorder_by(order, now_ms, |r| r.to_string()) }
+    /// The same, with each route looked up under `key(route)` (e.g. [`provider_key`], when strikes are kept per provider).
+    pub fn reorder_by(&self, order: &[String], now_ms: u64, key: impl Fn(&str) -> String) -> Vec<String> {
+        let (warm, cool): (Vec<String>, Vec<String>) = order.iter().cloned().partition(|r| !self.cooling(&key(r), now_ms));
         warm.into_iter().chain(cool).collect()
     }
 }
@@ -287,6 +303,20 @@ mod tests {
         assert_eq!(b.reorder(&order, t0 + 3 + 60 * 60_000), order, "back in its place once it has cooled");
         let later = t0 + 3 + Breaker::FORGET_MS + 1;
         assert_eq!(b.strike("a/x", later), later + 5 * 60_000, "strikes are forgotten after two quiet hours");
+    }
+
+    #[test]
+    fn a_failure_names_the_provider_only_when_it_is_the_providers_doing() {
+        assert_eq!(provider_key("Pearl Research"), provider_key("pearl-research/fp8"));
+        assert_eq!(provider_key("Particle AI"), "particleai");
+        assert_eq!(failed_provider(429, r#"{"error":{"code":429,"metadata":{"provider_name":"Tenstorrent"}}}"#).as_deref(), Some("Tenstorrent"));
+        assert_eq!(failed_provider(502, r#"HTTP error: {"error":{"metadata":{"provider_name":"Wafer"}}}"#).as_deref(), Some("Wafer"), "a body with words before the JSON");
+        assert_eq!(failed_provider(429, r#"{"error":{"message":"Rate limit"}}"#), None, "the key's own limit");
+        assert_eq!(failed_provider(400, r#"{"error":{"metadata":{"provider_name":"Wafer"}}}"#), None, "the request's fault");
+        let mut b = Breaker::default();
+        b.strike("wafer", 0);
+        let order: Vec<String> = ["wafer/us", "tenstorrent/fp8"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(b.reorder_by(&order, 1, provider_key), vec!["tenstorrent/fp8", "wafer/us"]);
     }
 
     #[test]

@@ -165,11 +165,9 @@ pub fn keep_session(model: &str, pin: &str, body: &Value) -> bool {
 /// OpenRouter's answer to an auto-cheap request of `model` failed with `status` and this body: a 429 or 5xx that names a
 /// provider (`error.metadata.provider_name`) makes that provider's endpoints back off. Returns the routes struck.
 pub fn note_failure(model: &str, status: u16, body: &[u8]) -> Vec<String> {
-    if !(status == 429 || (500..600).contains(&status)) { return vec![]; }
-    let j: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let name = s(&j["error"]["metadata"], "provider_name");
-    if name.is_empty() { return vec![]; }
-    let routes: Vec<String> = held().get(model).map(|h| h.picks.iter().filter(|p| p.provider.eq_ignore_ascii_case(&name)).map(|p| p.route.clone()).collect()).unwrap_or_default();
+    let Some(name) = costroute::failed_provider(status, &String::from_utf8_lossy(body)) else { return vec![] };
+    let key = costroute::provider_key(&name);
+    let routes: Vec<String> = held().get(model).map(|h| h.picks.iter().filter(|p| costroute::provider_key(&p.provider) == key).map(|p| p.route.clone()).collect()).unwrap_or_default();
     let now = pgm_core_internal::now_ms();
     let mut b = breaker();
     for r in &routes { let until = b.strike(r, now); eprintln!("[vr-auto-cheap] {model}: {r} answered {status}; it goes last for {} min", until.saturating_sub(now) / 60_000); }
