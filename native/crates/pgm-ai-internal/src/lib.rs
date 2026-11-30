@@ -69,5 +69,7 @@ pub mod unity_routes;
 pub mod unity_time;
 pub mod unity_web;
 pub mod usage;
+// T-450: a person's active minutes and absences (the away model)
+pub mod activity;
 pub mod work;
 pub mod xlate;

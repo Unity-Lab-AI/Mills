@@ -34,7 +34,9 @@ impl Default for Policy {
 
 /// What keep-warm knows of one session: when its latest request was, the pauses it has shown, the pings since.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Session { pub last_request_ms: u64, pub gaps_ms: Vec<u64>, pub pings_since: u32 }
+pub struct Session { pub last_request_ms: u64, pub gaps_ms: Vec<u64>, pub pings_since: u32,
+    /// T-450: when the latest ping went (0: none this pause); the cache's life runs from the last touch.
+    pub last_ping_ms: u64 }
 
 const MAX_GAPS: usize = 200;
 
@@ -45,10 +47,60 @@ impl Session {
             self.gaps_ms.push(at_ms - self.last_request_ms);
             if self.gaps_ms.len() > MAX_GAPS { self.gaps_ms.remove(0); }
         }
-        self.last_request_ms = at_ms; self.pings_since = 0;
+        self.last_request_ms = at_ms; self.pings_since = 0; self.last_ping_ms = 0;
     }
     /// A ping went (it counts toward the ceiling; it is not a request: no pause is recorded).
     pub fn on_ping(&mut self) { self.pings_since += 1; }
+    /// A ping went at `at_ms` (T-450: the cache's life runs from it).
+    pub fn pinged(&mut self, at_ms: u64) { self.pings_since += 1; self.last_ping_ms = at_ms; }
+    /// When the cache was last touched: the latest request or ping.
+    pub fn last_touch_ms(&self) -> u64 { self.last_request_ms.max(self.last_ping_ms) }
+}
+
+/// What keep-warm weighs for one pause, in US dollars (T-450, plans/keep-warm-v2.md).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money {
+    /// One ping: the session's prefix at the serving endpoint's cache-read price (plus its one output token).
+    pub ping_usd: f64,
+    /// What a cold start costs if the cache is gone when the person is back: the prefix at its input (or write) price
+    /// instead of the cache-read price.
+    pub restart_usd: f64,
+    /// The most one pause may spend on pings (Sponge, 2026-11-30: about 5 cents).
+    pub cap_usd: f64,
+}
+/// The per-pause cap when none is set.
+pub const PAUSE_CAP_USD: f64 = 0.05;
+/// A cache that lives at least this long needs no ping for a pause: it outlives it, or the pause is a night anyway.
+pub const OUTLIVES_MS: u64 = 4 * 3_600_000;
+
+/// The money rule (T-450): whether and when to ping a session's cache in this pause.
+/// - The cache lives `life` from its last touch (learned per endpoint, [`crate::cachelife`]; unknown: `p.ttl_ms`); the
+///   next ping goes just before that runs out. A cache known to live [`OUTLIVES_MS`] or more is never pinged.
+/// - It goes only while the chance of the person being back before the ping's extension ends, times the restart it
+///   would save, beats the ping: `back(away_ms, life_ms)` (the away model, [`crate::away`]), else the session's own
+///   pauses.
+/// - Never past `m.cap_usd` spent in this pause (`spent_usd`), the daily ping budget, or `p.max_pings` (an outer ceiling).
+pub fn decide_money(s: &Session, life: crate::cachelife::Life, back: &dyn Fn(u64, u64) -> Option<f64>, m: &Money, spent_usd: f64, p: &Policy, pings_today: u32) -> Decision {
+    use crate::cachelife::Life;
+    if !p.enabled { return Decision::Stop("keep-warm is off here"); }
+    if s.last_request_ms == 0 { return Decision::Stop("no request yet"); }
+    let ttl = match life { Life::Known(t) => t, Life::AtLeast(t) => t.max(p.ttl_ms), Life::Unknown => p.ttl_ms }.max(60_000);
+    if ttl >= OUTLIVES_MS { return Decision::Stop("this endpoint keeps its cache longer than a pause: no ping needed"); }
+    if m.restart_usd <= m.ping_usd { return Decision::Stop("a ping costs as much as starting over: nothing to save"); }
+    if s.pings_since >= p.max_pings { return Decision::Stop("the ceiling of pings for one pause"); }
+    if pings_today >= p.daily_pings { return Decision::Stop("today's ping budget is spent"); }
+    if spent_usd + m.ping_usd > m.cap_usd + 1e-9 { return Decision::Stop("this pause's keep-warm budget is spent"); }
+    let at = s.last_touch_ms() + ttl - p.lead_ms.min(ttl / 2);
+    let away = at.saturating_sub(s.last_request_ms);
+    let odds = back(away, ttl).or_else(|| {
+        // no away model yet: the session's own pauses, the share of those longer than `away` that ended within `ttl`
+        let longer: Vec<u64> = s.gaps_ms.iter().copied().filter(|g| *g > away).collect();
+        (s.gaps_ms.len() >= p.min_history && !longer.is_empty()).then(|| longer.iter().filter(|g| **g <= away + ttl).count() as f64 / longer.len() as f64)
+            .or_else(|| (s.gaps_ms.len() >= p.min_history).then_some(0.0))
+    });
+    let Some(odds) = odds else { return Decision::Stop("too little is known of these pauses to tell") };
+    if odds * m.restart_usd <= m.ping_usd { return Decision::Stop("coming back in time is not likely enough to pay"); }
+    Decision::PingAt(at)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +192,52 @@ mod tests {
         assert_eq!(decide(&capped, &claude(), &on(), 0), Decision::Stop("the ceiling of pings for one pause"));
         assert_eq!(decide(&busy, &Rates { write: 1.0, read: 1.0, output: 1.0 }, &on(), 0), Decision::Stop("a cached read costs as much as a write: nothing to save"));
     }
+
+    /// T-450: priced in money. Pearl / Tenstorrent with 200k cached: a ping ~0.05¢, a restart ~1¢.
+    const PEARL: Money = Money { ping_usd: 0.0005, restart_usd: 0.0103, cap_usd: PAUSE_CAP_USD };
+
+    #[test]
+    fn a_likely_return_is_kept_warm_ping_after_ping_until_the_odds_or_the_budget_say_stop() {
+        use crate::cachelife::Life;
+        let s = session(&[400, 420, 380, 450, 500, 390]);
+        let likely = |_: u64, _: u64| Some(0.5);
+        let mut cur = s.clone();
+        let mut pings = 0;
+        let mut spent = 0.0;
+        while let Decision::PingAt(at) = decide_money(&cur, Life::Known(300_000), &likely, &PEARL, spent, &on_money(), 0) {
+            assert_eq!(at, cur.last_touch_ms() + 300_000 - 20_000, "just before the learned life runs out");
+            cur.pinged(at); pings += 1; spent += PEARL.ping_usd;
+        }
+        assert_eq!(pings, 100, "5 cents at 0.05 cent a ping");
+        assert_eq!(decide_money(&cur, Life::Known(300_000), &likely, &PEARL, spent, &on_money(), 0), Decision::Stop("this pause's keep-warm budget is spent"));
+        let unlikely = |_: u64, _: u64| Some(0.02);
+        assert_eq!(decide_money(&s, Life::Known(300_000), &unlikely, &PEARL, 0.0, &on_money(), 0), Decision::Stop("coming back in time is not likely enough to pay"), "2% × 1¢ < 0.05¢");
+    }
+
+    #[test]
+    fn the_learned_life_times_the_ping_and_a_long_lived_cache_needs_none() {
+        use crate::cachelife::Life;
+        let s = session(&[400, 420, 380, 450, 500, 390]);
+        let likely = |_: u64, _: u64| Some(0.9);
+        assert_eq!(decide_money(&s, Life::Known(120_000), &likely, &PEARL, 0.0, &on_money(), 0), Decision::PingAt(s.last_request_ms + 120_000 - 20_000));
+        assert_eq!(decide_money(&s, Life::AtLeast(5 * 3_600_000), &likely, &PEARL, 0.0, &on_money(), 0), Decision::Stop("this endpoint keeps its cache longer than a pause: no ping needed"));
+        assert_eq!(decide_money(&s, Life::AtLeast(20 * 60_000), &likely, &PEARL, 0.0, &on_money(), 0), Decision::PingAt(s.last_request_ms + 20 * 60_000 - 20_000), "seen alive at 20 minutes: no ping before");
+        let dear = Money { ping_usd: 0.02, restart_usd: 0.015, cap_usd: 0.05 };
+        assert_eq!(decide_money(&s, Life::Known(300_000), &likely, &dear, 0.0, &on_money(), 0), Decision::Stop("a ping costs as much as starting over: nothing to save"));
+    }
+
+    #[test]
+    fn without_an_away_model_the_sessions_own_pauses_decide() {
+        use crate::cachelife::Life;
+        let none = |_: u64, _: u64| None;
+        let back_at_six = session(&[400, 420, 380, 450, 500, 390]);
+        assert!(matches!(decide_money(&back_at_six, Life::Unknown, &none, &PEARL, 0.0, &on_money(), 0), Decision::PingAt(_)));
+        let nights = session(&[4000, 5000, 7200, 3600, 9000, 6000]);
+        assert_eq!(decide_money(&nights, Life::Unknown, &none, &PEARL, 0.0, &on_money(), 0), Decision::Stop("coming back in time is not likely enough to pay"));
+        assert_eq!(decide_money(&session(&[400]), Life::Unknown, &none, &PEARL, 0.0, &on_money(), 0), Decision::Stop("too little is known of these pauses to tell"));
+    }
+
+    fn on_money() -> Policy { Policy { enabled: true, max_pings: 1000, ..Policy::default() } }
 
     #[test]
     fn a_request_starts_the_pings_over_and_records_its_pause() {
