@@ -4078,6 +4078,20 @@ async function run() {
       r176.status === 0 && left176.join(',') === 'c3,c4,c5' && cur176 === 'c5' && u176.status === 0 && top176 === 'c4' && cur176b === 'c4' && /use-build\.sh/.test(build176) && /VR_STAGE_ONLY/.test(build176) && /use-build\.sh/.test(ad176),
       `keep exit ${r176.status} ${String(r176.stderr || '').trim().slice(0, 100)} · left ${left176.join(',')} · current ${cur176 || 'none'} · use exit ${u176.status} ${String(u176.stderr || '').trim().slice(0, 100)} top-level now ${top176 || 'none'} current ${cur176b || 'none'} · build.sh uses ${/use-build\.sh/.test(build176)} · autodeploy restores ${/use-build\.sh/.test(ad176)}`);
   }
+  if (!WIN) { // R695 (5.86.1): the auto-deploy's data snapshot step, run as it is in deploy/autodeploy.sh with a stand-in tar
+    const ad = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
+    const step = ad.slice(ad.indexOf('# a snapshot of the data before anything changes'), ad.indexOf('ls -1t "$SNAP"/data-*.tar.gz'));
+    const d695 = fs.mkdtempSync(path.join(require('os').tmpdir(), 'r695-'));
+    fs.mkdirSync(path.join(d695, 'bin')); fs.mkdirSync(path.join(d695, 'base')); fs.mkdirSync(path.join(d695, 'bridge')); fs.writeFileSync(path.join(d695, 'bridge', 'auth.json'), '{}');
+    const run695 = (code) => {
+      fs.writeFileSync(path.join(d695, 'bin', 'tar'), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+      return require('child_process').spawnSync('sh', ['-c', `say() { echo "SAID: $*"; }\nshort() { echo abc; }\nBASE=${d695}/base; LOCAL=x\n${step}`], { cwd: d695, env: { ...process.env, PATH: path.join(d695, 'bin') + ':' + process.env.PATH }, encoding: 'utf8' });
+    };
+    const r = { ok: run695(0).stdout.trim(), changed: run695(1).stdout.trim(), broken: run695(2).stdout.trim() };
+    fs.rmSync(d695, { recursive: true, force: true });
+    check('R695', 'the auto-deploy\'s data snapshot counts as made when tar says a file changed while it was read (exit 1: the running hub writes chat and activity meanwhile) and is reported as failed only when tar really fails (exit 2): the step as it is in deploy/autodeploy.sh, with a stand-in tar',
+      step.length > 100 && r.ok === '' && r.changed === '' && /data snapshot failed/.test(r.broken), JSON.stringify(r));
+  }
   if (!WIN) { // R177 (FR4): the Rust supervisor vr-run: crash-loop → the previous good build; a hang → killed, the previous good build; exit 75 → started again
     const native = path.join(MILLS, 'native'), home177 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
     const env177 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home177, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home177, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };

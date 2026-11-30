@@ -7,6 +7,17 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.86.1 — 2026-11-30
+
+PATCH: **the auto-deploy no longer calls a made data snapshot "failed".** GNU tar exits 1 when a file changed while it
+was read, and the running hub always writes something meanwhile (chat, activity minutes, usage). The snapshot is made
+all the same: 5.86.0's deploy wrote `data-20261130-223212-0e8e8cf.tar.gz` (76 MB) and still logged "data snapshot
+failed". Only exit 2 and up is a failure now.
+
+### Tests
+- R695: the snapshot step as it is in `deploy/autodeploy.sh`, with a stand-in tar. Exit 0 and 1 say nothing, exit 2
+  says it failed. On 5.86.0, exit 1 said it failed.
+
 ## 5.86.0 — 2026-11-30
 
 MINOR (the page now reports "active this minute" to the hub): **when you are actually there, learned for keep-warm**

@@ -131,7 +131,9 @@ for p in bridge/auth.json bridge/state.json bridge/work.json bridge/work-current
 done
 if [ -n "$LIST" ]; then
   # shellcheck disable=SC2086
-  (umask 077; tar -czf "$SNAP/data-$(date +%Y%m%d-%H%M%S)-$(short "$LOCAL").tar.gz" --exclude='*.tmp' --exclude='*.log' $LIST 2>/dev/null) || say "data snapshot failed (deploying anyway; the data itself is never touched)"
+  # GNU tar exits 1 when a file changed while it was read (the running hub writes chat, activity, usage): the snapshot
+  # is still made, so only 2 and up is a failure (5.86.1: 1 used to be reported as one)
+  (umask 077; tar -czf "$SNAP/data-$(date +%Y%m%d-%H%M%S)-$(short "$LOCAL").tar.gz" --exclude='*.tmp' --exclude='*.log' $LIST 2>/dev/null; [ $? -le 1 ]) || say "data snapshot failed (deploying anyway; the data itself is never touched)"
 fi
 ls -1t "$SNAP"/data-*.tar.gz 2>/dev/null | tail -n +11 | while read -r old; do rm -f "$old"; done
 git merge -q --ff-only "origin/$BRANCH" || { say "$BRANCH moved in a way that is not a fast-forward; not deploying"; exit 1; }
