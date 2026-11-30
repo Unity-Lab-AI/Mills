@@ -1531,6 +1531,16 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let kept = hub.ai().usage.note_client_turns(u, &b["turns"]);
             answer(200, json!({ "ok": true, "kept": kept, "max": crate::usage::CLIENT_BATCH_MAX }))
         }
+        // T-450: the person's active minutes (the page, Jcode PGM) and what is learned from them (plans/keep-warm-v2.md)
+        "/api/activity" if post => match crate::activity::note(&a.dir, &r.json(), pgm_core_internal::now_ms()) {
+            Ok(kept) => answer(200, json!({ "ok": true, "kept": kept })),
+            Err(e) => answer(400, json!({ "error": e })),
+        },
+        "/api/activity/away" if get => answer(200, crate::activity::away_view(&a.dir, pgm_core_internal::now_ms())),
+        "/api/activity/forecast" if get => {
+            let hs: Vec<u64> = r.param("horizonsMin").unwrap_or_else(|| "5,15,60".into()).split(',').filter_map(|x| x.trim().parse().ok()).filter(|x| *x > 0 && *x <= 24 * 60).take(20).collect();
+            answer(200, crate::activity::forecast(&a.dir, pgm_core_internal::now_ms(), &hs))
+        }
         // T-400: the cache view over time (the person's own; the team's for an admin with team=1)
         "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7))),
         "/api/model" if post => {

@@ -132,6 +132,12 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
             TokenWho::Machine => { audit::record("", "pgm.whoami", "", json!({ "refused": "machine" }), &ip); answer(403, json!({ "error": "A linked machine's token is not a sign-in." })) }
             TokenWho::Unknown => { audit::record("", "pgm.whoami", "", json!({ "refused": "unknown" }), &ip); answer(401, json!({ "error": "Unknown or expired token." })) }
         },
+        // T-450: the person's absences, for keep-warm on the team's key (plans/keep-warm-v2.md)
+        "away" if get => {
+            let u = r.param("user").unwrap_or_default().trim().to_lowercase();
+            let Some(a) = acct(&u) else { return no_user(&u) };
+            answer(200, pgm_ai_internal::activity::away_view(&a.dir, pgm_core_internal::now_ms()))
+        }
         "models" if get => {
             let u = r.param("user").unwrap_or_default().trim().to_lowercase();
             if acct(&u).is_none() { return no_user(&u); }

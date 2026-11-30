@@ -9978,6 +9978,27 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && rOver.status === 403 && /budget/i.test(rOver.json.error || '') && rOverMine.status === 200 && rOverMine.json.apiKey === R606_KEY_U && leaks([rNope.text, rOther.text, rOther2.text, rOver.text, rNoUser.text]) === 0,
         `team ${rTeam.status} key ${rTeam.json.apiKey === R591_KEY} ${JSON.stringify(rTeam.json.provider)} ${rTeam.json.baseUrl}; qwen ${JSON.stringify(rQwen.json.provider)}; mine ${rMine.status} ${rMine.json.apiKey === R606_KEY_U} ${rMine.json.kind}; refused ${rNope.status}/${rOther.status}/${rOther2.status} "${(rNope.json.error || '').slice(0, 60)}"; unknown ${rNoUser.status}; over ${rOver.status} "${(rOver.json.error || '').slice(0, 50)}" own ${rOverMine.status}`);
 
+      // R694 (T-450): a person's active minutes from the page and Jcode PGM become their absences and a forecast, for them
+      // and for the Jcode PGM Server; never for anyone else
+      {
+        const t = Math.floor(Date.now() / 60000) * 60000 - 200 * 60000;
+        const evs = []; for (let i = 0; i < 12; i++) { evs.push({ atMs: t + i * 15 * 60000, source: 'jcode' }); evs.push({ atMs: t + i * 15 * 60000 + 60000, source: 'web' }); }
+        const post = await call('/api/activity', U, { tzMin: -480, events: evs.concat([{ atMs: t, source: 'Not OK!' }]) });
+        const now1 = await call('/api/activity', U, { source: 'desktop', tzMin: -480 });
+        const bad = await call('/api/activity', U, { events: Array(2001).fill({ atMs: t, source: 'web' }) });
+        const mine = (await call('/api/activity/away', U)).data || {}, theirs = (await call('/api/activity/away', A)).data || {};
+        const fc = (await call('/api/activity/forecast?horizonsMin=5,30', U)).data || {};
+        const srvAway = await api('GET', 'away?user=t-user'), srvNone = await api('GET', 'away?user=nobody-r694'), noSecret = await api('GET', 'away?user=t-user', undefined, {});
+        const abs = mine.absences || [];
+        check('R694', 'a person\'s active minutes (the page each minute, Jcode PGM in batches; T-450) become their absences, gaps of 2 minutes or more over all sources, each with when it began, how long, the time zone and the source that saw them last, and a forecast of how likely they are back within each horizon; only they see theirs (another person sees their own), the Jcode PGM Server gets them with the shared secret, a bad source and an oversized batch are refused',
+          post.status === 200 && post.data.kept === 24 && now1.status === 200 && bad.status === 400
+          && abs.length >= 11 && abs.every((x) => x.durMs >= 120000 && x.tzMin === -480) && abs.some((x) => x.source === 'web' && x.durMs === 14 * 60000)
+          && mine.last && mine.last.source === 'desktop' && !(theirs.absences || []).some((x) => x.startMs === abs[0].startMs)
+          && fc.back && fc.back.length === 2 && fc.back[0].horizonMin === 5 && typeof fc.awayMs === 'number'
+          && srvAway.status === 200 && (srvAway.json.absences || []).length === abs.length && srvNone.status === 404 && noSecret.status === 403,
+          JSON.stringify({ post: [post.status, post.data && post.data.kept], now: now1.status, bad: bad.status, abs: abs.length, first: abs[0], last: mine.last, theirs: (theirs.absences || []).length, fc, srv: [srvAway.status, (srvAway.json.absences || []).length, srvNone.status, noSecret.status] }).slice(0, 900));
+      }
+
       // R624: charge = a hub OpenRouter call of theirs; the sessions report; the security log
       const bud0 = async () => (await call('/api/openrouter/budget', U)).data, ans = async () => (((await call('/api/usage', U)).data.answers || {}).by || {}).openrouter || { turns: 0, input: 0, output: 0 };
       const settle = async (n) => { let b = await bud0(); for (let i = 0; i < 50 && b.calls < n; i++) { await sleep(100); b = await bud0(); } return b; };

@@ -5280,7 +5280,18 @@ function presenceTick() {
   const active = inputSince && Date.now() - sentActive >= 60000; // time accounting (plans/presence.md § 6): input since the last report, at most once a minute
   if (idle !== sentIdle || screen !== sentScreen || active) { sentIdle = idle; sentScreen = screen; const body = { screen, idle }; if (active) { body.active = true; inputSince = false; sentActive = Date.now(); } postPresence(body); }
 }
-for (const ev of ['pointerdown', 'keydown', 'pointermove', 'wheel', 'touchstart']) document.addEventListener(ev, () => { lastInput = Date.now(); inputSince = true; if (sentIdle) presenceTick(); }, { passive: true, capture: true });
+for (const ev of ['pointerdown', 'keydown', 'pointermove', 'wheel', 'touchstart']) document.addEventListener(ev, () => { lastInput = Date.now(); inputSince = true; activityInput = true; if (sentIdle) presenceTick(); }, { passive: true, capture: true });
+// T-450 (plans/keep-warm-v2.md): one "active this minute" a minute while there is input here or a video plays on this page,
+// for the away model (when the person is actually there, never what they do); `desktop` inside the app, `web` in a browser
+let activityInput = false, activitySent = 0;
+const videoPlaying = () => [...document.querySelectorAll('video')].some((v) => !v.paused && !v.ended && v.readyState > 2);
+function activityTick() {
+  if (!me || !token || !base || Date.now() - activitySent < 60000) return;
+  if (!activityInput && !videoPlaying()) return;
+  activityInput = false; activitySent = Date.now();
+  json('/api/activity', { method: 'POST', body: JSON.stringify({ source: IN_APP ? 'desktop' : 'web', tzMin: -new Date().getTimezoneOffset() }) }).catch(() => {});
+}
+setInterval(activityTick, 15000);
 document.addEventListener('visibilitychange', presenceTick);
 setInterval(presenceTick, 15000);
 window.addEventListener('pagehide', () => { // closing the tab: offline at once instead of after the timeout

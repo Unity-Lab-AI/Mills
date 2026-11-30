@@ -7,6 +7,43 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.86.0 — 2026-11-30
+
+MINOR (the page now reports "active this minute" to the hub): **when you are actually there, learned for keep-warm**
+(T-450, team note plans/keep-warm-v2.md). Sponge: *"the system does not need to know WHAT I am doing … but it should be
+able to learn and understand when I am actually there."*
+
+### Added
+- **Activity minutes.** `POST /api/activity` takes `{ events: [{ atMs, source }], tzMin }`, or `{ source, tzMin }` for
+  now, and keeps one line per minute and source in `<account>/activity/minutes.jsonl` for 90 days.
+  - Sources are 1 to 16 of a-z, 0-9 and -.
+  - Events older than 7 days, or in the future, are dropped.
+  - At most 2000 events a call.
+- **The page reports once a minute** while there is input on it (keys, mouse, clicks, scroll, touch) or a video plays
+  on it: `web` in a browser, `desktop` in the app. Nothing about what is done.
+- **Jcode PGM 1.9.0 reports** its own minutes in batches: the TUI's input (`jcode`), the computer's idle time (`os`),
+  and media other than music (`media`).
+- **`GET /api/activity/away`:** the person's absences, gaps of 2 minutes or more over all sources, each with its start,
+  length, time zone and the source that saw them last, plus their last active moment.
+- **`GET /api/activity/forecast?horizonsMin=5,15,60`:** how long they have been away, and how likely they are back
+  within each horizon. It comes from their own past absences, weighted by the hour of day, the kind of day, the last
+  source and recency (`pgm-context-internal::away`).
+- **`/__pgm/away?user=`** (the shared secret): the same for the Jcode PGM Server, so keep-warm on the team's key
+  knows each person.
+- **Only the person themself** reads their absences and forecast. Not another person, not an admin.
+
+### Library (pgm-libs 5.35.0)
+- `away`: absences, the away model, `view` / `from_view`.
+- `cachelife`: each endpoint's cache life, learned from requests and pings.
+- `keepwarm::decide_money`: pings priced in money, at most 5¢ a pause by default.
+
+### Tests
+- R694 (new):
+  - the page's and Jcode PGM's minutes become absences and a forecast, for the person only;
+  - the server gets them with the secret;
+  - a bad source and an oversized batch are refused.
+  - On 5.85.1 it fails: there was no `/api/activity`.
+
 ## 5.85.1 — 2026-11-29
 
 PATCH: **vr-auto-cheap reads OpenRouter's failures with the shared helpers** (T-449, the rest of the job). pgm-libs
