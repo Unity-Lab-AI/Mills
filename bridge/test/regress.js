@@ -603,7 +603,7 @@ async function setup() {
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj'] } /* R736, R739: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj', 'r750-proj'], autodoc: { watchSeconds: 1, catchupSeconds: 86400 } } /* R736, R739, R750-R757: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between; a merge's nudge is taken within a second (R755) */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -1606,7 +1606,7 @@ async function r493Check() {
     seen.push(`dev: timer next ${t1.next ? new Date(t1.next).toISOString().slice(11, 19) : t1.next} runs ${(t1.runs || []).length} · event runs ${JSON.stringify(ev1.data.runs)} · agent ${agent1.length} · task ${task1.status} mirrored ${!!iss1} · gateway ${gw1.status} admin ${gwAdm1.status} · done task archived ${swept1}`);
     // the same dev hub, the jobs allowed: they run (the gate is what stopped them)
     await stop();
-    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep', 'docs'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
+    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep', 'docs', 'autodoc'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
     const st2 = await dcall('/api/status');
     const t2 = await waitFor(async () => { const t = trig(timer.data.id); return t && (t.runs || []).length ? t : null; }, 12000) || trig(timer.data.id) || {};
     const ev2 = await sendEv();
@@ -1619,7 +1619,7 @@ async function r493Check() {
     const swept2 = !!(await waitFor(async () => ((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt, 12000));
     seen.push(`docs write on dev: ${docsW.status} ${docsW.data.error || ''} pushed ${docsW.data.pushed} · its own clone ${docsClone} · history ${(docsH.data.commits || []).length} · remote moved ${docsTip !== tip0}`);
     seen.push(`allowed: off [${st2.data.devOff}] timer runs ${(t2.runs || []).length} · event runs ${(ev2.data.runs || []).length} · agent ${agent2.length} · mirrored ${!!iss2} · gateway ${gw2.status} · done task archived ${swept2}`);
-    const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
+    const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep', 'docs', 'autodoc'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
       && stLive.data.instance === 'live' && stLive.data.devOff === undefined
       && band && title.startsWith('DEV · ') && /noindex/.test(pg.robots) && pg.html.includes('<meta name="robots" content="noindex')
       && !pgLive.html.includes('id="devBand"') && !titleLive.startsWith('DEV') && !pgLive.robots && !!pgLive.html
@@ -7146,6 +7146,119 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
         `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
+  // R750-R757 (T-424, team note plans/autodoc.md): a scratch project with a Rust crate and a JavaScript module, merged into
+  // its develop by worktree.js; the hub generates its Reference pages and gap list by itself (live only).
+  async function autodocChecks(U, g, remote, remoteCount) {
+    const P = 'r750-proj', R = 'Projects/r750-proj/docs/Reference';
+    const crate = R + '/r750-proj - r750-core (crate).md', jsPage = R + '/r750-proj - web (JS).md', gapsPage = R + '/r750-proj - Gaps.md', index = R + '/r750-proj - Reference.md';
+    const wt = (...a) => spawnSync(process.execPath, [path.join(SB, 'worktree.js'), ...a], { cwd: SB, encoding: 'utf8' });
+    const read = (p) => call('/api/docs/read?path=' + encodeURIComponent(p), U);
+    const waitText = async (p, pred, ms = 20000) => { const t0 = Date.now(); let r = { status: 0, data: {} }; while (Date.now() - t0 < ms) { r = await read(p); if (r.status === 200 && pred(r.data.text || '')) return { ...r, ms: Date.now() - t0 }; await sleep(250); } return { ...r, ms: -1 }; };
+    const ruleRun = async (spec) => { const r = await chat(U, 'RULETOOL ' + JSON.stringify(spec)); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return v; };
+    const made = await call('/api/projects', U, { name: P });
+    const dir = (wt('--project', P, 'ensure', 't-user').stdout || '').trim().split('\n').pop();
+    const put = (rel, text) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    const merge = (msg) => { const c = wt('--project', P, 'commit', 't-user', msg); const m = wt('--project', P, 'merge', 't-user'); return (c.stdout + c.stderr + m.stdout + m.stderr).trim(); };
+    const lib = (fns) => '//! r750-core: the suite\'s little crate (R750).\n\n' + fns + '\nfn hidden() {}\n';
+    const alpha = '/// Adds one. R750 alpha doc.\npub fn alpha(x: u32) -> u32 { x + 1 }\n\n', beta = 'pub fn beta() {}\n';
+    put('Cargo.toml', '[package]\nname = "r750-core"\nversion = "0.1.0"\ndescription = "The suite\'s crate (R750)"\n');
+    put('src/lib.rs', lib(alpha + beta));
+    put('web/app.js', '// The suite\'s web module (R750).\n\'use strict\';\n/** Says hello. R750 hello doc. */\nfunction hello(name) { return \'hi \' + name; }\nfunction quiet() {}\nmodule.exports = { hello, quiet };\n');
+    const m1 = merge('R750: a crate and a web module');
+
+    // R755: the merge alone brings the Reference pages (worktree.js nudges the hub; nobody calls the pickup)
+    const p1 = await waitText(crate, (t) => /R750 alpha doc/.test(t));
+    const developHas = g(path.join(SCRATCH, 'projects', P, '_repo'), 'show', 'develop:src/lib.rs').out;
+    check('R755', 'a merge into a project\'s integration branch brings its Reference pages by itself: worktree.js merge leaves a nudge, the live hub takes it within seconds and writes the generated pages into the vault (one commit by "VibeRoller hub" on the remote), nobody calling the pickup',
+      made.status === 200 && /Merged work\/t-user into develop/.test(m1) && /R750 alpha doc/.test(developHas) && p1.status === 200 && p1.ms >= 0 && p1.ms < 15000 && g(remote, 'log', '-1', '--format=%an', 'develop').out === 'VibeRoller hub',
+      `project ${made.status} · worktree ${dir} · merge: ${m1.split('\n').slice(-2).join(' | ')} · crate page ${p1.status} after ${p1.ms} ms · remote tip by ${g(remote, 'log', '-1', '--format=%an: %s', 'develop').out}`);
+
+    // R750: the new pub fn is on its page with its doc comment; an undocumented one is a gap
+    const js1 = await read(jsPage), gaps1 = await read(gapsPage), idx1 = await read(index);
+    const t1 = p1.data.text || '';
+    const tool1 = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }] });
+    const g1 = ((tool1.results || [])[0] || {}).result || {};
+    const gapIds = (g1.gaps || []).map((x) => x.id);
+    check('R750', 'a new public function appears on its project\'s Reference page with its signature and doc comment (a Rust crate page and a JavaScript module page, generated blocks in pages marked partly generated), a private one does not, and a public item with no doc comment is a gap: on the Gaps page, in docs_gaps, and the Reference home lists the pages',
+      /pub fn alpha\(x: u32\) -> u32/.test(t1) && /R750 alpha doc/.test(t1) && /pub fn beta\(\)/.test(t1) && !/hidden/.test(t1) && /r750-core: the suite's little crate/.test(t1) && (p1.data.badges || []).includes('partly generated') && /<!-- generated:begin autodoc -->/.test(t1)
+      && js1.status === 200 && /R750 hello doc/.test(js1.data.text || '') && /quiet/.test(js1.data.text || '')
+      && gaps1.status === 200 && /beta/.test(gaps1.data.text || '') && /quiet/.test(gaps1.data.text || '') && !/alpha/.test(gaps1.data.text || '') && (gaps1.data.badges || []).includes('generated')
+      && gapIds.includes('rs:src/lib.rs::beta') && gapIds.includes('js:web/app.js::quiet') && !gapIds.some((i) => /alpha|hello/.test(i))
+      && /\[\[r750-proj - r750-core \(crate\)\]\]/.test(idx1.data.text || '') && /\[\[r750-proj - Gaps\]\]/.test(idx1.data.text || ''),
+      `crate page: alpha ${/pub fn alpha/.test(t1)} doc ${/R750 alpha doc/.test(t1)} beta ${/pub fn beta/.test(t1)} hidden ${/hidden/.test(t1)} badges ${p1.data.badges} · js ${js1.status} · gaps page ${gaps1.status} ${(gaps1.data.badges || [])} · docs_gaps ${tool1.results ? JSON.stringify(gapIds) : JSON.stringify(tool1).slice(0, 200)} · index ${idx1.status} ${(idx1.data.text || '').match(/\[\[[^\]]+\]\]/g)}`);
+
+    // R753 first half: a person writes beside the generated block
+    const withHand = t1.replace(/\n<!-- generated:begin autodoc -->/, '\nHand note above, R753.\n\n<!-- generated:begin autodoc -->') + '\nHand note below, R753.\n';
+    const hand = await call('/api/docs/write', U, { path: crate, text: withHand, base: p1.data.rev });
+    // R751: a removed pub fn goes; a new one comes (the second merge)
+    put('src/lib.rs', lib(beta + '/// Gamma doc R753.\npub fn gamma() {}\n'));
+    const m2 = merge('R751: alpha goes, gamma comes');
+    const p2 = await waitText(crate, (t) => /Gamma doc R753/.test(t));
+    const t2 = p2.data.text || '';
+    check('R751', 'a public function removed from the code goes from its Reference page (and from the gaps) at the next merge, while the new one comes',
+      p2.ms >= 0 && !/alpha/.test(t2) && /pub fn gamma\(\)/.test(t2) && /pub fn beta\(\)/.test(t2),
+      `merge: ${m2.split('\n').slice(-1)} · page after ${p2.ms} ms · alpha ${/alpha/.test(t2)} gamma ${/gamma/.test(t2)}`);
+    const block = (t) => { const a = t.indexOf('<!-- generated:begin autodoc -->'), b = t.indexOf('<!-- generated:end autodoc -->'); return [t.slice(0, a), t.slice(b)]; };
+    const [before1, after1] = block(withHand), [before2, after2] = block(t2);
+    check('R753', 'hand-written text next to a generated block survives a regeneration byte for byte: a person writes above and below the block (the wiki takes it), the next merge changes only what is between the markers',
+      hand.status === 200 && before1 === before2 && after1 === after2 && /Hand note above, R753/.test(t2) && /Hand note below, R753/.test(t2),
+      `hand write ${hand.status} ${hand.data.error || ''} · before the block same ${before1 === before2} · after the block same ${after1 === after2}`);
+
+    // R752: running twice changes nothing
+    const n752 = remoteCount(), rev752 = (await read(crate)).data.rev;
+    const again = await call('/api/docs/pickup', U, {});
+    const full = await call('/api/docs/pickup', U, { full: true });
+    const after752 = await read(crate);
+    check('R752', 'running the generator again on the same code changes nothing: the pickup and a full catch-up (every page made again from scratch) write no vault commit and every page keeps its bytes and rev',
+      again.status === 200 && full.status === 200 && remoteCount() === n752 && after752.data.rev === rev752 && after752.data.text === t2 && !((full.data.errors || []).length) && (full.data.generated || []).some((x) => x.project === P),
+      `pickup ${again.status} ${JSON.stringify(again.data.generated || again.data).slice(0, 160)} · full ${full.status} ${JSON.stringify(full.data.generated || full.data).slice(0, 200)} errors ${JSON.stringify(full.data.errors)} · new commits ${remoteCount() - n752} · same rev ${after752.data.rev === rev752}`);
+
+    // R754: an unparsable file is a gap, not a crash
+    put('src/broken.rs', 'pub fn broken() {\n    if true {\n');
+    fs.writeFileSync(path.join(dir, 'web', 'bin.js'), Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x80, 0x0a]));
+    const m3 = merge('R754: a file that does not parse and one that is not text');
+    const gaps3 = await waitText(gapsPage, (t) => /src\/broken\.rs/.test(t) && /web\/bin\.js/.test(t));
+    const p3 = await read(crate), pick3 = await call('/api/docs/pickup', U, {});
+    check('R754', 'a file the reader cannot follow (braces that do not balance) or that is not text is reported as a gap on the Gaps page, not a crash: the rest of the crate is still documented and the pickup reports no error',
+      gaps3.ms >= 0 && /unparsable/.test(gaps3.data.text || '') && /gamma/.test(p3.data.text || '') && pick3.status === 200 && !((pick3.data.errors || []).length),
+      `merge: ${m3.split('\n').slice(-1)} · gaps page after ${gaps3.ms} ms: ${(gaps3.data.text || '').split('\n').filter((l) => /broken|bin\.js/.test(l)).join(' | ').slice(0, 300)} · crate page gamma ${/gamma/.test(p3.data.text || '')} · pickup ${pick3.status} errors ${JSON.stringify(pick3.data.errors)}`);
+
+    // R756: the vault refuses: the merge stands, the generation is retried
+    const hook = path.join(remote, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\necho "R756: refused by the suite" >&2\nexit 1\n'); fs.chmodSync(hook, 0o755);
+    put('src/lib.rs', lib(beta + '/// Gamma doc R753.\npub fn gamma() {}\n\n/// Delta doc R756.\npub fn delta() {}\n'));
+    const m4 = merge('R756: delta, while the vault refuses');
+    await sleep(3000);
+    const p4 = await read(crate), dev4 = g(path.join(SCRATCH, 'projects', P, '_repo'), 'show', 'develop:src/lib.rs').out;
+    const pick4 = await call('/api/docs/pickup', U, {});
+    fs.rmSync(hook, { force: true });
+    const pick5 = await call('/api/docs/pickup', U, {});
+    const p5 = await read(crate);
+    check('R756', 'a generation that fails (the vault\'s remote refuses) never touches the merge: the merge is on develop, the page waits, the pickup reports the failure (and logs it), and the next pickup tries again and brings the page up to date',
+      /Merged work\/t-user into develop/.test(m4) && /Delta doc R756/.test(dev4) && !/delta/.test(p4.data.text || '') && (pick4.data.errors || []).some((e) => /r750-proj/.test(e) && /R756: refused by the suite/.test(e))
+      && pick5.status === 200 && !((pick5.data.errors || []).length) && /Delta doc R756/.test(p5.data.text || ''),
+      `merge: ${m4.split('\n').slice(-1)} · develop has delta ${/Delta doc R756/.test(dev4)} · page while refused has delta ${/delta/.test(p4.data.text || '')} · pickup ${JSON.stringify(pick4.data.errors).slice(0, 240)} · again ${pick5.status} ${JSON.stringify(pick5.data.errors)} · page now ${/Delta doc R756/.test(p5.data.text || '')}`);
+
+    // R757: an AI fills a gap: the page is marked needs-review, the gap shows as filled awaiting review; a changed signature makes it stale
+    const gq = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }, { name: 'docs_read', args: { path: crate } }], has: ['docs_gaps'] });
+    const gb = (((gq.results || [])[0] || {}).result || {}).gaps || [], cur = ((gq.results || [])[1] || {}).result || {};
+    const betaGap = gb.find((x) => x.id === 'rs:src/lib.rs::beta') || {};
+    const filled = (cur.text || '') + `\n<!-- fills: ${betaGap.id} sig=${betaGap.sig} -->\n### beta\n\nDoes nothing yet; kept for R757.\n`;
+    const fw = await ruleRun({ calls: [{ name: 'docs_write', args: { path: crate, text: filled, base: cur.rev } }, { name: 'docs_gaps', args: { project: P } }] });
+    const [w757, g757] = (fw.results || []).map((x) => x || {});
+    const page757 = await read(crate);
+    const gapsNow = await waitText(gapsPage, (t) => /awaiting review/i.test(t) && /beta/.test(t.split(/awaiting review/i)[1] || ''), 8000);
+    put('src/lib.rs', lib('pub fn beta(n: u8) {}\n' + '/// Gamma doc R753.\npub fn gamma() {}\n\n/// Delta doc R756.\npub fn delta() {}\n'));
+    const m5 = merge('R757: beta changes its signature');
+    await waitText(crate, (t) => /pub fn beta\(n: u8\)/.test(t));
+    const st = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }] });
+    const staleGap = ((((st.results || [])[0] || {}).result || {}).gaps || []).find((x) => x.id === 'rs:src/lib.rs::beta') || {};
+    check('R757', 'an AI fills a gap the generator left: docs_gaps names it (id, sig, page; the run prompt names the tool), docs_write puts the text beside the block with a fills marker, the page is marked needs-review and the marker stamped, the gap leaves the open list and shows as filled awaiting review (docs_gaps and the Gaps page); when the code\'s signature changes the filled gap is stale and open again',
+      !!betaGap.sig && betaGap.page === crate && (gq.has || {}).docs_gaps === true && w757.ok === true && page757.data.status === 'needs-review' && /<!-- fills: rs:src\/lib\.rs::beta sig=\w+ status=needs-review -->/.test(page757.data.text || '')
+      && g757.ok === true && !(g757.result.gaps || []).some((x) => x.id === betaGap.id) && (g757.result.filled || []).some((x) => x.id === betaGap.id && x.status === 'needs-review') && gapsNow.ms >= 0
+      && /Merged/.test(m5) && staleGap.kind === 'stale',
+      `gap ${JSON.stringify(betaGap)} · prompt names docs_gaps ${(gq.has || {}).docs_gaps} · write ${w757.ok} ${w757.error || ''} · page status ${page757.data.status} marker ${((page757.data.text || '').match(/<!-- fills:[^>]*-->/) || [])[0]} · open after ${JSON.stringify((g757.result || {}).gaps || []).slice(0, 120)} filled ${JSON.stringify((g757.result || {}).filled || [])} · gaps page ${gapsNow.ms} ms · after the signature change ${JSON.stringify(staleGap)}`);
+  }
   // R730-R738 (T-423, team note plans/docs-wiki.md): the docs wiki in the vault, against this hub and a throw-away bare
   // remote for the scratch vault (made a git checkout here; its .git goes again at the end, so later checks see it as before)
   async function docsChecks(U, A) {
@@ -7309,6 +7422,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         other.status === 200 && !(pick739.data.scaffolded || []).includes('r739-other') && !(pick739.data.mirrored || []).some((m) => m.project === 'r739-other') && (tree739.data.pages || []).length === 0 && !folder739
         && fs.existsSync(path.join(hubVault, '.git')) && sharedNow === sharedHead && sharedClean,
         `project ${other.status} · pickup ${JSON.stringify(pick739.data).slice(0, 200)} · its pages ${(tree739.data.pages || []).length} · its folder ${folder739} · own clone ${fs.existsSync(path.join(hubVault, '.git'))} · shared checkout moved ${sharedNow !== sharedHead}, clean ${sharedClean}`);
+      // R750-R757 (T-424, team note plans/autodoc.md): the auto-documentation, on a scratch project (r750-proj, in
+      // docs.projects) merged with worktree.js, against this hub's own vault clone and the throw-away vault remote
+      await autodocChecks(U, g, remote, remoteCount);
     } catch (e) { if (e.stopAfter) throw e; check('R730', 'the docs wiki checks ran', false, 'the checks themselves failed: ' + e.message); }
     finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); fs.rmSync(hubVault, { recursive: true, force: true }); }
     // R738: [static] both team MCP servers offer the docs tools alike; the page has the Docs tile and screen
@@ -7316,12 +7432,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const jsSrc = fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8');
       const jsTools = (jsSrc.match(/\{ name: '(docs_[a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
       const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search'];
-      check('R738', '[static] the seven docs tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
+      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search', 'docs_gaps'];
+      check('R738', '[static] the eight docs tools (docs_gaps since T-424) are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
         JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
         `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+    // R758: [static] the auto-documentation's wiring: a live-only job, the merge's nudge, the eight projects, the run prompt
+    { const src = (...p) => { try { return fs.readFileSync(path.join(MILLS, ...p), 'utf8'); } catch { return ''; } };
+      const modRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'mod.rs'), docsRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'docs.rs'), workRs = src('native', 'crates', 'pgm-ai-internal', 'src', 'work.rs'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
+      const eight = ['VibeRoller', 'Jcode-PGM', 'Jcode-PGM-Desktop', 'pgm-libs', 'Jcode-Mods', 'pgm-hyperprodman', 'pgm-prodsuit', 'pgm-shadowchat'];
+      const dflt = (/pub const DEFAULT_PROJECTS: \[&str; 8\] = \[([^\]]*)\]/.exec(docsRs) || [])[1] || '';
+      check('R758', '[static] the auto-documentation is a one-hub job (Instance job "autodoc", off on the dev hub unless devAllow names it), worktree.js merge leaves the hub a nudge (Docs/merged/<project>) and never waits for it, config docs.projects defaults to the eight VibeRoller projects (mirroring and generation alike), and the run prompt tells a run to fill the gaps it left with docs_gaps',
+        /DEV_JOBS: \[&str; \d+\] = \[[^\]]*"autodoc"/.test(modRs) && /allows\("autodoc"\)/.test(docsRs) && /function nudgeDocs/.test(wtSrc) && /'Docs', 'merged'/.test(wtSrc)
+        && eight.every((p) => dflt.includes(`"${p}"`)) && /docs_gaps/.test(workRs),
+        `job ${/"autodoc"/.test(modRs)} gate ${/allows\("autodoc"\)/.test(docsRs)} · nudge ${/function nudgeDocs/.test(wtSrc)} · default [${dflt}] · prompt ${/docs_gaps/.test(workRs)}`); }
+  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
