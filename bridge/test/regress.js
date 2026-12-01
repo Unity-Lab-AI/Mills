@@ -702,7 +702,7 @@ function buildNative() { // → '' when built, else why not (once per run)
   if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each)
     try {
       const from = path.join(process.env.VR_NATIVE_PREBUILT, 'release'), to = path.join(NATIVE_TARGET, 'release'); fs.mkdirSync(path.join(to, 'examples'), { recursive: true });
-      for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
+      for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe', 'pgm-setup', 'pgm-setup.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
       if (fs.existsSync(path.join(from, 'examples', 'interop'))) { fs.copyFileSync(path.join(from, 'examples', 'interop'), path.join(to, 'examples', 'interop')); fs.chmodSync(path.join(to, 'examples', 'interop'), 0o755); }
       return (nativeBuilt = buildResult({ status: 0 }));
     } catch (e) { return (nativeBuilt = 'VR_NATIVE_PREBUILT: ' + e.message); }
@@ -710,7 +710,7 @@ function buildNative() { // → '' when built, else why not (once per run)
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
   const env = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() };
   env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + (env.PATH || '');
-  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
+  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
   return (nativeBuilt = buildResult(r));
 }
 function buildResult(r) {
@@ -1355,6 +1355,140 @@ async function installChecks(U) {
     && win.asked === '/api/install/code {"product":"ai-host"}' && win.clip === 'WIN-CMD',
     `linux: ${lin.asked} clip ${lin.clip} ${lin.err || ''} · windows: ${win.asked} clip ${win.clip} ${win.err || ''} · shown ${(lin.texts[1] || '').slice(0, 200)}`);
 }
+// R770 to R779 (T-454): PGM Setup, the native installer. The real pgm-setup (built with the suite's native programs) in the
+// scratch hub's native/dist, stamped by the hub with a single-use install code, run in --text mode in an empty home folder
+// against the fake Jcode PGM release (R720's): install, update, a tampered file refused, the code used up, uninstall, and a
+// copy without a stamp that signs in with a device code. The window itself cannot be driven here: it only calls the same
+// pgm_dist_internal::setup code these runs go through.
+async function setupChecks(U) {
+  const ids = [['R770', 'the hub serves PGM Setup stamped'], ['R771', 'a stamped download installs'], ['R772', 'the code is used up'], ['R773', 'a second run updates'], ['R774', 'a tampered file installs nothing'], ['R775', 'uninstall removes what it put there'], ['R776', 'no stamp: device sign-in'], ['R777', 'no code or token in any output or log'], ['R778', 'the page\'s Download installer button'], ['R779', 'the setup logic\'s unit tests']];
+  if (!RUST_HUB || WIN) { for (const [id, what] of ids) skip(id, what, WIN ? 'Linux runs it (the Windows binary is cross-compiled; a real Windows run is not driven here)' : '--rust-hub only'); return; }
+  const bin = path.join(NATIVE_TARGET, 'release', 'pgm-setup');
+  if (!fs.existsSync(bin)) { for (const [id, what] of ids) skip(id, what, 'pgm-setup was not built'); return; }
+  const dist = path.join(SCRATCH, 'native', 'dist', 'x86_64-unknown-linux-gnu'), served = path.join(dist, 'pgm-setup');
+  fs.mkdirSync(dist, { recursive: true });
+  const program = fs.readFileSync(bin);
+  fs.writeFileSync(served, program, { mode: 0o755 });
+  const raw = async (p, hdr = {}, method = 'GET') => { try { const r = await fetch(H + p, { method, headers: hdr }); const buf = Buffer.from(await r.arrayBuffer()); return { status: r.status, buf, text: buf.toString(), headers: r.headers }; } catch (e) { return { status: 0, buf: Buffer.alloc(0), text: e.message, headers: new Map() }; } };
+  const mint = async (product = 'jcode-pgm') => ((await call('/api/install/code', U, { product })).data || {}).code || '';
+  const MAGIC = Buffer.from('PGM-SETUP-STAMP1');
+  const stampOf = (b) => { if (b.length < 20 || !b.subarray(b.length - 16).equals(MAGIC)) return null; const n = b.readUInt32LE(b.length - 20); try { return { json: JSON.parse(b.subarray(b.length - 20 - n, b.length - 20).toString()), body: b.subarray(0, b.length - 20 - n) }; } catch { return null; } };
+  const outputs = [], codes = [];
+  const runSetup = (file, args, home, onOut) => new Promise((res) => {
+    const p = spawn(file, args, { env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: os.tmpdir() }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => { out += d; if (onOut) onOut(out); }); p.stderr.on('data', (d) => { err += d; });
+    const t = setTimeout(() => p.kill(), 90000);
+    p.on('error', (e) => { err += e.message; });
+    p.on('close', (c) => { clearTimeout(t); outputs.push(out + err); res({ status: c, out: out + err }); });
+  });
+  const download = async (code, into) => { const r = await raw(`/install/${code}/setup?os=linux`); fs.writeFileSync(into, r.buf, { mode: 0o755 }); return r; };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r770-'));
+  const listing = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const f = path.join(x, e.name); out.push(path.relative(d, f)); if (e.isDirectory()) walk(f); } }; try { walk(d); } catch {} return out.sort(); };
+  const F = FAKE_JCODE.files;
+  try {
+    // R770
+    const c0 = await mint(); codes.push(c0);
+    const dl = await download(c0, path.join(tmp, 'PGM-Setup-JcodePGM'));
+    const st = stampOf(dl.buf) || {};
+    const s770 = { list: await call('/api/downloads', U), win: (await raw(`/install/${c0}/setup?os=windows`)).status, mac: (await raw(`/install/${c0}/setup?os=mac`)).status, unk: (await raw(`/install/${'c'.repeat(48)}/setup?os=linux`)).status, info: await raw('/install/info?os=linux', { 'x-vr-install-code': c0 }) };
+    const info = (() => { try { return JSON.parse(s770.info.text); } catch { return {}; } })();
+    check('R770', 'the hub serves PGM Setup (native/dist/<target>/pgm-setup) for an install code with this hub, the code and the product stamped at its end (magic, JSON, length: the program itself unchanged in front), as an attachment named PGM-Setup-JcodePGM; /api/downloads says which systems it is built for; a system it is not built for is 404, a junk one 400, an unknown code 404; /install/info says what the code installs on Linux (the version, the file, SHA256SUMS)',
+      dl.status === 200 && st.json && st.json.hub === H && st.json.code === c0 && st.json.product === 'jcode-pgm' && st.body.equals(program) && /filename="PGM-Setup-JcodePGM"/.test(dl.headers.get('content-disposition') || '')
+      && JSON.stringify(s770.list.data.setup) === '["Linux"]' && s770.win === 404 && s770.mac === 400 && s770.unk === 404
+      && s770.info.status === 200 && info.version === 'v1.9.3' && info.asset === 'jcodepgm-linux-x86_64' && info.sums === 'SHA256SUMS' && info.product === 'jcode-pgm',
+      `setup ${dl.status} ${dl.buf.length} B stamp ${JSON.stringify(st.json ? { ...st.json, code: st.json.code === c0 ? 'the code' : 'other' } : null)} same program ${!!st.body && st.body.equals(program)} · ${dl.headers.get('content-disposition')} · downloads.setup ${JSON.stringify(s770.list.data.setup)} · windows ${s770.win} mac ${s770.mac} unknown ${s770.unk} · info ${s770.info.status} ${s770.info.text.slice(0, 200)}`);
+    // R771: a fresh code (8 s here), downloaded and run at once
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'r771-home-'));
+    const c1 = await mint(); codes.push(c1);
+    const f1 = path.join(tmp, 'setup1'); await download(c1, f1);
+    const run1 = await runSetup(f1, ['--text'], home);
+    const jbin = path.join(home, '.local', 'bin', 'jcodepgm'), recF = path.join(home, '.local', 'share', 'pgm-setup', 'jcode-pgm.json'), copy = path.join(home, '.local', 'share', 'pgm-setup', 'pgm-setup');
+    const rec1 = (() => { try { return JSON.parse(fs.readFileSync(recF, 'utf8')); } catch { return {}; } })();
+    const got1 = fs.existsSync(jbin) ? fs.readFileSync(jbin) : Buffer.alloc(0);
+    check('R771', 'a stamped PGM Setup, run in text mode in an empty home folder, installs its product with no address and no sign-in: it downloads Jcode PGM and SHA256SUMS with the code, checks the sha256, puts ~/.local/bin/jcodepgm in place (executable), records what it put where (~/.local/share/pgm-setup/jcode-pgm.json, version v1.9.3) and keeps a copy of itself there without the stamp (for uninstalling)',
+      run1.status === 0 && got1.equals(F['jcodepgm-linux-x86_64']) && (fs.statSync(jbin).mode & 0o111) !== 0 && /sha256 checked/.test(run1.out) && /installed nothing, available v1\.9\.3|installed nothing/.test(run1.out)
+      && rec1.version === 'v1.9.3' && (rec1.files || []).includes(jbin) && fs.existsSync(copy) && fs.readFileSync(copy).equals(program),
+      `exit ${run1.status} · jcodepgm ${got1.length} B same ${got1.equals(F['jcodepgm-linux-x86_64'])} · record ${JSON.stringify(rec1).slice(0, 200)} · copy ${fs.existsSync(copy) && fs.readFileSync(copy).equals(program)} · ${run1.out.replace(/\s+/g, ' ').slice(-400)}`);
+    // R772
+    const s772 = { info: (await raw('/install/info?os=linux', { 'x-vr-install-code': c1 })).status, setup: (await raw(`/install/${c1}/setup?os=linux`)).status, file: (await raw('/install/file?asset=SHA256SUMS', { 'x-vr-install-code': c1 })).status };
+    const rerun = await runSetup(f1, ['--text'], fs.mkdtempSync(path.join(os.tmpdir(), 'r772-home-')));
+    check('R772', 'the install code is used up once PGM Setup has installed: its info, its files and the setup download are refused (410), and running the same download again installs nothing (it says the code cannot be used any more and, with no one to approve a sign-in, stops)',
+      s772.info === 410 && s772.setup === 410 && s772.file === 410 && rerun.status !== 0 && /cannot be used any more/.test(rerun.out),
+      `info ${s772.info} setup ${s772.setup} file ${s772.file} · again: exit ${rerun.status} ${rerun.out.replace(/\s+/g, ' ').slice(-240)}`);
+    // R773: an older version in place (as an earlier install left it): a second run updates it
+    fs.writeFileSync(jbin, '#!/bin/sh\necho "jcodepgm 1.9.2 (fake)"\n', { mode: 0o755 });
+    fs.writeFileSync(recF, JSON.stringify({ ...rec1, version: 'v1.9.2' }));
+    const c2 = await mint(); codes.push(c2);
+    const f2 = path.join(tmp, 'setup2'); await download(c2, f2);
+    const run2 = await runSetup(f2, ['--text'], home);
+    const rec2 = (() => { try { return JSON.parse(fs.readFileSync(recF, 'utf8')); } catch { return {}; } })();
+    check('R773', 'a second run updates: with v1.9.2 installed it says installed v1.9.2, available v1.9.3, puts the new binary in the same place and records v1.9.3',
+      run2.status === 0 && /installed v1\.9\.2, available v1\.9\.3/.test(run2.out) && fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64']) && rec2.version === 'v1.9.3',
+      `exit ${run2.status} · same ${fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64'])} · record ${rec2.version} · ${run2.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R774: what the release serves does not match its SHA256SUMS
+    const home3 = fs.mkdtempSync(path.join(os.tmpdir(), 'r774-home-'));
+    const c3 = await mint(); codes.push(c3);
+    const f3 = path.join(tmp, 'setup3'); await download(c3, f3);
+    FAKE_JCODE.tampered = Buffer.from('#!/bin/sh\necho "not the release"\n');
+    const run3 = await runSetup(f3, ['--text'], home3);
+    FAKE_JCODE.tampered = null;
+    const alive3 = (await raw('/install/info?os=linux', { 'x-vr-install-code': c3 })).status;
+    check('R774', 'a download that does not match the release\'s SHA256SUMS installs nothing: PGM Setup stops (non-zero exit) saying it failed its sha256 check, the home folder stays empty (no program, no record, no copy of itself) and the code is not used up',
+      run3.status !== 0 && /failed its sha256 check/.test(run3.out) && listing(home3).length === 0 && alive3 === 200,
+      `exit ${run3.status} · left ${JSON.stringify(listing(home3))} · code ${alive3} · ${run3.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R775: uninstall with the kept copy (what Windows' Apps & features entry runs there)
+    const run4 = await runSetup(copy, ['--uninstall', 'jcode-pgm', '--text'], home);
+    check('R775', 'pgm-setup --uninstall jcode-pgm (the kept copy, no hub needed) removes exactly what it put there: the program, its record, its own copy and the folders it made, leaving the home folder as empty as it was',
+      run4.status === 0 && /uninstalled/.test(run4.out) && listing(home).length === 0,
+      `exit ${run4.status} · left ${JSON.stringify(listing(home))} · ${run4.out.replace(/\s+/g, ' ').slice(-240)}`);
+    // R776: the program as built (no stamp): the hub's address, a device sign-in approved on the page, then the install
+    const home5 = fs.mkdtempSync(path.join(os.tmpdir(), 'r776-home-'));
+    let approved = null;
+    const run5 = await runSetup(bin, ['--text', '--hub', H, '--product', 'jcode-pgm', '--yes'], home5, (out) => {
+      const m = out.match(/approve the code ([A-Z0-9]{4}-[A-Z0-9]{4})/);
+      if (m && !approved) approved = call('/api/device/approve', U, { userCode: m[1] });
+    });
+    const ap = approved ? await approved : { status: 0 };
+    const devs = ((await call('/api/devices', U)).data.devices || []).filter((d) => /PGM Setup/.test(d.name || '') || d.client === 'pgm-setup');
+    check('R776', 'without a stamp PGM Setup takes the hub\'s address and signs in with a device code (the person approves it on the page), then makes its own install code and installs; when it ends its sign-in is given back (no PGM Setup device left in the person\'s list)',
+      ap.status === 200 && run5.status === 0 && /Signed in as t-user/.test(run5.out) && fs.existsSync(path.join(home5, '.local', 'bin', 'jcodepgm')) && devs.length === 0,
+      `approve ${ap.status} · exit ${run5.status} · installed ${fs.existsSync(path.join(home5, '.local', 'bin', 'jcodepgm'))} · devices left ${devs.length} · ${run5.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R777
+    const hubLog = fs.existsSync(path.join(SCRATCH, 'hub.log')) ? fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8') : '';
+    const all = outputs.join('\n');
+    check('R777', 'no install code (and no token) is ever printed by PGM Setup or written to the hub\'s log, stamped downloads included',
+      codes.every((c) => c && !all.includes(c) && !hubLog.includes(c)) && !/[0-9a-f]{64}/.test(all.replace(/sha256 checked: [0-9a-f]{64}/g, '').replace(/got [0-9a-f]{64}, expected [0-9a-f]{64}/g, '')),
+      `in output ${codes.filter((c) => all.includes(c)).length} · in log ${codes.filter((c) => hubLog.includes(c)).length}`);
+    // R778: the page's button, run with a stand-in page
+    const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const src = (html.match(/\nfunction installerBtns\(product, os\) \{[\s\S]*?\n\}\n/) || [''])[0];
+    const runBtn = async (avail, os) => {
+      const seen = { asked: '', href: '', texts: [], ghost: [] };
+      const el = (tag) => { const e = { tag, children: [], style: {}, dataset: {}, hidden: false, disabled: false, className: '', title: '', rel: '', href: '', _t: '', append(...c) { this.children.push(...c); }, remove() {}, click() { seen.href = this.href; }, get textContent() { return this._t + this.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { this._t = t; this.children = []; } }; return e; };
+      const ctx = { document: { createElement: el, createTextNode: (t) => ({ textContent: t }), body: { append() {} } }, ic: () => ({ textContent: '' }), JSON, Math, encodeURIComponent, Array, base: 'https://hub.example', dlSetup: avail,
+        json: async (u, o) => { seen.asked = u + ' ' + ((o || {}).body || ''); return { code: 'c0de', expiresIn: 600 }; } };
+      try { require('vm').runInNewContext(src.replace(/^\nfunction/, '\nvar F = function') + '\nthis.F = F;', ctx); const w = ctx.F('jcode-pgm', os); const btns = w.children.filter((c) => c.tag === 'button'); seen.texts = btns.map((b) => b.textContent); seen.ghost = btns.map((b) => b.className); seen.hidden = w.hidden; if (btns[0]) await btns[0].onclick(); seen.note = (w.children.find((c) => c.tag === 'div') || {}).textContent; } catch (e) { seen.err = e.message; }
+      return seen;
+    };
+    const w = await runBtn(['Windows', 'Linux'], 'Windows'), l = await runBtn(['Windows', 'Linux'], 'Linux'), none = await runBtn([], 'Linux');
+    check('R778', 'the Download panel offers "Download installer (Windows / Linux)" first for Jcode PGM, Jcode PGM Desktop, the AI host and the VibeRoller app (this computer\'s system as the main button): it asks the hub for an install code for that product and downloads /install/<code>/setup for that system; a hub without PGM Setup shows none, and the copy-command box stays',
+      /installerBtns\(j\.product\.product, mine\)/.test(html) && /installerBtns\(group === 'native' \? 'vr-app' : 'ai-host', os\)/.test(html) && /installCmdBox\('ai-host', os\)/.test(html)
+      && JSON.stringify(w.texts) === '["Download installer (Windows)","Download installer (Linux)"]' && w.ghost[0] === '' && w.ghost[1] === 'ghost' && w.asked === '/api/install/code {"product":"jcode-pgm"}' && w.href === 'https://hub.example/install/c0de/setup?os=windows' && /works once/.test(w.note || '')
+      && l.texts[0] === 'Download installer (Linux)' && l.href === 'https://hub.example/install/c0de/setup?os=linux' && /chmod \+x/.test(l.note || '') && none.texts.length === 0 && none.hidden === true,
+      `windows ${JSON.stringify(w.texts)} ${w.href} ${w.err || ''} · linux ${l.href} ${l.err || ''} · none ${none.texts.length} hidden ${none.hidden}`);
+    // R779: the logic under the window, unit-tested (trailer round trip, places per system, exact uninstall, archives, sums)
+    const home9 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+    const ut = spawnSync('cargo', ['test', '--release', '-q', '-p', 'pgm-dist-internal', '-p', 'vr-setup'], { cwd: path.join(MILLS, 'native'), env: { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home9, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home9, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public /* as buildNative builds: nothing rebuilt for it */, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() }, encoding: 'utf8', timeout: 1200000 });
+    const passed = [...String(ut.stdout).matchAll(/test result: ok\. (\d+) passed/g)].reduce((a, m) => a + Number(m[1]), 0);
+    check('R779', 'the setup logic\'s unit tests pass (pgm-dist-internal: the stamp round trip, where each product goes per system, uninstall removing exactly what was installed, the zip / tar.gz reader refusing paths outside, SHA256SUMS; vr-setup: its arguments)',
+      ut.status === 0 && passed >= 15, `exit ${ut.status} · ${passed} passed · ${String(ut.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
+  } finally {
+    FAKE_JCODE.tampered = null;
+    try { fs.rmSync(served, { force: true }); } catch {}
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  }
+}
 function reTestCleanup() {
   if (!RE_T.ok) return;
   for (const prefix of [RE_T.prefix, RE_T.prefix.replace('pgm-re-', 'pgm-mcp-')]) { // the RE copies, the MCP connectors' (T-412)
@@ -1683,6 +1817,7 @@ async function run() {
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
   if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
+  if (process.argv.includes('--only-r770') && RUST_HUB) await setupChecks(U); // development: just R770 to R779 (with --stop-after R779)
   if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -7536,6 +7671,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
   await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
   await installChecks(U); // R720-R727: one-command installs and updates with a single-use install code
+  await setupChecks(U); // R770-R779: PGM Setup, the native installer (T-454), the real binary in text mode
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
