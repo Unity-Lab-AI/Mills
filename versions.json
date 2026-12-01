@@ -1,5 +1,5 @@
 {
-  "project": "5.88.0",
+  "project": "5.89.0",
   "modules": {
     "bridge/ai-node.js": "3.4.2",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -16,7 +16,7 @@
     "bridge/forgejo.js": "1.1.0",
     "bridge/guild-perms.js": "1.1.1",
     "bridge/guilds.js": "1.1.1",
-    "bridge/handoff.js": "1.2.6",
+    "bridge/handoff.js": "1.2.7",
     "bridge/host-relay.js": "1.0.1",
     "bridge/linux-accounts.js": "1.0.0",
     "bridge/master-logins.js": "1.0.0",
@@ -26,7 +26,7 @@
     "bridge/pc-tools-mcp.js": "1.0.3",
     "bridge/presence.js": "1.0.0",
     "bridge/providers.js": "1.4.0",
-    "bridge/restart.js": "1.0.0",
+    "bridge/restart.js": "1.0.1",
     "bridge/run.js": "1.6.1",
     "bridge/server.js": "4.3.6",
     "bridge/set-password.js": "1.0.0",
@@ -57,7 +57,7 @@
     "web/guild-settings.js": "1.1.2",
     "web/guilds.js": "1.2.0",
     "web/hyperwork.js": "1.0.0",
-    "web/index.html": "1.60.0",
+    "web/index.html": "1.61.0",
     "web/library.js": "1.2.0",
     "web/localai.js": "1.0.1",
     "web/machines.js": "1.0.0",

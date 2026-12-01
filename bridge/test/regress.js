@@ -4316,6 +4316,14 @@ async function run() {
       packed.length >= 20 && packed.includes('Rules') && !!refuseLine && tarOk && /accepted/.test(good.stdout) && /refusing/.test(bad.stdout) && !/accepted/.test(bad.stdout),
       `packs ${packed.length} paths; data archive: ${(good.stdout || '').trim().split('\n').pop()}; code archive: ${(bad.stdout || '').trim().slice(0, 60)}`);
   }
+  { // R743 (5.89.0): the handoff to the server (bridge/handoff.js) moves the same data paths deploy/pack-data does, so a
+    // handed-off hub keeps its rules, its signing key and its release key (the docs pass found three of them missing)
+    const packList = (((/for p in ([^;]+); do/.exec(packSh) || [])[1]) || '').trim().split(/\s+/).filter(Boolean).sort();
+    let handoff = []; try { handoff = require(path.join(BRIDGE, 'handoff.js')).DATA.slice().sort(); } catch (e) { handoff = [String(e.message)]; }
+    const missing = packList.filter((p) => !handoff.includes(p)), extra = handoff.filter((p) => !packList.includes(p));
+    check('R743', 'the handoff to the server moves every data path deploy/pack-data packs (Rules, the hub signing key and the release key too), and nothing else',
+      packList.length >= 20 && !missing.length && !extra.length, `pack-data ${packList.length} paths; handoff missing: ${missing.join(',') || '-'}; extra: ${extra.join(',') || '-'}`);
+  }
   if (!process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), hostTool = fs.readFileSync(path.join(BRIDGE, 'host-tools', 'HostTool.cs'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
