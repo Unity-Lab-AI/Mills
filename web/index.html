@@ -6212,6 +6212,7 @@ async function renderDownloads() {
     for (const it of mine) row.append(mk(it));
     if (!mine.length && os !== 'your computer') { const n = document.createElement('div'); n.className = 'status'; n.textContent = 'No ' + os + ' build of this on the hub' + (os === 'macOS' || os === 'Android' ? ' (builds are for Windows and Linux)' : ' yet') + '.'; row.append(n); }
     if (mine.length || os !== 'your computer') sec.append(row);
+    if (group === 'native-host') sec.append(installCmdBox('ai-host', os));
     if (others.length) {
       const det = document.createElement('details'); det.open = !mine.length;
       const sm = document.createElement('summary'); sm.textContent = mine.length ? 'Other platforms' : 'Platforms available'; det.append(sm);
@@ -6238,6 +6239,41 @@ function dlReleasePlan(c, mine) {
       mine: files.filter((a) => a.platform === mine), others: files.filter((a) => a.platform !== mine), older: rel.slice(1) });
   }
   return out;
+}
+// One-command install / update: the hub makes a single-use install code for this person and product (10 minutes,
+// used up when the script finishes) and answers both commands; the one for this platform goes to the clipboard.
+function installCmdBox(product, os) {
+  const wrap = document.createElement('div'); wrap.className = 'dlInstall';
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost';
+  b.append(ic('copy', 'lead'), document.createTextNode('Copy install / update command'));
+  b.title = 'One command that installs this, or updates the one you have, with your VibeRoller sign-in: no files to download by hand';
+  const out = document.createElement('div'); out.className = 'status'; out.hidden = true;
+  const copy = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await json('/api/install/code', { method: 'POST', body: JSON.stringify({ product }) });
+      const c = (r && r.commands) || {};
+      out.textContent = ''; out.hidden = false;
+      const mineKey = os === 'Windows' ? 'windows' : 'linux';
+      for (const [k, name, where] of [['linux', 'Linux', 'a terminal'], ['windows', 'Windows', 'PowerShell or a Command Prompt']]) {
+        if (!c[k]) continue;
+        const row = document.createElement('div'); row.className = 'row';
+        const lab = document.createElement('span'); lab.textContent = name + ' (paste into ' + where + '):';
+        const code = document.createElement('code'); code.textContent = c[k]; code.style.userSelect = 'all'; code.style.wordBreak = 'break-all';
+        const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'ghost'; cb.textContent = 'Copy';
+        cb.onclick = async () => { cb.textContent = (await copy(c[k])) ? 'Copied' : 'Select it and copy'; };
+        row.append(lab, code, cb); out.append(row);
+      }
+      const copied = c[mineKey] ? await copy(c[mineKey]) : false;
+      const n = document.createElement('div');
+      n.textContent = (copied ? 'The ' + (mineKey === 'windows' ? 'Windows' : 'Linux') + ' command is on your clipboard. ' : '') + 'It works once, for ' + Math.round((r.expiresIn || 600) / 60) + ' minutes, and only on your own computer: do not share it.';
+      out.append(n);
+    } catch (e) { out.hidden = false; out.textContent = e.message; }
+    b.disabled = false;
+  };
+  wrap.append(b, out);
+  return wrap;
 }
 // Products (T-250): every product and version the team has released, through the hub (the hub holds the Forgejo token).
 // This person's platform first; kept apart from the app's own platform detection.
@@ -6298,6 +6334,7 @@ async function renderProducts(box, note) {
     for (const a of j.mine) row.append(fileBtn(j.product, j.latest, a));
     if (!j.mine.length) { const n = document.createElement('div'); n.className = 'status'; n.textContent = 'No ' + (mine || 'build for this platform') + (mine ? ' build of this version' : '') + (mine === 'macOS' || mine === 'Android' ? ' (builds are for Windows and Linux)' : '') + '.'; row.append(n); }
     card.append(row);
+    if (j.product.product === 'jcode-pgm' || j.product.product === 'jcode-pgm-desktop') card.append(installCmdBox(j.product.product, mine));
     if (j.others.length) {
       const det = document.createElement('details'); det.open = !j.mine.length;
       const sm = document.createElement('summary'); sm.textContent = j.mine.length ? 'Other platforms' : 'Platforms available'; det.append(sm);

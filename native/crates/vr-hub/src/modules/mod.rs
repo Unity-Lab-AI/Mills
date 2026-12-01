@@ -25,6 +25,7 @@ pub mod chat;
 pub mod connectors;
 pub mod downloads;
 pub mod releases;
+pub mod install;
 pub mod downloads_text;
 pub mod files;
 pub mod forgejo;
@@ -113,6 +114,8 @@ pub struct Modules {
     pub build: site::Build,
     pub downloads: downloads::Downloads,
     pub releases: releases::Releases,
+    /// one-command installs and updates: the single-use install codes (hashed, in memory)
+    pub install: install::Install,
     pub gateway: gateway::Gateway,
     pub re: Arc<re::Re>,
     /// MCP connectors (T-412): a person's or a team's own MCP server for AI sites
@@ -144,7 +147,7 @@ impl Modules {
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
         let work = Arc::new(work::Work::new(root, cfg));
         let knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
-        Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
+        Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), install: Default::default(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
             rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
             files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
@@ -542,6 +545,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
         let body = pgm_core_internal::obs::prometheus().into_bytes();
         return Routed::Answer(hyper::Response::builder().status(200).header("content-type", "text/plain; version=0.0.4").header("cache-control", "no-store").body(crate::front::full(body)).expect("response"));
     }
+    // one-command installs and updates: the scripts and their files, with a single-use install code as the only proof
+    if let Some(rest) = p.strip_prefix("/install/") { return install::public(hub, r, rest).await; }
     if !p.starts_with("/api/") { return if r.method == hyper::Method::GET && !p.starts_with("/internal/") { site::page(hub, p) } else { Routed::Pass(vec![]) }; }
     // that a hub is here (and, from this machine, its process, whether it is busy, its version): this hub's own (4.0.0)
     if p == "/api/status" && r.method == hyper::Method::GET { return answer(200, site::status(hub, r)); }
@@ -581,7 +586,7 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     let user = a.session_user(r);
     // a one-time release download link (5.82.5): the browser opens it itself, so it carries no sign-in; the link is the proof
     if p == "/api/releases/file" && r.method == hyper::Method::GET { if let Some(t) = r.param("ticket") { return releases::by_ticket(hub, &t).await; } }
-    if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file") { return answer(401, json!({ "error": "Not signed in." })); }
+    if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file" || p == "/api/install/code") { return answer(401, json!({ "error": "Not signed in." })); }
     // signing out (FR6: this hub's own): the session is gone, the chat sees them leave, their calls and shared Work end
     if p == "/api/logout" && r.method == hyper::Method::POST {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
@@ -673,6 +678,7 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
             if let Some(x) = gateway::admin(hub, r, &acc) { return x; } // the admin's gateway products
             if let Some(x) = downloads::route(hub, r, &acc.username) { return x; } // the Download panel
             if let Some(x) = releases::route(hub, r, &acc.username).await { return x; } // the products' releases (T-250): as the person when the hub has no token
+            if let Some(x) = install::route(hub, r, &acc.username).await { return x; } // a single-use install code for one product
             if p == "/api/admin/unity-tools" && r.method == hyper::Method::POST { // AI Admin switches Unity's own-computer tools for one account
                 if let Some(x) = siteadmin::need(hub, u, pgm_identity_internal::siteroles::MANAGE_AI) { return x; }
                 let b = r.json();

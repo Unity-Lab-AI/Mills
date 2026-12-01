@@ -31,7 +31,7 @@ fn token(hub: &Hub) -> String {
 }
 fn safe_repo(r: &str) -> bool { let mut p = r.split('/'); let (a, b, c) = (p.next(), p.next(), p.next()); c.is_none() && [a, b].iter().all(|x| x.map(|s| !s.is_empty() && s != "." && s != ".." && s.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))).unwrap_or(false)) }
 /// [(product, repo, label)] from config "releases", else the four products.
-fn products(hub: &Hub) -> Vec<(String, String, String)> {
+pub(crate) fn products(hub: &Hub) -> Vec<(String, String, String)> {
     let from_cfg: Vec<(String, String, String)> = hub.cfg.get("releases").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| {
         let (p, r) = (x["product"].as_str()?, x["repo"].as_str()?);
         if p.is_empty() || !safe_repo(r) { return None; }
@@ -72,8 +72,8 @@ fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"
 /// person's from Settings → My Forgejo (bridge/forgejo-users.json). A repo the first cannot see is asked again with the
 /// next: live and dev had no hub token (2026-11-23), and a hub token may not reach every repo (R680)
 #[derive(Clone)]
-struct Who { hub: String, person: Option<(String, String)> }
-fn who(hub: &Hub, user: &str) -> Who {
+pub(crate) struct Who { hub: String, person: Option<(String, String)> }
+pub(crate) fn who(hub: &Hub, user: &str) -> Who {
     let rec = std::fs::read_to_string(hub.root.join("forgejo-users.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["users"][user].clone()).unwrap_or(Value::Null);
     let person = rec["token"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| (t.to_string(), rec["login"].as_str().unwrap_or(user).to_string()));
     Who { hub: token(hub), person }
@@ -125,7 +125,7 @@ async fn fetch_one(w: &Who, http: &reqwest::Client, base: &str, product: &str, r
     }).collect()).unwrap_or_default();
     json!({ "product": product, "label": label, "repo": repo, "releases": releases })
 }
-async fn catalogue(hub: &Hub, w: &Who) -> Value {
+pub(crate) async fn catalogue(hub: &Hub, w: &Who) -> Value {
     let key = w.key();
     if let Some((at, v)) = hub.mods.releases.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { if at.elapsed() < TTL { return v.clone(); } }
     let http = vr_core::hub::http_client(Duration::from_secs(10)).expect("http");
@@ -173,15 +173,24 @@ async fn latest(hub: &Hub, r: &Req, w: &Who, product: &str) -> Routed {
     let cat = catalogue(hub, w).await;
     let Some(p) = cat["products"].as_array().and_then(|a| a.iter().find(|x| x["product"] == json!(product))).cloned() else { return answer(404, json!({ "error": "No such product." })) };
     if let Some(e) = p["error"].as_str() { return answer(502, json!({ "error": e })); }
-    let rels = p["releases"].as_array().cloned().unwrap_or_default();
-    let Some(rel) = rels.iter().find(|x| x["prerelease"] != json!(true)).or(rels.first()).cloned() else { return answer(404, json!({ "error": "No releases yet." })) };
-    let public = hub.mods.public_url(&hub.cfg).trim_end_matches('/').to_string();
-    let host = r.header("host").unwrap_or("").to_string();
-    let public_host = public.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
-    let origin = if host.is_empty() || host.eq_ignore_ascii_case(public_host) { public.clone() } else { format!("http://{host}") };
+    let Some(rel) = newest(&p) else { return answer(404, json!({ "error": "No releases yet." })) };
+    let origin = origin(hub, r);
     let tag = rel["version"].as_str().unwrap_or("").to_string();
     let assets: Vec<Value> = rel["assets"].as_array().map(|a| a.iter().map(|x| { let n = x["name"].as_str().unwrap_or(""); json!({ "name": n, "size": x["size"], "browser_download_url": format!("{origin}/api/releases/file?product={}&tag={}&asset={}", enc(product), enc(&tag), enc(n)) }) }).collect()).unwrap_or_default();
     answer(200, json!({ "tag_name": tag, "name": rel["name"], "html_url": "", "published_at": rel["date"], "target_commitish": "", "prerelease": rel["prerelease"], "body": rel["notes"], "assets": assets }))
+}
+/// A product's newest release that is not a pre-release (the newest of all when every one is), from its catalogue entry
+pub(crate) fn newest(p: &Value) -> Option<Value> {
+    let rels = p["releases"].as_array()?;
+    rels.iter().find(|x| x["prerelease"] != json!(true)).or(rels.first()).cloned()
+}
+/// This hub's address as the caller reached it: the public one, or (a hub reached as 127.0.0.1 or by another name)
+/// http://<the Host it named>, so a sign-in or an install code goes back to the same hub
+pub(crate) fn origin(hub: &Hub, r: &Req) -> String {
+    let public = hub.mods.public_url(&hub.cfg).trim_end_matches('/').to_string();
+    let host = r.header("host").unwrap_or("").to_string();
+    let public_host = public.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+    if host.is_empty() || host.eq_ignore_ascii_case(public_host) { public } else { format!("http://{host}") }
 }
 /// GET /api/releases/file?ticket=: the browser's download, with no sign-in of its own; the link is used up by it
 pub async fn by_ticket(hub: &Hub, id: &str) -> Routed {
@@ -197,7 +206,7 @@ async fn listed(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Op
         .and_then(|p| p["releases"].as_array().and_then(|rs| rs.iter().find(|x| x["version"] == json!(tag))).map(|rel| (p["repo"].as_str().unwrap_or("").to_string(), rel["assets"].as_array().map(|a| a.iter().any(|x| x["name"] == json!(asset))).unwrap_or(false))));
     match found { Some((repo, true)) => Some(repo), _ => None }
 }
-async fn file(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Routed {
+pub(crate) async fn file(hub: &Hub, w: &Who, product: &str, tag: &str, asset: &str) -> Routed {
     let Some(repo) = listed(hub, w, product, tag, asset).await else { return answer(404, json!({ "error": "No such file in that release." })) };
     let (tag, asset) = (tag.to_string(), asset.to_string());
     let url = format!("{}/{repo}/releases/download/{}/{}", base(hub), enc(&tag), enc(&asset));

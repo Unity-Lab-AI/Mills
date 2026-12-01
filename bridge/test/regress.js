@@ -327,6 +327,14 @@ const fakeAnt = { calls: [], hangClosed: 0, hangOpened: 0, stream: '', json: '' 
 const R575_KEY = 'sk-ant-r575aaaaaaaaaaaaaaaaaaaaaaaa'; // the Anthropic API-key provider's own key: the upstream accepts nothing else
 const fakeOaiTools = [];// R346: the bodies the fake OpenAI endpoint got that carried tools or tool messages
 const FAKE_ASSET = Buffer.from(Array.from({ length: 300000 }, (_, i) => (i * 7 + 3) % 251)); // T-250: a release file of 300 KB
+// R720-R726: a fake Jcode PGM release: a "binary" that is a tiny script saying its version, its Windows twin, SHA256SUMS
+// (tampered: what the fake Forgejo serves instead of the Linux binary while R725 runs)
+const FAKE_JCODE = (() => {
+  const files = { 'jcodepgm-linux-x86_64': Buffer.from('#!/bin/sh\necho "jcodepgm 1.9.3 (fake)"\n'), 'jcodepgm-windows-x86_64.exe': Buffer.from('MZ fake jcodepgm.exe') };
+  const h = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+  files.SHA256SUMS = Buffer.from(Object.entries(files).map(([n, b]) => `${h(b)}  ${n}\n`).join(''));
+  return { files, sha: h, tampered: null };
+})();
 let fakeSawPhoto = false;
 const fakeGifQueries = [];
 let fakeOllamaNoBrain = false; // R473: the brain is gone from /api/tags (a chat model and an embedder stay); "MODEL?" answers with the model asked for
@@ -384,7 +392,7 @@ function startFakeOllama() {
         return;
       }
       // T-250: a fake Forgejo release API (a private repo: only with the hub's token) and the asset download
-      if ((req.url.startsWith('/api/v1/repos/UnityAILab/') && /\/releases(\?|$)/.test(req.url)) || /^\/UnityAILab\/fake-(prod|mine)\/releases\/download\//.test(req.url)) {
+      if ((req.url.startsWith('/api/v1/repos/UnityAILab/') && /\/releases(\?|$)/.test(req.url)) || /^\/UnityAILab\/fake-(prod|mine|jcode)\/releases\/download\//.test(req.url)) {
         fakeForgejo.relCalls.push({ url: req.url, auth: req.headers.authorization || '' });
         // R680: fake-mine is a private repo the hub's token cannot see, only the person tuser-fj (their own token) can
         if (/\/fake-mine\//.test(req.url)) {
@@ -399,6 +407,12 @@ function startFakeOllama() {
           { tag_name: 'v1.0.0', name: 'One', draft: false, prerelease: false, published_at: '2026-10-01T10:00:00Z', body: 'First', assets: [{ name: 'fake-prod-macos-arm64.dmg', size: 3 }] },
           { tag_name: 'v0.0.1-draft', name: 'Draft', draft: true, assets: [] }]);
         if (req.url === '/UnityAILab/fake-prod/releases/download/v2.0.0/fake-prod-windows-x86_64.zip') { res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': FAKE_ASSET.length }); return res.end(FAKE_ASSET); }
+        // R720-R726: a Jcode PGM release (product jcode-pgm here): a newer pre-release (not installed), the binaries and SHA256SUMS
+        if (req.url.startsWith('/api/v1/repos/UnityAILab/fake-jcode/')) return j([
+          { tag_name: 'v1.9.4-rc1', name: 'rc', draft: false, prerelease: true, published_at: '2026-11-30T10:00:00Z', body: '', assets: [{ name: 'jcodepgm-linux-x86_64', size: 1 }] },
+          { tag_name: 'v1.9.3', name: 'v1.9.3', draft: false, prerelease: false, published_at: '2026-11-29T10:00:00Z', body: 'Jcode', assets: Object.entries(FAKE_JCODE.files).map(([name, b]) => ({ name, size: b.length })) }]);
+        const jf = (req.url.match(/^\/UnityAILab\/fake-jcode\/releases\/download\/v1\.9\.3\/([^/?]+)$/) || [])[1];
+        if (jf && FAKE_JCODE.files[jf]) { const b = jf === 'jcodepgm-linux-x86_64' && FAKE_JCODE.tampered ? FAKE_JCODE.tampered : FAKE_JCODE.files[jf]; res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': b.length }); return res.end(b); }
         res.writeHead(404); return res.end('{}');
       }
       // fake image engine on the same port: a 1x1 PNG for any prompt; the prompt is kept for checks
@@ -585,7 +599,7 @@ async function setup() {
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }], aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -1212,6 +1226,100 @@ async function releasesChecks(U, A) {
       `latest ${lat.status} ${JSON.stringify(lat.data).slice(0, 240)} · file ${dr && dr.status} same ${dbytes.equals(FAKE_ASSET)} · signed out file ${dAnon} latest ${latAnon.status} · unknown ${latNone.status}`);
   } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download'], ['R687', 'Jcode PGM updates through the sign-in']]) skip(id, what, '--rust-hub only');
 }
+// R720 to R727: one-command installs and updates (a single-use install code, the scripts, the files through it)
+async function installChecks(U) {
+  const ids = [['R720', 'install code: minted signed in only'], ['R721', 'the install scripts'], ['R722', 'only its product\'s files'], ['R723', 'unknown / expired codes refused'], ['R724', 'the code never in the hub log'], ['R725', 'the script installs Jcode PGM'], ['R726', 'a bad checksum installs nothing'], ['R727', 'the page\'s copy-command button']];
+  if (!RUST_HUB) { for (const [id, what] of ids) skip(id, what, '--rust-hub only'); return; }
+  const raw = async (p, hdr = {}, method = 'GET') => { try { const r = await fetch(H + p, { method, headers: hdr }); const buf = Buffer.from(await r.arrayBuffer()); return { status: r.status, buf, text: buf.toString(), type: r.headers.get('content-type') || '' }; } catch (e) { return { status: 0, buf: Buffer.alloc(0), text: e.message, type: '' }; } };
+  const mint = (tok, product = 'jcode-pgm') => call('/api/install/code', tok, { product });
+  const F = FAKE_JCODE.files;
+  // R720
+  const s = {};
+  s.anon = await mint(null); s.other = await mint(U, 'fake-prod'); s.m = await mint(U);
+  const code = (s.m.data || {}).code || '', cmds = (s.m.data || {}).commands || {};
+  check('R720', 'a signed-in person gets a single-use install code for one product (48 hex characters, 8 s here, 10 minutes by default) with the Linux command (curl … .sh | sh) and the Windows one (irm … .ps1 | iex) on this hub; signed out is 401, a product that cannot be installed this way is 404',
+    s.anon.status === 401 && s.other.status === 404 && s.m.status === 200 && /^[0-9a-f]{48}$/.test(code) && s.m.data.expiresIn === 8 && s.m.data.product === 'jcode-pgm'
+    && cmds.linux === `curl -fsSL '${H}/install/${code}.sh' | sh` && cmds.windows === `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '${H}/install/${code}.ps1' | iex"`,
+    `signed out ${s.anon.status} · fake-prod ${s.other.status} · mint ${s.m.status} ${JSON.stringify(s.m.data).slice(0, 300)}`);
+  // R721
+  const sh = await raw(`/install/${code}.sh`), ps = await raw(`/install/${code}.ps1`);
+  const line = (t, k) => (t.match(new RegExp('^' + k + "='([^']*)'$", 'm')) || [])[1];
+  check('R721', 'the install script comes without a sign-in (the code is the proof) as text, with this hub\'s address, that code, the product and its newest version that is not a pre-release filled in: the .sh with the Linux binary and SHA256SUMS, the .ps1 with the Windows .exe; no placeholder is left',
+    sh.status === 200 && /^text\/plain/.test(sh.type) && sh.text.startsWith('#!/bin/sh') && line(sh.text, 'HUB') === H && line(sh.text, 'CODE') === code && line(sh.text, 'PRODUCT') === 'jcode-pgm' && line(sh.text, 'TAG') === 'v1.9.3' && line(sh.text, 'ASSET') === 'jcodepgm-linux-x86_64' && line(sh.text, 'SUMS') === 'SHA256SUMS' && !/__VR_/.test(sh.text)
+    && ps.status === 200 && ps.text.includes(`$Hub = '${H}'`) && ps.text.includes(`$Code = '${code}'`) && ps.text.includes(`$Asset = 'jcodepgm-windows-x86_64.exe'`) && ps.text.includes(`$Tag = 'v1.9.3'`) && !/__VR_/.test(ps.text),
+    `sh ${sh.status} ${sh.type} hub ${line(sh.text, 'HUB')} tag ${line(sh.text, 'TAG')} asset ${line(sh.text, 'ASSET')} sums ${line(sh.text, 'SUMS')} · ps1 ${ps.status} ${(ps.text.match(/\$Asset = '[^']*'/) || [''])[0]}`);
+  // R722
+  const mark = fakeForgejo.relCalls.length;
+  const byHeader = await raw('/install/file?asset=jcodepgm-linux-x86_64', { 'x-vr-install-code': code }), byPath = await raw(`/install/${code}/file?asset=SHA256SUMS`);
+  const otherProd = await raw('/install/file?asset=fake-prod-windows-x86_64.zip', { 'x-vr-install-code': code }), trick = await raw('/install/file?asset=..%2F..%2Fetc%2Fpasswd', { 'x-vr-install-code': code });
+  const noCode = await raw('/install/file?asset=jcodepgm-linux-x86_64'), apiFile = await raw('/api/releases/file?product=jcode-pgm&tag=v1.9.3&asset=jcodepgm-linux-x86_64', { 'x-vr-install-code': code });
+  const asked = fakeForgejo.relCalls.slice(mark).map((c) => c.url);
+  check('R722', 'with the code (in the X-VR-Install-Code header or in the path) the hub streams that product\'s files of that version with exactly their bytes; another product\'s file, a path trick or no code is refused (404) and Forgejo is never asked for them; the code is no sign-in for anything else (/api/releases/file stays 401)',
+    byHeader.status === 200 && byHeader.buf.equals(F['jcodepgm-linux-x86_64']) && byPath.status === 200 && byPath.buf.equals(F.SHA256SUMS) && otherProd.status === 404 && trick.status === 404 && noCode.status === 404 && apiFile.status === 401
+    && !asked.some((u) => /fake-prod|passwd/.test(u)),
+    `header ${byHeader.status} same ${byHeader.buf.equals(F['jcodepgm-linux-x86_64'])} · path ${byPath.status} · other product ${otherProd.status} · trick ${trick.status} · no code ${noCode.status} · /api/releases/file ${apiFile.status} · Forgejo asked ${asked.join(' ')}`);
+  // R725: the real script, in a temp HOME (Linux: sh; Windows: the .ps1 in Windows PowerShell, LOCALAPPDATA in a temp folder)
+  const runIt = (cmd, args, env) => new Promise((res) => { const p = spawn(cmd, args, { env, windowsHide: true }); let out = '', err = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; }); const t = setTimeout(() => p.kill(), 60000); p.on('error', (e) => { err += e.message; }); p.on('close', (c) => { clearTimeout(t); res({ status: c, out, err }); }); });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'r725-home-'));
+  const runOne = (c) => WIN
+    ? runIt('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm '${H}/install/${c}.ps1' | iex`], { ...process.env, LOCALAPPDATA: home, APPDATA: home, VR_NO_PATH: '1' })
+    : runIt('sh', ['-c', `curl -fsSL '${H}/install/${c}.sh' | sh`], { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: os.tmpdir() });
+  const landed = WIN ? path.join(home, 'Programs', 'JcodePGM', 'jcodepgm.exe') : path.join(home, '.local', 'bin', 'jcodepgm');
+  const want = WIN ? F['jcodepgm-windows-x86_64.exe'] : F['jcodepgm-linux-x86_64'];
+  const c1 = ((await mint(U)).data || {}).code || ''; // a fresh code: the run has the code's whole life
+  const run = await runOne(c1);
+  const got = fs.existsSync(landed) ? fs.readFileSync(landed) : Buffer.alloc(0);
+  const after = { sh: (await raw(`/install/${c1}.sh`)).status, file: (await raw('/install/file?asset=SHA256SUMS', { 'x-vr-install-code': c1 })).status };
+  check('R725', 'the copied command really installs it: run against this hub in an empty home folder it downloads the binary and SHA256SUMS with the code, checks the sha256, puts it in place (Linux: ~/.local/bin/jcodepgm, executable, and runs jcodepgm --version; Windows: %LOCALAPPDATA%\\Programs\\JcodePGM\\jcodepgm.exe) and tells the hub it is done, after which the code is used up (410)',
+    run.status === 0 && FAKE_JCODE.sha(got) === FAKE_JCODE.sha(want) && /sha256 checked/.test(run.out + run.err) && (WIN || (fs.existsSync(landed) && (fs.statSync(landed).mode & 0o111) !== 0 && /jcodepgm 1\.9\.3 \(fake\)/.test(run.out))) && after.sh === 410 && after.file === 410,
+    `exit ${run.status} · landed ${got.length} B sha ok ${FAKE_JCODE.sha(got) === FAKE_JCODE.sha(want)} · after done ${after.sh}/${after.file} · ${(run.out + run.err).replace(/\s+/g, ' ').replace(/#+ ?100\.0%/g, '').slice(-400)}`);
+  // R726: a binary that does not match SHA256SUMS is not installed, and the code stays for another try
+  const m2 = await mint(U), c2 = (m2.data || {}).code || '';
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'r726-home-'));
+  FAKE_JCODE.tampered = Buffer.from('#!/bin/sh\necho "not the release"\n');
+  const run2 = await (WIN
+    ? runIt('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm '${H}/install/${c2}.ps1' | iex`], { ...process.env, LOCALAPPDATA: home2, APPDATA: home2, VR_NO_PATH: '1' })
+    : runIt('sh', ['-c', `curl -fsSL '${H}/install/${c2}.sh' | sh`], { PATH: '/usr/bin:/bin', HOME: home2, TMPDIR: os.tmpdir() }));
+  FAKE_JCODE.tampered = null;
+  const landed2 = WIN ? path.join(home2, 'Programs', 'JcodePGM', 'jcodepgm.exe') : path.join(home2, '.local', 'bin', 'jcodepgm');
+  const alive2 = (await raw(`/install/${c2}.sh`)).status;
+  check('R726', 'a download that does not match the release\'s SHA256SUMS is never installed: the script stops saying it failed its sha256 check (Linux with a non-zero exit), nothing is put in place, and the code is not used up (the same command can be tried again within its time)',
+    (WIN || run2.status !== 0) && /failed its sha256 check/.test(run2.out + run2.err) && !fs.existsSync(landed2) && alive2 === 200,
+    `exit ${run2.status} · installed ${fs.existsSync(landed2)} · code ${alive2} · ${(run2.out + run2.err).replace(/\s+/g, ' ').replace(/#+ ?100\.0%/g, '').slice(-300)}`);
+  // R723: unknown, junk and expired codes
+  const unk = 'b'.repeat(48);
+  s.unknown = [(await raw(`/install/${unk}.sh`)).status, (await raw(`/install/${unk}.ps1`)).status, (await raw('/install/file?asset=SHA256SUMS', { 'x-vr-install-code': unk })).status, (await raw(`/install/${unk}/done`, {}, 'POST')).status];
+  s.junk = [(await raw('/install/x.sh')).status, (await raw(`/install/${unk}/other`)).status, (await raw(`/install/${unk}.exe`)).status];
+  const m3 = await mint(U), c3 = (m3.data || {}).code || '';
+  await sleep(8500);
+  s.expired = [(await raw(`/install/${c3}.sh`)).status, (await raw('/install/file?asset=jcodepgm-linux-x86_64', { 'x-vr-install-code': c3 })).status, (await raw(`/install/${c2}.sh`)).status];
+  check('R723', 'an unknown or made-up install code gets nothing (404 for the scripts, the files and done), and a code past its time is refused with 410 (its script and its files alike)',
+    s.unknown.every((x) => x === 404) && s.junk.every((x) => x === 404) && s.expired.every((x) => x === 410),
+    `unknown ${s.unknown.join('/')} · junk ${s.junk.join('/')} · expired ${s.expired.join('/')}`);
+  // R724
+  const hubLog = fs.existsSync(path.join(SCRATCH, 'hub.log')) ? fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8') : '';
+  check('R724', 'an install code is never written to the hub\'s log (only who made one for which product), and the scripts send it in a header rather than in a file\'s address',
+    !!code && !hubLog.includes(code) && !hubLog.includes(c1) && !hubLog.includes(c2) && !hubLog.includes(c3) && /made an install code for jcode-pgm/.test(hubLog) && /X-VR-Install-Code: \$CODE/.test(sh.text) && !/install\/\$CODE\/file/.test(sh.text) && /'X-VR-Install-Code' = \$Code/.test(ps.text),
+    `log has a code ${[code, c1, c2, c3].some((c) => c && hubLog.includes(c))} · log line ${/made an install code/.test(hubLog)} · header in sh ${/X-VR-Install-Code: \$CODE/.test(sh.text)} ps1 ${/'X-VR-Install-Code' = \$Code/.test(ps.text)}`);
+  // R727: the page's button, run with a stand-in page: it asks for a code for that product and copies this platform's command
+  const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+  const src = (html.match(/\nfunction installCmdBox\(product, os\) \{[\s\S]*?\n\}\n/) || [''])[0];
+  const runBox = async (product, os) => {
+    const seen = { asked: '', clip: '', texts: [] };
+    const el = (tag) => { const e = { tag, children: [], style: {}, dataset: {}, hidden: false, disabled: false, className: '', title: '', _t: '', append(...c) { this.children.push(...c); }, get textContent() { return this._t + this.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { this._t = t; this.children = []; } }; return e; };
+    const ctx = { document: { createElement: el, createTextNode: (t) => ({ textContent: t }) }, ic: () => ({ textContent: '' }), JSON, Math,
+      json: async (u, o) => { seen.asked = u + ' ' + ((o || {}).body || ''); return { code: 'c', expiresIn: 600, commands: { linux: 'LINUX-CMD', windows: 'WIN-CMD' } }; },
+      navigator: { clipboard: { writeText: async (t) => { seen.clip = t; } } } };
+    try { require('vm').runInNewContext(src + '\nthis.F = installCmdBox;', ctx); const box = ctx.F(product, os); const btn = box.children[0]; await btn.onclick(); seen.texts = [btn.textContent, box.children[1].textContent]; seen.hidden = box.children[1].hidden; } catch (e) { seen.err = e.message; }
+    return seen;
+  };
+  const lin = await runBox('jcode-pgm', 'Linux'), win = await runBox('ai-host', 'Windows');
+  check('R727', 'the Download panel has a "Copy install / update command" button for Jcode PGM, Jcode PGM Desktop and the AI host: it asks the hub for an install code for that product, shows the Linux and the Windows command and puts this computer\'s one on the clipboard, saying it works once for 10 minutes',
+    /installCmdBox\(j\.product\.product, mine\)/.test(html) && /'jcode-pgm-desktop'\) card\.append\(installCmdBox/.test(html) && /installCmdBox\('ai-host', os\)/.test(html)
+    && lin.asked === '/api/install/code {"product":"jcode-pgm"}' && lin.clip === 'LINUX-CMD' && /Copy install \/ update command/.test(lin.texts[0]) && /LINUX-CMD/.test(lin.texts[1]) && /WIN-CMD/.test(lin.texts[1]) && /works once, for 10 minutes/.test(lin.texts[1]) && lin.hidden === false
+    && win.asked === '/api/install/code {"product":"ai-host"}' && win.clip === 'WIN-CMD',
+    `linux: ${lin.asked} clip ${lin.clip} ${lin.err || ''} · windows: ${win.asked} clip ${win.clip} ${win.err || ''} · shown ${(lin.texts[1] || '').slice(0, 200)}`);
+}
 function reTestCleanup() {
   if (!RE_T.ok) return;
   for (const prefix of [RE_T.prefix, RE_T.prefix.replace('pgm-re-', 'pgm-mcp-')]) { // the RE copies, the MCP connectors' (T-412)
@@ -1523,6 +1631,7 @@ async function run() {
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
+  if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
   if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
@@ -7177,6 +7286,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       s.hashed && s.page, `hashed ${s.hashed} · page ${s.page}`);
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
   await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
+  await installChecks(U); // R720-R727: one-command installs and updates with a single-use install code
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
