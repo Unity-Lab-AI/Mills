@@ -1493,6 +1493,157 @@
    }
   },
   {
+   "name": "docs_list",
+   "description": "The docs wiki (every project's documentation, in the PsyGraphMedia-Vault under Projects/<P>/docs/): without arguments every project's wiki (project, folder, pages); with project the pages of its wiki (path, title, kind, status, badges: hand-written / generated / mirrored / stub / needs review); with since (a version number) the changes after it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "description": "A project, e.g. VibeRoller"
+     },
+     "since": {
+      "type": "number",
+      "description": "Only the changes after this docs version (each answer says the version)"
+     }
+    }
+   }
+  },
+  {
+   "name": "docs_read",
+   "description": "Read one wiki page whole: its text, its rev (pass it as base when you write it), badges, the repo file it mirrors and the pages that link to it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "The vault path (Projects/VibeRoller/docs/VibeRoller - FAQ.md), or a path inside project's wiki"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_write",
+   "description": "Create or replace a wiki page with the whole text, as a vault commit by \"{USER} · Claude\". For a page that is there, pass the rev docs_read gave as base: when someone changed it since, the write is refused with the current text (merge, then write again). Without base it only creates. Mirrored repo files and generated pages are read-only; never write a secret.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Projects/<P>/docs/…/<P> - <Title>.md, or a path inside project's wiki"
+     },
+     "text": {
+      "type": "string",
+      "description": "The whole page (markdown, with its front-matter)"
+     },
+     "base": {
+      "type": "string",
+      "description": "The rev the page had when you read it (none for a new page)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "docs_delete",
+   "description": "Delete a wiki page (a vault commit; docs_restore brings it back). Only when the person asked.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "base": {
+      "type": "string",
+      "description": "The rev you read (refused when it changed since)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_history",
+   "description": "A wiki page's history, newest first: each commit's rev, author, time, message and action (added, changed, deleted, renamed), deletes included.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many (default 50)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_restore",
+   "description": "Bring an earlier version of a wiki page back, as a new commit: rev names the version (from docs_history); without rev a deleted page comes back as it was before the delete.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "rev": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_search",
+   "description": "Search the docs wikis (by keywords, typos forgiven, and by meaning), best first, each hit with its path and best passage; project narrows it to one wiki.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many hits (default 10)"
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
    "name": "re_start",
    "description": "Start your own throw-away RE container: a fresh copy of the pre-set-up base image (REA, Ghidra, JDK, Frida, LLDB, ADB, process capture), used for reverse engineering, running untrusted samples and risky analysis. Anyone may start one, no approval. At most 3 run at once on the hub; more wait in a queue (state queued, poll re_status). No network unless network is true. Data goes in with re_put (/work/in) and out with re_get (/work/out). It stays until you call re_stop, which deletes it and its files entirely: always stop it when the work is done.",
    "inputSchema": {

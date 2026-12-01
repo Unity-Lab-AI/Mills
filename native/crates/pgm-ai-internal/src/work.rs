@@ -523,6 +523,7 @@ impl Work {
         if self.forgejo_rec(u).map(|r| !s(&r, "token").is_empty()).unwrap_or(false) { parts.push(format!("Forgejo ({}): {name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).", self.forgejo_url())); }
         parts.push("Reverse engineering: re_start gives you a throw-away container with REA and the RE tools; its answer says what to call next. Stop it with re_stop when done.".into());
         parts.push("Team notes (markdown files in folders, shared by everyone): notes_list (with a search), notes_read, notes_write (path like \"plans/next-week.md\"; whole text), notes_delete (only when asked). Good for plans, meeting notes, decisions, how-tos.".into());
+        parts.push("The docs wiki (every project's documentation, in the PsyGraphMedia-Vault under Projects/<P>/docs/; the Docs tile on the homepage): docs_list (the wikis, a project's pages, or changes since a version), docs_read (gives the page's rev), docs_search, docs_write (whole text; pass the rev you read as base, none for a new page; a stale base is refused with the current text), docs_delete, docs_history, docs_restore. Each change is a vault commit by you; mirrored and generated pages are read-only. Document what you change.".into());
         parts.push(format!("Rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): the team laws, this project's rules and {name}'s own rules in this prompt come from there, each with its id ([R-…]). rules_list / rules_read show them (with their history), and the open proposals. When {name} asks you to remember something, sets a rule, corrects how you work, or you learn something the team should keep (a fact, a how-to), propose it with rules_propose (action add / change / remove; kind rule or knowledge; scope team, project or person; a one-line title, the text, why). {name} gets an approve pop-up and may switch its scope; it applies only once a person approves it. Never keep rules in a private memory or a file of your own: nobody else would see them. The rules are in this prompt whole; knowledge is listed by id and title (an index), and the pieces that matter for a message come with it, looked up by VibeRoller (\"[Knowledge looked up for this message …]\": the team's knowledge, the PsyGraphMedia-Vault, the team notes). knowledge_search looks for more in all three, knowledge_read gives a whole document by its id; look things up before you guess."));
         parts.push(format!("The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as \"{name} · Claude\", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about."));
         parts.push(agents_rules(name));
@@ -1291,6 +1292,10 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
             let project = sessions::resolve(&a, &s(b, "session")).and_then(|sx| w.session_wt(&a, &sx).ok()).map(|wd| wd.project).unwrap_or_default();
             return hub.knowledge_tool(&name, &args, &a, &project);
         }
+        if name.starts_with("docs_") { // T-423: the docs wiki in the vault, as "<person> · Claude"
+            let project = sessions::resolve(&a, &s(b, "session")).and_then(|sx| w.session_wt(&a, &sx).ok()).map(|wd| wd.project).unwrap_or_default();
+            return hub.docs_tool(&name, &args, &a, &project).await;
+        }
         match name.as_str() {
             "ask_user" => return w.ask(&a, b, &args).await, // T-245: a question series for the person of the run
             "plan_draft" => return w.plan_draft(&a, b, &args).await, // T-279: the planner's draft; the hub writes it once the person approved
@@ -1990,6 +1995,8 @@ pub fn planner_refusal(which: &str, name: &str, args: &Value) -> String {
     match (which, name) {
         ("pc", _) => format!("Planner mode: PC tools are not available (this session only plans; {name} refused)."),
         ("team", "notes_delete" | "team_channel_create" | "team_group_create") => format!("Planner mode: {name} is not available to a planner session."),
+        // T-423: a planner reads the docs wiki (docs_list, docs_read, docs_history, docs_search) and changes none of it
+        ("team", "docs_write" | "docs_delete" | "docs_restore") => format!("Planner mode: {name} is not available to a planner session (it reads the docs, it does not change them)."),
         // T-297: a planner may ask other agents, but hands off nothing (the hub writes the approved plan's tasks)
         ("team", "agent_handoff") => "Planner mode: agent_handoff is not available to a planner session (owners come from the approved plan).".into(),
         ("team", "re_start" | "re_exec" | "re_put" | "re_stop" | "re_call" | "re_tools" | "re_skill") => format!("Planner mode: {name} is not available to a planner session (RE containers run code; a planner only plans)."),
@@ -2283,6 +2290,8 @@ mod tests {
         for bad in ["x.md", "notes/plans/x.md", "plans/../x.md", "plans/", "../plans/x.md", "/etc/x", "plans\\..\\x.md"] { assert!(!w(bad).is_empty(), "{bad}"); }
         assert!(!planner_refusal("pc", "write", &json!({})).is_empty());
         assert!(!planner_refusal("team", "notes_delete", &json!({})).is_empty());
+        for t in ["docs_write", "docs_delete", "docs_restore"] { assert!(!planner_refusal("team", t, &json!({})).is_empty(), "{t}"); }
+        for t in ["docs_list", "docs_read", "docs_history", "docs_search"] { assert!(planner_refusal("team", t, &json!({})).is_empty(), "{t}"); }
         assert!(planner_refusal("board", "task_create", &json!({})).contains("Use plan_draft: the person approves the plan first") && planner_refusal("board", "task_move", &json!({})).contains("plan_draft") && planner_refusal("board", "task_get", &json!({})).is_empty() && planner_refusal("board", "board_list", &json!({})).is_empty() && planner_refusal("team", "plan_draft", &json!({})).is_empty() && planner_refusal("team", "ask_user", &json!({})).is_empty() && planner_refusal("team", "team_say", &json!({})).is_empty());
         let t = planner_allowed_tools(&["Edit".into(), "Write".into(), "Bash(node x:*)".into(), "WebFetch".into(), "mcp__pc__write".into()]);
         assert!(t.contains(&"Read".into()) && t.contains(&"WebFetch".into()) && t.contains(&"Bash(git log:*)".into()));

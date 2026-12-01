@@ -39,6 +39,7 @@ pub mod native_releases;
 pub mod notes;
 pub mod rules;
 pub mod knowledge;
+pub mod docs;
 pub mod openai;
 pub mod unity;
 pub mod unity_brain;
@@ -63,9 +64,11 @@ pub use pgm_core_internal::config::Config;
 /// - `gateway`: the PGM Gateway's product requests and registrations (the products talk to live)
 /// - `hostUpdates`: AI host updates handed out (hosts belong to live)
 /// - `sweep`: the board's archive sweep (live archives a done task once; the bridge carries it to dev)
+/// - `docs`: the docs wiki pushing to the vault's remote, scaffolding new projects' wikis and mirroring repo docs (T-423: dev
+///   commits its wiki changes locally only)
 /// What a person does on dev (a message, a task, a Work run they start) is theirs and runs there.
 pub struct Instance { dev: bool, allow: Vec<String> }
-pub const DEV_JOBS: [&str; 6] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep"];
+pub const DEV_JOBS: [&str; 7] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep", "docs"];
 impl Instance {
     pub fn from_cfg(cfg: &Config) -> Instance {
         let dev = cfg.get("instance").and_then(Value::as_str).map(|s| s.trim().eq_ignore_ascii_case("dev")).unwrap_or(false);
@@ -103,6 +106,8 @@ pub struct Modules {
     pub rules: rules::Rules,
     /// the knowledge lookup over the Rules store, the team notes and the vault (T-398)
     pub knowledge: knowledge::Knowledge,
+    /// the docs wiki in the vault (T-423): its write layer, change events and background jobs
+    pub docs: docs::Docs,
     pub files: files::Files,
     pub ai: Arc<ai_hosts::AiHosts>,
     pub native: native_releases::Releases,
@@ -147,9 +152,11 @@ impl Modules {
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
         let work = Arc::new(work::Work::new(root, cfg));
         let knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
+        let instance = Instance::from_cfg(cfg);
+        let docs = docs::Docs::new(cfg, root, knowledge.vault.clone(), &mills, instance.allows("docs"));
         Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), install: Default::default(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
             rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
-            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
+            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, docs, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance, sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
     pub fn mills_dir(&self) -> std::path::PathBuf { self.mills.clone() }
     /// config publicUrl when it is an https address, else this machine (bridge/server.js PUBLIC_URL)
@@ -386,6 +393,13 @@ pub fn start_background(hub: &Arc<Hub>) {
     let h = hub.clone();
     forever("notes watch", move || { let h = h.clone(); async move {
         let mut rx = h.mods.notes.ver.subscribe();
+        while rx.changed().await.is_ok() { h.mods.chat.room_changed(); }
+    } });
+    // the docs wiki (T-423): the vault pull, the live hub's scaffold and mirror; a page changed: pages hear it through the chat's long poll
+    docs::start(hub);
+    let h = hub.clone();
+    forever("docs watch", move || { let h = h.clone(); async move {
+        let mut rx = h.mods.docs.ver.subscribe();
         while rx.changed().await.is_ok() { h.mods.chat.room_changed(); }
     } });
 }
@@ -645,6 +659,11 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     if p.starts_with("/api/knowledge/") {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
         return knowledge::http(hub, r, &u);
+    }
+    // ----- the docs wiki (T-423): this hub's own, the JavaScript hub has none -----
+    if p.starts_with("/api/docs/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return docs::http(hub, r, &u).await;
     }
     // ----- files: the chat's attachments (ciphertext), Work uploads, the Files library -----
     if p == "/api/room/file" || p.starts_with("/api/room/file/") || p == "/api/work/file" || p.starts_with("/api/work/file/") || p == "/api/library" || p.starts_with("/api/library/") {
