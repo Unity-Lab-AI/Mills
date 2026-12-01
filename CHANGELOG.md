@@ -7,6 +7,62 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.88.0 — 2026-12-01
+
+MINOR (new install routes, a new status field, new settings box). Sponge, 2026-12-01: *"finalize 1-16, as you can,
+fanning out to get it done"*. The items from the 5.87.0 review are listed below.
+
+### Added
+- **One-command installs and updates** (Download panel, "Copy install / update command"), for Jcode PGM, Jcode PGM
+  Desktop and the native AI host.
+  - **Getting a code:** `POST /api/install/code {product}` (signed in) gives a single-use code that lives 10 minutes
+    (`install.codeSeconds` can only shorten it), with a Linux and a Windows command:
+    - `curl -fsSL <hub>/install/<code>.sh | sh`
+    - `powershell … "irm <hub>/install/<code>.ps1 | iex"`
+  - **What the scripts do:** take the newest non-pre-release (read with the person's Forgejo access) and check its
+    sha256 where the release has SHA256SUMS. A failed check installs nothing and leaves the code alive. On success the
+    code is used up.
+  - **What a code can reach:** only its own product's fixed version, nothing else. Codes are kept in memory as hashes
+    only, and never logged.
+  - **Checks:** R720–R727 (R725 runs the real `.sh` in a temp HOME; R726 serves a tampered binary).
+- **Settings → Work → "When you're away":** your own activity forecast:
+  - here, or away and for how long;
+  - the chance you are back within 5, 15 and 60 minutes;
+  - how many breaks have been learned.
+
+  Read-only, and only you see it. R713.
+- **A pending graceful restart says what it waits for.** `/api/status` (this machine only) gains `restartPending`:
+  since when, how many runs, the oldest. The hub log and the auto-deploy log say so every 10 minutes, replacing the
+  6-hour line. Runs are still never cut off ("Going live never cuts anyone off"). R711, R712.
+
+### Changed
+- **The hub's own Claude model lists and the /model choices follow what AI hosts discovered** (5.87.0), not a
+  hard-coded list.
+  - The /model command offers the model menu's own list.
+  - API-key providers whose list is the built-in default say so (`defaultModels`).
+  - R700.
+- **A host's login refresh** uses the cheapest model its login has (haiku from the discovered list), never a pinned
+  `claude-haiku-5-5`. The JavaScript relay leaves `--model` out.
+- **T-448: the weekly window's readings are kept too.** `window-ledger.jsonl` lines name their window (a line without
+  one reads as the 5-hour window, as before). Window weights are fitted per window. `/api/cache-stats`'s
+  `windowWeights` adds `windows: {five_hour, seven_day}` and keeps its old fields. R710.
+- **vr-auto-cheap learns from who actually answered.** When OpenRouter served an answer from another provider than
+  the one named first, that endpoint counts as skipped. Three skips within 10 minutes move it last (`Breaker::skipped`).
+- **The native host's supervisor lines reach `ai-node.log`** (they were lost on Windows). Its own start-at-sign-in
+  removes the JavaScript host's old Startup entry.
+
+### Fixed
+- **The legacy JavaScript host (`ai-node.js` 3.4.2) on Windows:**
+  - it finds `claude.cmd`;
+  - its lock check looks at the program behind the pid (tasklist or /proc), not just whether that pid lives;
+  - `start-node.bat` / `.sh` try again when the host exits 2 ("already running") right after a reboot.
+
+  R701.
+- `host-relay.js` 1.0.1: a comment had swallowed the Codex refresh's arguments.
+- The Rust hub's `/api/check` lost `model` and `defaultModel` when the model list change above put a `//` comment in
+  the middle of its line. Caught by R12 before it shipped, and fixed. Also updated: R500's sandbox gets the page's own
+  `modelChoices` with a stand-in menu, and R546 knows Settings → Work's new "When you're away" group.
+
 ## 5.87.0 — 2026-11-30
 
 MINOR (AI hosts offer the models Claude lists for their login, not a fixed list): **new Claude models show up by

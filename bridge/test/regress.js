@@ -5493,12 +5493,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       plannerInStart: /id="startPlannerGo"/.test(start), noBrowserPrompt: !/window\.(prompt|confirm)\(/.test((/function askCommand[\s\S]*?\n\}\n/.exec(page) || [''])[0]),
     };
     const slashSrc = (/const CLEAR_ASK = [\s\S]*?\n\];\n/.exec(page) || [''])[0], needsSrc = (/function commandNeeds\(s\) \{[\s\S]*?\n\}\n/.exec(page) || [''])[0];
-    let C = null; try { C = require('vm').runInNewContext(slashSrc + needsSrc + '; ({ SLASH, commandNeeds })', { $: () => ({}), askCommand: () => Promise.resolve(false), newChatNow() {}, slashModel() {}, hyperwork() {}, openWorkflows() {}, SESSIONS: {}, saveToArchive() {}, showScreen() {}, togglePane() {}, openSettings() {} }); } catch (e) { seen.load = e.message; }
+    // /model's choices come from the page's model menu (modelChoices, 5.88.0): a stand-in menu with a default and one Claude model
+    const choicesSrc = (/function modelChoices\(\) \{[\s\S]*?\n\}\n/.exec(page) || [''])[0];
+    const menu = { options: [{ value: '', textContent: 'Default', parentElement: null }, { value: 'claude-opus-5-5', textContent: 'Claude Opus 5.5', parentElement: { tagName: 'OPTGROUP', label: 'Claude' } }] };
+    let C = null; try { C = require('vm').runInNewContext(slashSrc + needsSrc + choicesSrc + '; ({ SLASH, commandNeeds })', { $: (id) => (id === 'model' ? menu : {}), askCommand: () => Promise.resolve(false), newChatNow() {}, slashModel() {}, hyperwork() {}, openWorkflows() {}, SESSIONS: {}, saveToArchive() {}, showScreen() {}, togglePane() {}, openSettings() {} }); } catch (e) { seen.load = e.message; }
     if (C) {
       const by = (c) => C.SLASH.find((x) => x.cmd === c) || {}, need = (c) => C.commandNeeds(by(c));
       seen.clearAsks = !!need('/clear').confirm && !need('/clear').input && !!need('/new').confirm;
       const cp = need('/compact'); seen.compactWords = !!cp.input && cp.input.required === false && /remove everything about X, keep all about Y and Z/.test(cp.input.hint);
-      seen.modelPick = Array.isArray(need('/model').choices) && need('/model').choices.includes('opus') && !need('/model').input;
+      seen.modelPick = Array.isArray(need('/model').choices) && need('/model').choices.some((c) => /opus/.test(typeof c === 'string' ? c : c.value + ' ' + c.label)) && !need('/model').input;
       seen.fixNeedsWords = !!need('/fix').input && need('/fix').input.required === true;
       seen.stopRunsNow = !need('/stop').confirm && !need('/stop').input && !need('/stop').choices;
       seen.everyOneSaysWhat = C.SLASH.every((s) => typeof s.desc === 'string' && s.desc.length > 10);
@@ -10674,7 +10677,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seen.screens = screens.length; seen.noWayBack = screens.filter((m) => !/<button class="ghost back" data-back>/.test(m[2]) || !/<b[^>]*>[^<]+<\/b>/.test(m[2])).map((m) => m[1]);
     seen.back = /document\.querySelectorAll\('\[data-back\]'\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => showScreen\('menu'\); \}\);/.test(page);
     seen.close = /\$\('settings'\)\.onclick = \(e\) => \{ if \(e\.target\.id === 'settings' && !\$\('settings'\)\.classList\.contains\('asPage'\)\) \$\('closeSettings'\)\.click\(\); \};/.test(page) // the modal; the page (T-380) has its own way back && /if \(e\.key !== 'Escape'[^\n]*\$\('settings'\)\.hidden[^\n]*\n\s*\$\('closeSettings'\)\.click\(\);/.test(page);
-    const ok = pjs.status === 200 && !seen.missing.length && seen.groups >= 13 && !seen.headless && seen.aiGroups === 'AI source,My AIs,My OpenRouter,Prompt cache,My AI hosts' && seen.appGroups === 'Appearance,Desktop Unity' && seen.workGroups === 'Chat and Work,My projects,When the AI asks' && seen.soundGroups === 'Sounds,Read aloud,Calls and voice clips'
+    const ok = pjs.status === 200 && !seen.missing.length && seen.groups >= 13 && !seen.headless && seen.aiGroups === 'AI source,My AIs,My OpenRouter,Prompt cache,My AI hosts' && seen.appGroups === 'Appearance,Desktop Unity' && seen.workGroups === 'Chat and Work,My projects,When the AI asks,When you\'re away' && seen.soundGroups === 'Sounds,Read aloud,Calls and voice clips'
       && seen.connGroups === 'API access,Signed-in devices,My machines,My Forgejo'
       && !!body && !seen.saveIds.length && seen.saved === 200 && seen.kept === '42,classic,130,mine,true,15,7,high,nord,true'
       && !!M && seen.empty === '111 11 11' && seen.echo === '- - 10' && seen.voice === '- 11 11' && seen.style === '001 - -' && seen.nothing === '- - - none'
