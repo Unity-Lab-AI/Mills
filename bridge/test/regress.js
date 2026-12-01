@@ -13257,10 +13257,11 @@ async function nativeLaunchersCheck() {
     const blocker = spawn(process.execPath, [srv, String(P2), path.join(tmp, 'blocker.pid')], { stdio: 'ignore' }); procs.push(blocker);
     for (let i = 0; i < 40 && !(await listening(P2)); i++) await sleep(100);
     const r794b = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
+    const r794bWrote = fs.existsSync(path.join(d794b, 'bridge/auth.json'));
     killTree(blocker); for (let i = 0; i < 40 && (await listening(P2)); i++) await sleep(100);
     const r794c = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
     check('R794', L790.R794, r794.code === 1 && /did not answer/.test(r794.out) && /journalctl --user -u viberoller-hub/.test(r794.out)
-      && r794b.code === 1 && /still running/i.test(r794b.out) && !fs.existsSync(path.join(d794b, 'bridge/auth.json'))
+      && r794b.code === 1 && /still running/i.test(r794b.out) && !r794bWrote
       && r794c.code === 0 && fs.existsSync(path.join(d794b, 'bridge/auth.json')) && /vr-run start/.test(r794c.out),
       `dead: ${r794.code} ${r794.out.replace(/\s+/g, ' ').slice(-140)} · answering, no unit: ${r794b.code} ${r794b.out.trim().slice(0, 80)} · stopped, no unit: ${r794c.code} ${r794c.out.replace(/\s+/g, ' ').slice(-120)}`);
 
@@ -13350,8 +13351,10 @@ async function nativeLaunchersCheck() {
     check('R799', L790.R799, viaSh.code === 0 && st799.code === 0 && sp799.code === 0 && !(await listening(P5))
       && ctl.code === 0 && new RegExp(T).test(ctl.out) && /\[vr-host\]/.test(snLog) && viaRestore.code === 1 && /vr-data pack/.test(viaRestore.out),
       `start.sh → ${viaSh.code} ${viaSh.out.trim().split('\n').pop().slice(0, 80)}, status ${st799.code}, stop ${sp799.code} · control.sh version → ${ctl.out.trim().slice(0, 60)} · start-node.sh → ${snLog.trim().split('\n').pop() || 'no log'} · restore-data.sh → ${viaRestore.out.trim().split('\n')[0].slice(0, 100)}`);
-  } catch (e) {
-    check('R790', L790.R790, false, 'the checks crashed: ' + e.stack.split('\n').slice(0, 3).join(' '));
+  } catch (e) { // every check not reached yet fails with the reason (so --stop-after R799 still stops)
+    if (e.stopAfter) throw e;
+    const seen = new Set(results.map((r) => r.id));
+    for (const [id, l] of Object.entries(L790)) if (!seen.has(id)) check(id, l, false, 'the checks crashed before this one: ' + e.stack.split('\n').slice(0, 3).join(' '));
   } finally {
     for (const p of procs) killTree(p);
     try { const p = Number(fs.readFileSync(path.join(tmp, 'hub.pid'), 'utf8')); if (p) process.kill(p); } catch {}
