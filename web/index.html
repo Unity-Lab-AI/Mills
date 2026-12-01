@@ -6130,7 +6130,7 @@ async function renderHosts() {
         it.append(sc);
       }
     }
-    if (!(h.providers || []).length) { const n = document.createElement('small'); n.textContent = h.online ? 'This host offers no providers yet (its ai-node.json providers list is empty).' : 'Download the package below, unzip it on that computer and run it (host-tools\\build.cmd on Windows, say Y to the service; sh host-tools/install-ai-host-service.sh on Linux). Its providers appear here once it connects.'; it.append(n); }
+    if (!(h.providers || []).length) { const n = document.createElement('small'); n.textContent = h.online ? 'This host offers no providers yet (its ai-node.json providers list is empty).' : 'Download the package below, unzip it on that computer and run vr-host install there (then vr-host boot service starts it at boot, on Windows and Linux alike). Its providers appear here once it connects.'; it.append(n); }
     const ren = document.createElement('button'); ren.type = 'button'; ren.className = 'ghost'; ren.textContent = 'Rename';
     ren.onclick = () => { const n = prompt('New nickname (two to four lowercase words joined by dashes):', h.nickname); if (!n) return; json('/api/hosts/rename', { method: 'POST', body: JSON.stringify({ id: h.id, nickname: n }) }).then(renderHosts).catch((e) => sysSettings(e.message)); };
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'ghost'; rm.textContent = 'Remove';
@@ -6225,6 +6225,7 @@ async function renderDownloads() {
   $('dlVersion').textContent = 'VibeRoller ' + ((me && me.version) || '');
   if (typeof renderAppCard === 'function') renderAppCard();
   let d; try { d = await json('/api/downloads'); } catch (e) { box.textContent = e.message; return; }
+  dlSetup = Array.isArray(d.setup) ? d.setup : []; // T-454: the systems PGM Setup is built for on this hub (an older hub: none)
   box.textContent = '';
   let os = typeof appOs === 'function' ? appOs() : ''; // T-251: navigator.userAgentData / userAgent; the hub's hint (d.platform) when the browser says nothing
   if (!['Windows', 'Linux', 'macOS', 'Android'].includes(os) && d.platform) os = d.platform === 'windows' ? 'Windows' : d.platform === 'linux' ? 'Linux' : d.platform === 'mac' ? 'macOS' : os;
@@ -6251,6 +6252,7 @@ async function renderDownloads() {
     const p = document.createElement('div'); p.className = 'status';
     p.textContent = GROUPS[group][1];
     sec.append(p);
+    sec.append(installerBtns(group === 'native' ? 'vr-app' : 'ai-host', os)); // T-454: PGM Setup first, the zips as before
     // T-251: the person's own platform first (the browser's word, else the hub's hint from the User-Agent), the others under "Other platforms"
     const mine = d.items.filter((i) => i.group === group && i.os === os), others = d.items.filter((i) => i.group === group && i.os !== os);
     const mk = (it) => {
@@ -6289,6 +6291,36 @@ function dlReleasePlan(c, mine) {
       mine: files.filter((a) => a.platform === mine), others: files.filter((a) => a.platform !== mine), older: rel.slice(1) });
   }
   return out;
+}
+// T-454: PGM Setup, the native installer. "Download installer (Windows / Linux)": the hub makes a single-use install
+// code for this person and product and serves PGM Setup with the code stamped inside, so the downloaded program installs
+// (or updates) with no address and no sign-in. This platform's button first; the copy-command box stays as the other way.
+let dlSetup = [];
+function installerBtns(product, os) {
+  const wrap = document.createElement('div'); wrap.className = 'row dlSetup';
+  const avail = Array.isArray(dlSetup) ? dlSetup : [];
+  if (!avail.length) { wrap.hidden = true; return wrap; }
+  const mine = os === 'Windows' || os === 'Linux' ? os : '';
+  const order = mine && avail.includes(mine) ? [mine, ...avail.filter((o) => o !== mine)] : avail.slice();
+  const st = document.createElement('div'); st.className = 'status'; st.hidden = true;
+  for (const o of order) {
+    const b = document.createElement('button'); b.type = 'button'; if (o !== mine) b.className = 'ghost';
+    b.append(ic('download', 'lead'), document.createTextNode('Download installer (' + o + ')'));
+    b.title = 'PGM Setup: installs this, or updates the one you have, for you only (no admin rights), signed in with your VibeRoller account: just open it';
+    b.onclick = async () => {
+      b.disabled = true; st.hidden = false; st.textContent = 'Preparing PGM Setup…';
+      try {
+        const r = await json('/api/install/code', { method: 'POST', body: JSON.stringify({ product }) });
+        const a = document.createElement('a'); a.href = base + '/install/' + encodeURIComponent(r.code) + '/setup?os=' + o.toLowerCase(); a.rel = 'noopener'; document.body.append(a); a.click(); a.remove();
+        const mins = Math.round((r.expiresIn || 600) / 60);
+        st.textContent = 'PGM Setup is downloading (see your browser\'s download bar). ' + (o === 'Windows' ? 'Open it when it is done.' : 'Make it runnable (chmod +x PGM-Setup-*) and open it.') + ' It works once, within ' + mins + ' minutes, and only for you: do not share it.';
+      } catch (e) { st.textContent = e.message; }
+      b.disabled = false;
+    };
+    wrap.append(b);
+  }
+  wrap.append(st);
+  return wrap;
 }
 // One-command install / update: the hub makes a single-use install code for this person and product (10 minutes,
 // used up when the script finishes) and answers both commands; the one for this platform goes to the clipboard.
@@ -6380,6 +6412,7 @@ async function renderProducts(box, note) {
     if (j.about) { const ab = document.createElement('div'); ab.className = 'status'; ab.textContent = j.about; card.append(ab); }
     if (!j.latest) { const n = document.createElement('div'); n.className = 'status'; n.textContent = j.error ? 'Unavailable right now: ' + j.error : 'No release yet.'; card.append(n); jsec.append(card); continue; }
     card.append(vline(j.latest));
+    if (j.product.product === 'jcode-pgm' || j.product.product === 'jcode-pgm-desktop') card.append(installerBtns(j.product.product, mine)); // T-454
     const row = document.createElement('div'); row.className = 'row';
     for (const a of j.mine) row.append(fileBtn(j.product, j.latest, a));
     if (!j.mine.length) { const n = document.createElement('div'); n.className = 'status'; n.textContent = 'No ' + (mine || 'build for this platform') + (mine ? ' build of this version' : '') + (mine === 'macOS' || mine === 'Android' ? ' (builds are for Windows and Linux)' : '') + '.'; row.append(n); }

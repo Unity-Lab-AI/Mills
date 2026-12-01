@@ -8,7 +8,7 @@ pub fn e(name: String, data: impl Into<Vec<u8>>) -> Entry { Entry { name, data: 
 /// Windows line endings.
 pub fn crlf(s: &str) -> String { s.replace("\r\n", "\n").replace('\n', "\r\n") }
 
-fn crc32(b: &[u8]) -> u32 { let mut c = 0xffff_ffffu32; for &x in b { c ^= x as u32; for _ in 0..8 { c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 }; } } c ^ 0xffff_ffff }
+pub(crate) fn crc32(b: &[u8]) -> u32 { let mut c = 0xffff_ffffu32; for &x in b { c ^= x as u32; for _ in 0..8 { c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 }; } } c ^ 0xffff_ffff }
 /// The entries as a zip file.
 pub fn zip(entries: &[Entry]) -> Vec<u8> {
     use chrono::{Datelike, Timelike};

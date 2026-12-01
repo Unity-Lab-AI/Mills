@@ -158,7 +158,7 @@ pub fn wanted_sized(path: &str, len: usize) -> bool {
 // columns of the original survive
 
 #[derive(Clone, Copy, PartialEq)]
-enum Style {
+pub(crate) enum Style {
     Rust,
     Js,
     Py,
@@ -170,7 +170,7 @@ enum St {
     Str { q: char, triple: bool },
 }
 
-fn scrub(text: &str, style: Style) -> Vec<String> {
+pub(crate) fn scrub(text: &str, style: Style) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut out: Vec<String> = vec![String::new()];
@@ -303,14 +303,14 @@ fn scrub(text: &str, style: Style) -> Vec<String> {
     out
 }
 
-fn orig_lines(text: &str) -> Vec<String> {
+pub(crate) fn orig_lines(text: &str) -> Vec<String> {
     text.split('\n').map(|l| l.to_string()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // shared helpers
 
-fn finish_sig(s: &str) -> String {
+pub(crate) fn finish_sig(s: &str) -> String {
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() > MAX_SIGNATURE_CHARS {
         let mut t: String = collapsed.chars().take(MAX_SIGNATURE_CHARS - 1).collect();

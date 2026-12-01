@@ -25,6 +25,8 @@
 //!
 //! - [`repomap`]: a source tree as symbols with signatures, not bodies, ranked by how often other files mention them
 //!   and fitted to a token budget; byte-stable for an unchanged tree so it caches as a prefix
+//! - [`autodoc`]: the auto-documentation's readers (T-424): a Rust or JavaScript file's header, public items with
+//!   signatures and doc comments, routes, MCP tools, config keys, programs, versions and data keys, built on repomap
 //! - [`replay`]: an exact-match response cache keyed by (provider, model, canonical request), plus an opt-in semantic
 //!   near-miss lookup that is allowed for plain questions only
 //! - [`route`]: prefix-cache locality for local and shared backends: a session stays on the backend that holds its
@@ -41,6 +43,7 @@
 //! Each arrives behind a switch with the ledger measuring it first.
 
 pub mod assembly;
+pub mod autodoc;
 pub mod away;
 pub mod cachelife;
 pub mod cachestats;

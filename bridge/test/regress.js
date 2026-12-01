@@ -598,12 +598,12 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/client-ledger.jsonl', 'bridge/client-ledger.jsonl.tmp', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/vault/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/client-ledger.jsonl', 'bridge/client-ledger.jsonl.tmp', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/vault/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Docs/' /* the docs wiki's and the auto-documentation's data (scaffolded.json, autodoc.json, merged/: worktree.js's nudges, T-424) */, 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj'] } /* R736, R739: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj', 'r750-proj'], autodoc: { watchSeconds: 1, catchupSeconds: 86400 } } /* R736, R739, R750-R757: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between; a merge's nudge is taken within a second (R755) */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -702,7 +702,7 @@ function buildNative() { // → '' when built, else why not (once per run)
   if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each)
     try {
       const from = path.join(process.env.VR_NATIVE_PREBUILT, 'release'), to = path.join(NATIVE_TARGET, 'release'); fs.mkdirSync(path.join(to, 'examples'), { recursive: true });
-      for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
+      for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe', 'pgm-setup', 'pgm-setup.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
       if (fs.existsSync(path.join(from, 'examples', 'interop'))) { fs.copyFileSync(path.join(from, 'examples', 'interop'), path.join(to, 'examples', 'interop')); fs.chmodSync(path.join(to, 'examples', 'interop'), 0o755); }
       return (nativeBuilt = buildResult({ status: 0 }));
     } catch (e) { return (nativeBuilt = 'VR_NATIVE_PREBUILT: ' + e.message); }
@@ -710,7 +710,7 @@ function buildNative() { // → '' when built, else why not (once per run)
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
   const env = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() };
   env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + (env.PATH || '');
-  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
+  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
   return (nativeBuilt = buildResult(r));
 }
 function buildResult(r) {
@@ -1355,6 +1355,140 @@ async function installChecks(U) {
     && win.asked === '/api/install/code {"product":"ai-host"}' && win.clip === 'WIN-CMD',
     `linux: ${lin.asked} clip ${lin.clip} ${lin.err || ''} · windows: ${win.asked} clip ${win.clip} ${win.err || ''} · shown ${(lin.texts[1] || '').slice(0, 200)}`);
 }
+// R770 to R779 (T-454): PGM Setup, the native installer. The real pgm-setup (built with the suite's native programs) in the
+// scratch hub's native/dist, stamped by the hub with a single-use install code, run in --text mode in an empty home folder
+// against the fake Jcode PGM release (R720's): install, update, a tampered file refused, the code used up, uninstall, and a
+// copy without a stamp that signs in with a device code. The window itself cannot be driven here: it only calls the same
+// pgm_dist_internal::setup code these runs go through.
+async function setupChecks(U) {
+  const ids = [['R770', 'the hub serves PGM Setup stamped'], ['R771', 'a stamped download installs'], ['R772', 'the code is used up'], ['R773', 'a second run updates'], ['R774', 'a tampered file installs nothing'], ['R775', 'uninstall removes what it put there'], ['R776', 'no stamp: device sign-in'], ['R777', 'no code or token in any output or log'], ['R778', 'the page\'s Download installer button'], ['R779', 'the setup logic\'s unit tests']];
+  if (!RUST_HUB || WIN) { for (const [id, what] of ids) skip(id, what, WIN ? 'Linux runs it (the Windows binary is cross-compiled; a real Windows run is not driven here)' : '--rust-hub only'); return; }
+  const bin = path.join(NATIVE_TARGET, 'release', 'pgm-setup');
+  if (!fs.existsSync(bin)) { for (const [id, what] of ids) skip(id, what, 'pgm-setup was not built'); return; }
+  const dist = path.join(SCRATCH, 'native', 'dist', 'x86_64-unknown-linux-gnu'), served = path.join(dist, 'pgm-setup');
+  fs.mkdirSync(dist, { recursive: true });
+  const program = fs.readFileSync(bin);
+  fs.writeFileSync(served, program, { mode: 0o755 });
+  const raw = async (p, hdr = {}, method = 'GET') => { try { const r = await fetch(H + p, { method, headers: hdr }); const buf = Buffer.from(await r.arrayBuffer()); return { status: r.status, buf, text: buf.toString(), headers: r.headers }; } catch (e) { return { status: 0, buf: Buffer.alloc(0), text: e.message, headers: new Map() }; } };
+  const mint = async (product = 'jcode-pgm') => ((await call('/api/install/code', U, { product })).data || {}).code || '';
+  const MAGIC = Buffer.from('PGM-SETUP-STAMP1');
+  const stampOf = (b) => { if (b.length < 20 || !b.subarray(b.length - 16).equals(MAGIC)) return null; const n = b.readUInt32LE(b.length - 20); try { return { json: JSON.parse(b.subarray(b.length - 20 - n, b.length - 20).toString()), body: b.subarray(0, b.length - 20 - n) }; } catch { return null; } };
+  const outputs = [], codes = [];
+  const runSetup = (file, args, home, onOut) => new Promise((res) => {
+    const p = spawn(file, args, { env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: os.tmpdir() }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => { out += d; if (onOut) onOut(out); }); p.stderr.on('data', (d) => { err += d; });
+    const t = setTimeout(() => p.kill(), 90000);
+    p.on('error', (e) => { err += e.message; });
+    p.on('close', (c) => { clearTimeout(t); outputs.push(out + err); res({ status: c, out: out + err }); });
+  });
+  const download = async (code, into) => { const r = await raw(`/install/${code}/setup?os=linux`); fs.writeFileSync(into, r.buf, { mode: 0o755 }); return r; };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r770-'));
+  const listing = (d) => { const out = []; const walk = (x) => { for (const e of fs.readdirSync(x, { withFileTypes: true })) { const f = path.join(x, e.name); out.push(path.relative(d, f)); if (e.isDirectory()) walk(f); } }; try { walk(d); } catch {} return out.sort(); };
+  const F = FAKE_JCODE.files;
+  try {
+    // R770
+    const c0 = await mint(); codes.push(c0);
+    const dl = await download(c0, path.join(tmp, 'PGM-Setup-JcodePGM'));
+    const st = stampOf(dl.buf) || {};
+    const s770 = { list: await call('/api/downloads', U), win: (await raw(`/install/${c0}/setup?os=windows`)).status, mac: (await raw(`/install/${c0}/setup?os=mac`)).status, unk: (await raw(`/install/${'c'.repeat(48)}/setup?os=linux`)).status, info: await raw('/install/info?os=linux', { 'x-vr-install-code': c0 }) };
+    const info = (() => { try { return JSON.parse(s770.info.text); } catch { return {}; } })();
+    check('R770', 'the hub serves PGM Setup (native/dist/<target>/pgm-setup) for an install code with this hub, the code and the product stamped at its end (magic, JSON, length: the program itself unchanged in front), as an attachment named PGM-Setup-JcodePGM; /api/downloads says which systems it is built for; a system it is not built for is 404, a junk one 400, an unknown code 404; /install/info says what the code installs on Linux (the version, the file, SHA256SUMS)',
+      dl.status === 200 && st.json && st.json.hub === H && st.json.code === c0 && st.json.product === 'jcode-pgm' && st.body.equals(program) && /filename="PGM-Setup-JcodePGM"/.test(dl.headers.get('content-disposition') || '')
+      && JSON.stringify(s770.list.data.setup) === '["Linux"]' && s770.win === 404 && s770.mac === 400 && s770.unk === 404
+      && s770.info.status === 200 && info.version === 'v1.9.3' && info.asset === 'jcodepgm-linux-x86_64' && info.sums === 'SHA256SUMS' && info.product === 'jcode-pgm',
+      `setup ${dl.status} ${dl.buf.length} B stamp ${JSON.stringify(st.json ? { ...st.json, code: st.json.code === c0 ? 'the code' : 'other' } : null)} same program ${!!st.body && st.body.equals(program)} · ${dl.headers.get('content-disposition')} · downloads.setup ${JSON.stringify(s770.list.data.setup)} · windows ${s770.win} mac ${s770.mac} unknown ${s770.unk} · info ${s770.info.status} ${s770.info.text.slice(0, 200)}`);
+    // R771: a fresh code (8 s here), downloaded and run at once
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'r771-home-'));
+    const c1 = await mint(); codes.push(c1);
+    const f1 = path.join(tmp, 'setup1'); await download(c1, f1);
+    const run1 = await runSetup(f1, ['--text'], home);
+    const jbin = path.join(home, '.local', 'bin', 'jcodepgm'), recF = path.join(home, '.local', 'share', 'pgm-setup', 'jcode-pgm.json'), copy = path.join(home, '.local', 'share', 'pgm-setup', 'pgm-setup');
+    const rec1 = (() => { try { return JSON.parse(fs.readFileSync(recF, 'utf8')); } catch { return {}; } })();
+    const got1 = fs.existsSync(jbin) ? fs.readFileSync(jbin) : Buffer.alloc(0);
+    check('R771', 'a stamped PGM Setup, run in text mode in an empty home folder, installs its product with no address and no sign-in: it downloads Jcode PGM and SHA256SUMS with the code, checks the sha256, puts ~/.local/bin/jcodepgm in place (executable), records what it put where (~/.local/share/pgm-setup/jcode-pgm.json, version v1.9.3) and keeps a copy of itself there without the stamp (for uninstalling)',
+      run1.status === 0 && got1.equals(F['jcodepgm-linux-x86_64']) && (fs.statSync(jbin).mode & 0o111) !== 0 && /sha256 checked/.test(run1.out) && /installed nothing, available v1\.9\.3|installed nothing/.test(run1.out)
+      && rec1.version === 'v1.9.3' && (rec1.files || []).includes(jbin) && fs.existsSync(copy) && fs.readFileSync(copy).equals(program),
+      `exit ${run1.status} · jcodepgm ${got1.length} B same ${got1.equals(F['jcodepgm-linux-x86_64'])} · record ${JSON.stringify(rec1).slice(0, 200)} · copy ${fs.existsSync(copy) && fs.readFileSync(copy).equals(program)} · ${run1.out.replace(/\s+/g, ' ').slice(-400)}`);
+    // R772
+    const s772 = { info: (await raw('/install/info?os=linux', { 'x-vr-install-code': c1 })).status, setup: (await raw(`/install/${c1}/setup?os=linux`)).status, file: (await raw('/install/file?asset=SHA256SUMS', { 'x-vr-install-code': c1 })).status };
+    const rerun = await runSetup(f1, ['--text'], fs.mkdtempSync(path.join(os.tmpdir(), 'r772-home-')));
+    check('R772', 'the install code is used up once PGM Setup has installed: its info, its files and the setup download are refused (410), and running the same download again installs nothing (it says the code cannot be used any more and, with no one to approve a sign-in, stops)',
+      s772.info === 410 && s772.setup === 410 && s772.file === 410 && rerun.status !== 0 && /cannot be used any more/.test(rerun.out),
+      `info ${s772.info} setup ${s772.setup} file ${s772.file} · again: exit ${rerun.status} ${rerun.out.replace(/\s+/g, ' ').slice(-240)}`);
+    // R773: an older version in place (as an earlier install left it): a second run updates it
+    fs.writeFileSync(jbin, '#!/bin/sh\necho "jcodepgm 1.9.2 (fake)"\n', { mode: 0o755 });
+    fs.writeFileSync(recF, JSON.stringify({ ...rec1, version: 'v1.9.2' }));
+    const c2 = await mint(); codes.push(c2);
+    const f2 = path.join(tmp, 'setup2'); await download(c2, f2);
+    const run2 = await runSetup(f2, ['--text'], home);
+    const rec2 = (() => { try { return JSON.parse(fs.readFileSync(recF, 'utf8')); } catch { return {}; } })();
+    check('R773', 'a second run updates: with v1.9.2 installed it says installed v1.9.2, available v1.9.3, puts the new binary in the same place and records v1.9.3',
+      run2.status === 0 && /installed v1\.9\.2, available v1\.9\.3/.test(run2.out) && fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64']) && rec2.version === 'v1.9.3',
+      `exit ${run2.status} · same ${fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64'])} · record ${rec2.version} · ${run2.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R774: what the release serves does not match its SHA256SUMS
+    const home3 = fs.mkdtempSync(path.join(os.tmpdir(), 'r774-home-'));
+    const c3 = await mint(); codes.push(c3);
+    const f3 = path.join(tmp, 'setup3'); await download(c3, f3);
+    FAKE_JCODE.tampered = Buffer.from('#!/bin/sh\necho "not the release"\n');
+    const run3 = await runSetup(f3, ['--text'], home3);
+    FAKE_JCODE.tampered = null;
+    const alive3 = (await raw('/install/info?os=linux', { 'x-vr-install-code': c3 })).status;
+    check('R774', 'a download that does not match the release\'s SHA256SUMS installs nothing: PGM Setup stops (non-zero exit) saying it failed its sha256 check, the home folder stays empty (no program, no record, no copy of itself) and the code is not used up',
+      run3.status !== 0 && /failed its sha256 check/.test(run3.out) && listing(home3).length === 0 && alive3 === 200,
+      `exit ${run3.status} · left ${JSON.stringify(listing(home3))} · code ${alive3} · ${run3.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R775: uninstall with the kept copy (what Windows' Apps & features entry runs there)
+    const run4 = await runSetup(copy, ['--uninstall', 'jcode-pgm', '--text'], home);
+    check('R775', 'pgm-setup --uninstall jcode-pgm (the kept copy, no hub needed) removes exactly what it put there: the program, its record, its own copy and the folders it made, leaving the home folder as empty as it was',
+      run4.status === 0 && /uninstalled/.test(run4.out) && listing(home).length === 0,
+      `exit ${run4.status} · left ${JSON.stringify(listing(home))} · ${run4.out.replace(/\s+/g, ' ').slice(-240)}`);
+    // R776: the program as built (no stamp): the hub's address, a device sign-in approved on the page, then the install
+    const home5 = fs.mkdtempSync(path.join(os.tmpdir(), 'r776-home-'));
+    let approved = null;
+    const run5 = await runSetup(bin, ['--text', '--hub', H, '--product', 'jcode-pgm', '--yes'], home5, (out) => {
+      const m = out.match(/approve the code ([A-Z0-9]{4}-[A-Z0-9]{4})/);
+      if (m && !approved) approved = call('/api/device/approve', U, { userCode: m[1] });
+    });
+    const ap = approved ? await approved : { status: 0 };
+    const devs = ((await call('/api/devices', U)).data.devices || []).filter((d) => /PGM Setup/.test(d.name || '') || d.client === 'pgm-setup');
+    check('R776', 'without a stamp PGM Setup takes the hub\'s address and signs in with a device code (the person approves it on the page), then makes its own install code and installs; when it ends its sign-in is given back (no PGM Setup device left in the person\'s list)',
+      ap.status === 200 && run5.status === 0 && /Signed in as t-user/.test(run5.out) && fs.existsSync(path.join(home5, '.local', 'bin', 'jcodepgm')) && devs.length === 0,
+      `approve ${ap.status} · exit ${run5.status} · installed ${fs.existsSync(path.join(home5, '.local', 'bin', 'jcodepgm'))} · devices left ${devs.length} · ${run5.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R777
+    const hubLog = fs.existsSync(path.join(SCRATCH, 'hub.log')) ? fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8') : '';
+    const all = outputs.join('\n');
+    check('R777', 'no install code (and no token) is ever printed by PGM Setup or written to the hub\'s log, stamped downloads included',
+      codes.every((c) => c && !all.includes(c) && !hubLog.includes(c)) && !/[0-9a-f]{64}/.test(all.replace(/sha256 checked: [0-9a-f]{64}/g, '').replace(/got [0-9a-f]{64}, expected [0-9a-f]{64}/g, '')),
+      `in output ${codes.filter((c) => all.includes(c)).length} · in log ${codes.filter((c) => hubLog.includes(c)).length}`);
+    // R778: the page's button, run with a stand-in page
+    const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const src = (html.match(/\nfunction installerBtns\(product, os\) \{[\s\S]*?\n\}\n/) || [''])[0];
+    const runBtn = async (avail, os) => {
+      const seen = { asked: '', href: '', texts: [], ghost: [] };
+      const el = (tag) => { const e = { tag, children: [], style: {}, dataset: {}, hidden: false, disabled: false, className: '', title: '', rel: '', href: '', _t: '', append(...c) { this.children.push(...c); }, remove() {}, click() { seen.href = this.href; }, get textContent() { return this._t + this.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { this._t = t; this.children = []; } }; return e; };
+      const ctx = { document: { createElement: el, createTextNode: (t) => ({ textContent: t }), body: { append() {} } }, ic: () => ({ textContent: '' }), JSON, Math, encodeURIComponent, Array, base: 'https://hub.example', dlSetup: avail,
+        json: async (u, o) => { seen.asked = u + ' ' + ((o || {}).body || ''); return { code: 'c0de', expiresIn: 600 }; } };
+      try { require('vm').runInNewContext(src.replace(/^\nfunction/, '\nvar F = function') + '\nthis.F = F;', ctx); const w = ctx.F('jcode-pgm', os); const btns = w.children.filter((c) => c.tag === 'button'); seen.texts = btns.map((b) => b.textContent); seen.ghost = btns.map((b) => b.className); seen.hidden = w.hidden; if (btns[0]) await btns[0].onclick(); seen.note = (w.children.find((c) => c.tag === 'div') || {}).textContent; } catch (e) { seen.err = e.message; }
+      return seen;
+    };
+    const w = await runBtn(['Windows', 'Linux'], 'Windows'), l = await runBtn(['Windows', 'Linux'], 'Linux'), none = await runBtn([], 'Linux');
+    check('R778', 'the Download panel offers "Download installer (Windows / Linux)" first for Jcode PGM, Jcode PGM Desktop, the AI host and the VibeRoller app (this computer\'s system as the main button): it asks the hub for an install code for that product and downloads /install/<code>/setup for that system; a hub without PGM Setup shows none, and the copy-command box stays',
+      /installerBtns\(j\.product\.product, mine\)/.test(html) && /installerBtns\(group === 'native' \? 'vr-app' : 'ai-host', os\)/.test(html) && /installCmdBox\('ai-host', os\)/.test(html)
+      && JSON.stringify(w.texts) === '["Download installer (Windows)","Download installer (Linux)"]' && w.ghost[0] === '' && w.ghost[1] === 'ghost' && w.asked === '/api/install/code {"product":"jcode-pgm"}' && w.href === 'https://hub.example/install/c0de/setup?os=windows' && /works once/.test(w.note || '')
+      && l.texts[0] === 'Download installer (Linux)' && l.href === 'https://hub.example/install/c0de/setup?os=linux' && /chmod \+x/.test(l.note || '') && none.texts.length === 0 && none.hidden === true,
+      `windows ${JSON.stringify(w.texts)} ${w.href} ${w.err || ''} · linux ${l.href} ${l.err || ''} · none ${none.texts.length} hidden ${none.hidden}`);
+    // R779: the logic under the window, unit-tested (trailer round trip, places per system, exact uninstall, archives, sums)
+    const home9 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+    const ut = spawnSync('cargo', ['test', '--release', '-q', '-p', 'pgm-dist-internal', '-p', 'vr-setup'], { cwd: path.join(MILLS, 'native'), env: { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home9, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home9, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public /* as buildNative builds: nothing rebuilt for it */, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() }, encoding: 'utf8', timeout: 1200000 });
+    const passed = [...String(ut.stdout).matchAll(/test result: ok\. (\d+) passed/g)].reduce((a, m) => a + Number(m[1]), 0);
+    check('R779', 'the setup logic\'s unit tests pass (pgm-dist-internal: the stamp round trip, where each product goes per system, uninstall removing exactly what was installed, the zip / tar.gz reader refusing paths outside, SHA256SUMS; vr-setup: its arguments)',
+      ut.status === 0 && passed >= 15, `exit ${ut.status} · ${passed} passed · ${String(ut.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
+  } finally {
+    FAKE_JCODE.tampered = null;
+    try { fs.rmSync(served, { force: true }); } catch {}
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  }
+}
 function reTestCleanup() {
   if (!RE_T.ok) return;
   for (const prefix of [RE_T.prefix, RE_T.prefix.replace('pgm-re-', 'pgm-mcp-')]) { // the RE copies, the MCP connectors' (T-412)
@@ -1606,7 +1740,7 @@ async function r493Check() {
     seen.push(`dev: timer next ${t1.next ? new Date(t1.next).toISOString().slice(11, 19) : t1.next} runs ${(t1.runs || []).length} · event runs ${JSON.stringify(ev1.data.runs)} · agent ${agent1.length} · task ${task1.status} mirrored ${!!iss1} · gateway ${gw1.status} admin ${gwAdm1.status} · done task archived ${swept1}`);
     // the same dev hub, the jobs allowed: they run (the gate is what stopped them)
     await stop();
-    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep', 'docs'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
+    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep', 'docs', 'autodoc'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
     const st2 = await dcall('/api/status');
     const t2 = await waitFor(async () => { const t = trig(timer.data.id); return t && (t.runs || []).length ? t : null; }, 12000) || trig(timer.data.id) || {};
     const ev2 = await sendEv();
@@ -1619,7 +1753,7 @@ async function r493Check() {
     const swept2 = !!(await waitFor(async () => ((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt, 12000));
     seen.push(`docs write on dev: ${docsW.status} ${docsW.data.error || ''} pushed ${docsW.data.pushed} · its own clone ${docsClone} · history ${(docsH.data.commits || []).length} · remote moved ${docsTip !== tip0}`);
     seen.push(`allowed: off [${st2.data.devOff}] timer runs ${(t2.runs || []).length} · event runs ${(ev2.data.runs || []).length} · agent ${agent2.length} · mirrored ${!!iss2} · gateway ${gw2.status} · done task archived ${swept2}`);
-    const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
+    const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep', 'docs', 'autodoc'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
       && stLive.data.instance === 'live' && stLive.data.devOff === undefined
       && band && title.startsWith('DEV · ') && /noindex/.test(pg.robots) && pg.html.includes('<meta name="robots" content="noindex')
       && !pgLive.html.includes('id="devBand"') && !titleLive.startsWith('DEV') && !pgLive.robots && !!pgLive.html
@@ -1683,6 +1817,8 @@ async function run() {
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
   if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
+  if (process.argv.includes('--only-r770') && RUST_HUB) await setupChecks(U); // development: just R770 to R779 (with --stop-after R779)
+  if (process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // development: just R790 to R799 (with --stop-after R799)
   if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -4180,6 +4316,15 @@ async function run() {
       packed.length >= 20 && packed.includes('Rules') && !!refuseLine && tarOk && /accepted/.test(good.stdout) && /refusing/.test(bad.stdout) && !/accepted/.test(bad.stdout),
       `packs ${packed.length} paths; data archive: ${(good.stdout || '').trim().split('\n').pop()}; code archive: ${(bad.stdout || '').trim().slice(0, 60)}`);
   }
+  { // R743 (5.89.0): the handoff to the server (bridge/handoff.js) moves the same data paths deploy/pack-data does, so a
+    // handed-off hub keeps its rules, its signing key and its release key (the docs pass found three of them missing)
+    const packList = (((/for p in ([^;]+); do/.exec(packSh) || [])[1]) || '').trim().split(/\s+/).filter(Boolean).sort();
+    let handoff = []; try { handoff = require(path.join(BRIDGE, 'handoff.js')).DATA.slice().sort(); } catch (e) { handoff = [String(e.message)]; }
+    const missing = packList.filter((p) => !handoff.includes(p)), extra = handoff.filter((p) => !packList.includes(p));
+    check('R743', 'the handoff to the server moves every data path deploy/pack-data packs (Rules, the hub signing key and the release key too), and nothing else',
+      packList.length >= 20 && !missing.length && !extra.length, `pack-data ${packList.length} paths; handoff missing: ${missing.join(',') || '-'}; extra: ${extra.join(',') || '-'}`);
+  }
+  if (!process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), hostTool = fs.readFileSync(path.join(BRIDGE, 'host-tools', 'HostTool.cs'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
   check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart and the heart start the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
@@ -7146,6 +7291,120 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
         `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
+  // R750-R757 (T-424, team note plans/autodoc.md): a scratch project with a Rust crate and a JavaScript module, merged into
+  // its develop by worktree.js; the hub generates its Reference pages and gap list by itself (live only).
+  async function autodocChecks(U, g, remote, remoteCount) {
+    const P = 'r750-proj', R = 'Projects/r750-proj/docs/Reference';
+    const crate = R + '/r750-proj - r750-core (crate).md', jsPage = R + '/r750-proj - web (JS).md', gapsPage = R + '/r750-proj - Gaps.md', index = R + '/r750-proj - Reference.md';
+    const wt = (...a) => spawnSync(process.execPath, [path.join(SB, 'worktree.js'), ...a], { cwd: SB, encoding: 'utf8' });
+    const read = (p) => call('/api/docs/read?path=' + encodeURIComponent(p), U);
+    const waitText = async (p, pred, ms = 20000) => { const t0 = Date.now(); let r = { status: 0, data: {} }; while (Date.now() - t0 < ms) { r = await read(p); if (r.status === 200 && pred(r.data.text || '')) return { ...r, ms: Date.now() - t0 }; await sleep(250); } return { ...r, ms: -1 }; };
+    const ruleRun = async (spec) => { const r = await chat(U, 'RULETOOL ' + JSON.stringify(spec)); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return v; };
+    const made = await call('/api/projects', U, { name: P });
+    const ensured = wt('--project', P, 'ensure', 't-user'), dir = path.join(SCRATCH, 'projects', P, 't-user');
+    const put = (rel, text) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    const merge = (msg) => { const c = wt('--project', P, 'commit', 't-user', msg); const m = wt('--project', P, 'merge', 't-user'); return (c.stdout + c.stderr + m.stdout + m.stderr).trim(); };
+    const lib = (fns) => '//! r750-core: the suite\'s little crate (R750).\n\n' + fns + '\nfn hidden() {}\n';
+    const alpha = '/// Adds one. R750 alpha doc.\npub fn alpha(x: u32) -> u32 { x + 1 }\n\n', beta = 'pub fn beta() {}\n';
+    put('Cargo.toml', '[package]\nname = "r750-core"\nversion = "0.1.0"\ndescription = "The suite\'s crate (R750)"\n');
+    put('src/lib.rs', lib(alpha + beta));
+    put('web/app.js', '// The suite\'s web module (R750).\n\'use strict\';\n/** Says hello. R750 hello doc. */\nfunction hello(name) { return \'hi \' + name; }\nfunction quiet() {}\nmodule.exports = { hello, quiet };\n');
+    const m1 = merge('R750: a crate and a web module');
+
+    // R755: the merge alone brings the Reference pages (worktree.js nudges the hub; nobody calls the pickup)
+    const p1 = await waitText(crate, (t) => /R750 alpha doc/.test(t));
+    const developHas = g(path.join(SCRATCH, 'projects', P, '_repo'), 'show', 'develop:src/lib.rs').out;
+    check('R755', 'a merge into a project\'s integration branch brings its Reference pages by itself: worktree.js merge leaves a nudge, the live hub takes it within seconds and writes the generated pages into the vault (one commit by "VibeRoller hub" on the remote), nobody calling the pickup',
+      made.status === 200 && /Merged work\/t-user into develop/.test(m1) && /R750 alpha doc/.test(developHas) && p1.status === 200 && p1.ms >= 0 && p1.ms < 15000 && g(remote, 'log', '-1', '--format=%an', 'develop').out === 'VibeRoller hub',
+      `project ${made.status} · worktree ${(ensured.stdout || ensured.stderr || '').trim().slice(0, 120)} · merge: ${m1.split('\n').slice(-2).join(' | ')} · crate page ${p1.status} after ${p1.ms} ms · remote tip by ${g(remote, 'log', '-1', '--format=%an: %s', 'develop').out}`);
+
+    // R750: the new pub fn is on its page with its doc comment; an undocumented one is a gap
+    const js1 = await read(jsPage), gaps1 = await read(gapsPage), idx1 = await read(index);
+    const t1 = p1.data.text || '';
+    const tool1 = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }] });
+    const g1 = ((tool1.results || [])[0] || {}).result || {};
+    const gapIds = (g1.gaps || []).map((x) => x.id);
+    check('R750', 'a new public function appears on its project\'s Reference page with its signature and doc comment (a Rust crate page and a JavaScript module page, generated blocks in pages marked partly generated), a private one does not, and a public item with no doc comment is a gap: on the Gaps page, in docs_gaps, and the Reference home lists the pages',
+      /pub fn alpha\(x: u32\) -> u32/.test(t1) && /R750 alpha doc/.test(t1) && /pub fn beta\(\)/.test(t1) && !/hidden/.test(t1) && /r750-core: the suite's little crate/.test(t1) && (p1.data.badges || []).includes('partly generated') && /<!-- generated:begin autodoc -->/.test(t1)
+      && js1.status === 200 && /R750 hello doc/.test(js1.data.text || '') && /quiet/.test(js1.data.text || '')
+      && gaps1.status === 200 && /beta/.test(gaps1.data.text || '') && /quiet/.test(gaps1.data.text || '') && !/alpha/.test(gaps1.data.text || '') && (gaps1.data.badges || []).includes('generated')
+      && gapIds.includes('rs:src/lib.rs::beta') && gapIds.includes('js:web/app.js::quiet') && !gapIds.some((i) => /alpha|hello/.test(i))
+      && /\[\[r750-proj - r750-core \(crate\)\]\]/.test(idx1.data.text || '') && /\[\[r750-proj - Gaps\]\]/.test(idx1.data.text || ''),
+      `crate page: alpha ${/pub fn alpha/.test(t1)} doc ${/R750 alpha doc/.test(t1)} beta ${/pub fn beta/.test(t1)} hidden ${/hidden/.test(t1)} badges ${p1.data.badges} · js ${js1.status} · gaps page ${gaps1.status} ${(gaps1.data.badges || [])} · docs_gaps ${tool1.results ? JSON.stringify(gapIds) : JSON.stringify(tool1).slice(0, 200)} · index ${idx1.status} ${(idx1.data.text || '').match(/\[\[[^\]]+\]\]/g)}`);
+
+    // R753 first half: a person writes beside the generated block
+    const withHand = t1.replace(/\n<!-- generated:begin autodoc -->/, '\nHand note above, R753.\n\n<!-- generated:begin autodoc -->') + '\nHand note below, R753.\n';
+    const hand = await call('/api/docs/write', U, { path: crate, text: withHand, base: p1.data.rev });
+    // R751: a removed pub fn goes; a new one comes (the second merge)
+    put('src/lib.rs', lib(beta + '/// Gamma doc R753.\npub fn gamma() {}\n'));
+    const m2 = merge('R751: alpha goes, gamma comes');
+    const p2 = await waitText(crate, (t) => /Gamma doc R753/.test(t));
+    const t2 = p2.data.text || '';
+    check('R751', 'a public function removed from the code goes from its Reference page (and from the gaps) at the next merge, while the new one comes',
+      p2.ms >= 0 && !/alpha/.test(t2) && /pub fn gamma\(\)/.test(t2) && /pub fn beta\(\)/.test(t2),
+      `merge: ${m2.split('\n').slice(-1)} · page after ${p2.ms} ms · alpha ${/alpha/.test(t2)} gamma ${/gamma/.test(t2)}`);
+    const block = (t) => { const a = t.indexOf('<!-- generated:begin autodoc -->'), b = t.indexOf('<!-- generated:end autodoc -->'); return [t.slice(0, a), t.slice(b)]; };
+    const [before1, after1] = block(withHand), [before2, after2] = block(t2);
+    check('R753', 'hand-written text next to a generated block survives a regeneration byte for byte: a person writes above and below the block (the wiki takes it), the next merge changes only what is between the markers',
+      hand.status === 200 && before1 === before2 && after1 === after2 && /Hand note above, R753/.test(t2) && /Hand note below, R753/.test(t2),
+      `hand write ${hand.status} ${hand.data.error || ''} · before the block same ${before1 === before2} · after the block same ${after1 === after2}`);
+
+    // R752: running twice changes nothing
+    const settle = await call('/api/docs/pickup', U, {}); // the new project's wiki scaffolded and its README mirrored (the pickup's own work), then nothing is left to do
+    const n752 = remoteCount(), rev752 = (await read(crate)).data.rev;
+    const again = await call('/api/docs/pickup', U, {});
+    const full = await call('/api/docs/pickup', U, { full: true });
+    const after752 = await read(crate);
+    check('R752', 'running the generator again on the same code changes nothing: the pickup and a full catch-up (every page made again from scratch) write no vault commit and every page keeps its bytes and rev',
+      again.status === 200 && full.status === 200 && remoteCount() === n752 && after752.data.rev === rev752 && after752.data.text === t2 && !((full.data.errors || []).length) && (full.data.generated || []).some((x) => x.project === P),
+      `settle ${settle.status} ${JSON.stringify(settle.data.scaffolded)} · pickup ${again.status} ${JSON.stringify(again.data.generated || again.data).slice(0, 160)} · full ${full.status} ${JSON.stringify(full.data.generated || full.data).slice(0, 200)} errors ${JSON.stringify(full.data.errors)} · new commits ${remoteCount() - n752} · same rev ${after752.data.rev === rev752}`);
+
+    // R754: an unparsable file is a gap, not a crash
+    put('src/broken.rs', 'pub fn broken() {\n    if true {\n');
+    fs.writeFileSync(path.join(dir, 'web', 'bin.js'), Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x80, 0x0a]));
+    const m3 = merge('R754: a file that does not parse and one that is not text');
+    const gaps3 = await waitText(gapsPage, (t) => /src\/broken\.rs/.test(t) && /web\/bin\.js/.test(t));
+    const p3 = await read(crate), pick3 = await call('/api/docs/pickup', U, {});
+    check('R754', 'a file the reader cannot follow (Rust that does not parse) or that is not text is reported as a gap on the Gaps page, not a crash: the rest of the crate is still documented and the pickup reports no error',
+      gaps3.ms >= 0 && /unparsable/.test(gaps3.data.text || '') && /gamma/.test(p3.data.text || '') && pick3.status === 200 && !((pick3.data.errors || []).length),
+      `merge: ${m3.split('\n').slice(-1)} · gaps page after ${gaps3.ms} ms: ${(gaps3.data.text || '').split('\n').filter((l) => /broken|bin\.js/.test(l)).join(' | ').slice(0, 300)} · crate page gamma ${/gamma/.test(p3.data.text || '')} · pickup ${pick3.status} errors ${JSON.stringify(pick3.data.errors)}`);
+
+    // R756: the vault refuses: the merge stands, the generation is retried
+    const hook = path.join(remote, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\necho "R756: refused by the suite" >&2\nexit 1\n'); fs.chmodSync(hook, 0o755);
+    put('src/lib.rs', lib(beta + '/// Gamma doc R753.\npub fn gamma() {}\n\n/// Delta doc R756.\npub fn delta() {}\n'));
+    const m4 = merge('R756: delta, while the vault refuses');
+    await sleep(3000);
+    const p4 = await read(crate), dev4 = g(path.join(SCRATCH, 'projects', P, '_repo'), 'show', 'develop:src/lib.rs').out;
+    const pick4 = await call('/api/docs/pickup', U, {});
+    fs.rmSync(hook, { force: true });
+    const pick5 = await call('/api/docs/pickup', U, {});
+    const p5 = await read(crate);
+    check('R756', 'a generation that fails (the vault\'s remote refuses) never touches the merge: the merge is on develop, the page waits, the pickup reports the failure (and logs it), and the next pickup tries again and brings the page up to date',
+      /Merged work\/t-user into develop/.test(m4) && /Delta doc R756/.test(dev4) && !/delta/.test(p4.data.text || '') && (pick4.data.errors || []).some((e) => /r750-proj/.test(e) && /R756: refused by the suite/.test(e))
+      && pick5.status === 200 && !((pick5.data.errors || []).length) && /Delta doc R756/.test(p5.data.text || ''),
+      `merge: ${m4.split('\n').slice(-1)} · develop has delta ${/Delta doc R756/.test(dev4)} · page while refused has delta ${/delta/.test(p4.data.text || '')} · pickup ${JSON.stringify(pick4.data.errors).slice(0, 240)} · again ${pick5.status} ${JSON.stringify(pick5.data.errors)} · page now ${/Delta doc R756/.test(p5.data.text || '')}`);
+
+    // R757: an AI fills a gap: the page is marked needs-review, the gap shows as filled awaiting review; a changed signature makes it stale
+    const gq = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }, { name: 'docs_read', args: { path: crate } }], has: ['docs_gaps'] });
+    const gb = (((gq.results || [])[0] || {}).result || {}).gaps || [], cur = ((gq.results || [])[1] || {}).result || {};
+    const betaGap = gb.find((x) => x.id === 'rs:src/lib.rs::beta') || {};
+    const filled = (cur.text || '') + `\n<!-- fills: ${betaGap.id} sig=${betaGap.sig} -->\n### beta\n\nDoes nothing yet; kept for R757.\n`;
+    const fw = await ruleRun({ calls: [{ name: 'docs_write', args: { path: crate, text: filled, base: cur.rev } }, { name: 'docs_gaps', args: { project: P } }] });
+    const [w757, g757] = (fw.results || []).map((x) => x || {});
+    const page757 = await read(crate);
+    const gapsNow = await waitText(gapsPage, (t) => /awaiting review/i.test(t) && /beta/.test(t.split(/awaiting review/i)[1] || ''), 8000);
+    put('src/lib.rs', lib('pub fn beta(n: u8) {}\n' + '/// Gamma doc R753.\npub fn gamma() {}\n\n/// Delta doc R756.\npub fn delta() {}\n'));
+    const m5 = merge('R757: beta changes its signature');
+    await waitText(crate, (t) => /pub fn beta\(n: u8\)/.test(t));
+    const st = await ruleRun({ calls: [{ name: 'docs_gaps', args: { project: P } }] });
+    const staleGap = ((((st.results || [])[0] || {}).result || {}).gaps || []).find((x) => x.id === 'rs:src/lib.rs::beta') || {};
+    check('R757', 'an AI fills a gap the generator left: docs_gaps names it (id, sig, page; the run prompt names the tool), docs_write puts the text beside the block with a fills marker, the page is marked needs-review and the marker stamped, the gap leaves the open list and shows as filled awaiting review (docs_gaps and the Gaps page); when the code\'s signature changes the filled gap is stale and open again',
+      !!betaGap.sig && betaGap.page === crate && (gq.has || {}).docs_gaps === true && w757.ok === true && page757.data.status === 'needs-review' && /<!-- fills: rs:src\/lib\.rs::beta sig=\w+ status=needs-review -->/.test(page757.data.text || '')
+      && g757.ok === true && !(g757.result.gaps || []).some((x) => x.id === betaGap.id) && (g757.result.filled || []).some((x) => x.id === betaGap.id && x.status === 'needs-review') && gapsNow.ms >= 0
+      && /Merged/.test(m5) && staleGap.kind === 'stale',
+      `gap ${JSON.stringify(betaGap)} · prompt names docs_gaps ${(gq.has || {}).docs_gaps} · write ${w757.ok} ${w757.error || ''} · page status ${page757.data.status} marker ${((page757.data.text || '').match(/<!-- fills:[^>]*-->/) || [])[0]} · open after ${JSON.stringify((g757.result || {}).gaps || []).slice(0, 120)} filled ${JSON.stringify((g757.result || {}).filled || [])} · gaps page ${gapsNow.ms} ms · after the signature change ${JSON.stringify(staleGap)}`);
+  }
   // R730-R738 (T-423, team note plans/docs-wiki.md): the docs wiki in the vault, against this hub and a throw-away bare
   // remote for the scratch vault (made a git checkout here; its .git goes again at the end, so later checks see it as before)
   async function docsChecks(U, A) {
@@ -7309,6 +7568,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         other.status === 200 && !(pick739.data.scaffolded || []).includes('r739-other') && !(pick739.data.mirrored || []).some((m) => m.project === 'r739-other') && (tree739.data.pages || []).length === 0 && !folder739
         && fs.existsSync(path.join(hubVault, '.git')) && sharedNow === sharedHead && sharedClean,
         `project ${other.status} · pickup ${JSON.stringify(pick739.data).slice(0, 200)} · its pages ${(tree739.data.pages || []).length} · its folder ${folder739} · own clone ${fs.existsSync(path.join(hubVault, '.git'))} · shared checkout moved ${sharedNow !== sharedHead}, clean ${sharedClean}`);
+      // R750-R757 (T-424, team note plans/autodoc.md): the auto-documentation, on a scratch project (r750-proj, in
+      // docs.projects) merged with worktree.js, against this hub's own vault clone and the throw-away vault remote
+      await autodocChecks(U, g, remote, remoteCount);
     } catch (e) { if (e.stopAfter) throw e; check('R730', 'the docs wiki checks ran', false, 'the checks themselves failed: ' + e.message); }
     finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); fs.rmSync(hubVault, { recursive: true, force: true }); }
     // R738: [static] both team MCP servers offer the docs tools alike; the page has the Docs tile and screen
@@ -7316,12 +7578,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const jsSrc = fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8');
       const jsTools = (jsSrc.match(/\{ name: '(docs_[a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
       const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search'];
-      check('R738', '[static] the seven docs tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
+      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search', 'docs_gaps'];
+      check('R738', '[static] the eight docs tools (docs_gaps since T-424) are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
         JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
         `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+    // R758: [static] the auto-documentation's wiring: a live-only job, the merge's nudge, the eight projects, the run prompt
+    { const src = (...p) => { try { return fs.readFileSync(path.join(MILLS, ...p), 'utf8'); } catch { return ''; } };
+      const modRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'mod.rs'), docsRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'docs.rs'), workRs = src('native', 'crates', 'pgm-ai-internal', 'src', 'work.rs'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
+      const eight = ['VibeRoller', 'Jcode-PGM', 'Jcode-PGM-Desktop', 'pgm-libs', 'Jcode-Mods', 'pgm-hyperprodman', 'pgm-prodsuit', 'pgm-shadowchat'];
+      const dflt = (/pub const DEFAULT_PROJECTS: \[&str; 8\] = \[([^\]]*)\]/.exec(docsRs) || [])[1] || '';
+      check('R758', '[static] the auto-documentation is a one-hub job (Instance job "autodoc", off on the dev hub unless devAllow names it), worktree.js merge leaves the hub a nudge (Docs/merged/<project>) and never waits for it, config docs.projects defaults to the eight VibeRoller projects (mirroring and generation alike), and the run prompt tells a run to fill the gaps it left with docs_gaps',
+        /DEV_JOBS: \[&str; \d+\] = \[[^\]]*"autodoc"/.test(modRs) && /allows\("autodoc"\)/.test(docsRs) && /function nudgeDocs/.test(wtSrc) && /'Docs', 'merged'/.test(wtSrc)
+        && eight.every((p) => dflt.includes(`"${p}"`)) && /docs_gaps/.test(workRs),
+        `job ${/"autodoc"/.test(modRs)} gate ${/allows\("autodoc"\)/.test(docsRs)} · nudge ${/function nudgeDocs/.test(wtSrc)} · default [${dflt}] · prompt ${/docs_gaps/.test(workRs)}`); }
+  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
@@ -7536,6 +7807,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
   await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
   await installChecks(U); // R720-R727: one-command installs and updates with a single-use install code
+  await setupChecks(U); // R770-R779: PGM Setup, the native installer (T-454), the real binary in text mode
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
@@ -13132,6 +13404,232 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const tracked = spawnSync('git', ['ls-files', 'bridge/profiles', 'bridge/auth.json', 'bridge/state.json', 'bridge/hub-state.json'], { cwd: MILLS, encoding: 'utf8' }).stdout.trim();
   const configs = accts.filter(Boolean).every((p) => fs.existsSync(path.join(prodDir(p), 'config.json')));
   check('R35', 'account files are untracked (git cannot delete them on merge) and every account has its config.json', !tracked && configs, tracked || (configs ? '' : 'a profile is missing config.json'));
+}
+
+// R790 to R799 (T-455): the people-facing scripts became native programs. vr-data packs and restores a hub's data
+// (deploy/pack-data.* and restore-data.sh), vr-run start / stop / status / autostart is the hub's launcher (bridge/start.*,
+// autostart-windows.cmd), and the AI host's scripts hand over to vr-host. The scripts stay as legacy shims that reach the
+// binaries. Every check drives the real binaries in a scratch folder of its own; systemd is a stand-in `systemctl` on
+// the PATH, so the machine's real services are never touched. (--only-r790 runs just these.)
+const L790 = {
+  R790: 'vr-data pack, then vr-data restore, carries a hub\'s data to another checkout exactly: every data path deploy/pack-data.sh packs (Rules too) arrives byte for byte, logs, temporary files and code stay behind, the hub\'s service is stopped before and started after, the accounts and Unity\'s chat key are counted, the data is group-shared, the settings files are 660 and nothing is readable by others',
+  R791: 'vr-data restore refuses an archive with anything but hub data in it (code, an unknown folder, a path that climbs out, a link) and changes nothing: the hub\'s service is not stopped and no file is written',
+  R792: 'vr-data restore never overwrites the accounts a checkout already has (its bridge/auth.json or bridge/profiles): it refuses before it stops the hub, and those accounts stay as they were',
+  R793: 'vr-data pack refuses while the hub still answers on its port (from bridge/config.local.json, then config.json) and writes no archive',
+  R794: 'vr-data restore fails, and says where to look, when the hub does not answer after the restore (the start-up check); without a service for the hub it refuses while the hub answers and, once the hub is stopped, restores and says to start it with vr-run start',
+  R795: 'the native and the old data moves work together: the data list vr-data uses is exactly deploy/pack-data.sh\'s and restore-data.sh\'s, an archive the old pack-data.sh makes is restored by vr-data, and one vr-data makes passes the old restore-data.sh\'s refusal line',
+  R796: 'vr-run start --background starts the hub of a checkout\'s bridge folder and says where its log is; vr-run status then says it runs and answers on its port (exit 0); vr-run stop stops it and what it started, and status says it is not running (exit 3) with nothing answering',
+  R797: 'on the first run (no bridge/auth.json) vr-run start asks for the first password and gives it to set-password.js, and with no one to ask it refuses instead of starting a hub nobody can sign in to',
+  R798: 'with kept Rust builds next to it (native/dist/<target>/current), vr-run start serves the newest build instead of run.js (what start.sh did), found from its own folder without --root, and vr-run stop stops that build too',
+  R799: 'the legacy scripts reach the native programs: bridge/start.sh hands over to vr-run when the checkout has it built, start-node.sh and host-tools/viberoller-host-control.sh to the vr-host in their folder, and deploy/restore-data.sh to vr-data',
+};
+async function nativeLaunchersCheck() {
+  if (WIN) { for (const [id, l] of Object.entries(L790)) skip(id, l, 'drives sh, tar and the Linux builds (Windows: the shims are .cmd)'); return; }
+  const T = 'x86_64-unknown-linux-gnu', native = path.join(MILLS, 'native'), home = (() => { try { return os.userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+  const env0 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
+  env0.PATH = path.join(env0.CARGO_HOME, 'bin') + path.delimiter + (env0.PATH || '');
+  const crates = ['vr-data', 'vr-run', 'vr-host'].filter((c) => fs.existsSync(path.join(native, 'crates', c)));
+  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c])], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
+  const bin = (n) => path.join(NATIVE_TARGET, 'release', n);
+  if (built.status !== 0 || !fs.existsSync(bin('vr-data')) || !fs.existsSync(bin('vr-run'))) { const why = 'the native programs do not build: ' + String(built.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 200); for (const [id, l] of Object.entries(L790)) check(id, l, false, why); return; }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r790-'));
+  const procs = [];
+  try {
+    const put = (f, text, mode) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); if (mode) fs.chmodSync(f, mode); };
+    const cp = (from, to) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); fs.chmodSync(to, 0o755); };
+    const run = (exe, args, opts = {}) => { const r = spawnSync(exe, args, { encoding: 'utf8', timeout: opts.timeout || 60000, ...opts }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
+    const tree = (dir) => { const out = {}; const walk = (rel) => { const a = path.join(dir, rel); const st = fs.lstatSync(a); if (st.isDirectory()) { for (const k of fs.readdirSync(a).sort()) walk(rel ? rel + '/' + k : k); } else out[rel] = fs.readFileSync(a, 'utf8'); }; if (fs.existsSync(dir)) walk(''); return out; };
+    const mode = (f) => fs.statSync(f).mode & 0o777;
+    const dead = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    const readPid = (f) => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch { return 0; } };
+    // a stand-in hub: answers /api/status with 200 on its port, writes its pid
+    const srv = path.join(tmp, 'srv.js');
+    put(srv, `const http = require('http'), fs = require('fs'); const port = Number(process.argv[2]), pidf = process.argv[3];\nif (pidf) fs.writeFileSync(pidf, String(process.pid));\nhttp.createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404, { 'content-type': 'application/json' }); r.end('{"ok":true}'); }).listen(port, '127.0.0.1');\n`);
+    // the stand-in systemctl: logs every call; "--user cat <unit>" finds the unit, start runs the stand-in hub (MODE=dead: nothing comes up)
+    const fake = path.join(tmp, 'fakebin');
+    put(path.join(fake, 'systemctl'), `#!/bin/sh\necho "$*" >> "$SYSTEMCTL_LOG"\ncase "$*" in\n  "--user cat viberoller-hub"|"--user cat viberoller-hub.service") exit 0 ;;\n  "--user stop viberoller-hub") [ -f "$HUB_PIDF" ] && kill "$(cat "$HUB_PIDF")" 2>/dev/null; rm -f "$HUB_PIDF"; exit 0 ;;\n  "--user start viberoller-hub") [ "$MODE" = dead ] && exit 0; nohup "${process.execPath}" "${srv}" "$HUB_PORT" "$HUB_PIDF" >/dev/null 2>&1 & exit 0 ;;\nesac\nexit 0\n`, 0o755);
+    // the data list as deploy/pack-data.sh has it (R742 reads it the same way)
+    const packSh = fs.readFileSync(path.join(MILLS, 'deploy', 'pack-data.sh'), 'utf8'), restoreSh = fs.readFileSync(path.join(MILLS, 'deploy', 'restore-data.sh'), 'utf8');
+    const packed = ((/for p in ([^;]+); do/.exec(packSh) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
+    const fill = (root) => {
+      for (const p of packed) { if (/\.(json|key|secret)$/.test(p)) put(path.join(root, p), JSON.stringify({ p })); else put(path.join(root, p, 'x.json'), JSON.stringify({ p })); }
+      put(path.join(root, 'bridge/profiles/t-user/auth.json'), '{"user":"t-user"}'); put(path.join(root, 'Chat/agent-key.json'), '{"k":1}');
+      put(path.join(root, 'Chat/deep/er/m.json'), 'deep'); put(path.join(root, 'Rules/team/r1.json'), '{"rule":1}');
+      put(path.join(root, 'Chat/noise.log'), 'log'); put(path.join(root, 'Board/w.tmp'), 'tmp'); put(path.join(root, 'bridge/server.js'), '// code'); put(path.join(root, 'web/index.html'), '<html>');
+    };
+    const dataOf = (root) => Object.fromEntries(Object.entries(tree(root)).filter(([k]) => packed.some((p) => k === p || k.startsWith(p + '/')) && !/\.(log|tmp)$/.test(k)));
+    const P1 = await freePort(PORT + 340), P2 = await freePort(P1 + 1);
+    const sysLog = path.join(tmp, 'systemctl.log'), hubPidf = path.join(tmp, 'hub.pid');
+    const envSys = (extra = {}) => ({ ...process.env, PATH: fake + path.delimiter + process.env.PATH, SYSTEMCTL_LOG: sysLog, HUB_PIDF: hubPidf, HUB_PORT: String(P2), ...extra });
+    const stopFakeHub = () => { const p = readPid(hubPidf); if (p) { try { process.kill(p); } catch {} } try { fs.rmSync(hubPidf, { force: true }); } catch {} };
+    const fresh = (name) => { const d = path.join(tmp, name); put(path.join(d, 'bridge', 'config.local.json'), JSON.stringify({ port: P2 })); put(path.join(d, 'bridge', 'config.json'), JSON.stringify({ port: 1 })); return d; };
+
+    // R790: pack → restore
+    const old = path.join(tmp, 'old'); fill(old); put(path.join(old, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    const arch = path.join(tmp, 'data.tar.gz');
+    const pk = run(bin('vr-data'), ['pack', '--root', old, '--out', arch]);
+    const nw = fresh('new'); fs.writeFileSync(sysLog, '');
+    const rs = run(bin('vr-data'), ['restore', arch, '--root', nw], { env: envSys() });
+    const sysCalls = fs.readFileSync(sysLog, 'utf8').trim().split('\n');
+    const want = dataOf(old), got = dataOf(nw);
+    const same = JSON.stringify(want) === JSON.stringify(got), noCode = !fs.existsSync(path.join(nw, 'bridge/server.js')) && !fs.existsSync(path.join(nw, 'web')) && !fs.existsSync(path.join(nw, 'Chat/noise.log')) && !fs.existsSync(path.join(nw, 'Board/w.tmp'));
+    const perms = { chatDir: mode(path.join(nw, 'Chat/deep')).toString(8), key: mode(path.join(nw, 'Chat/agent-key.json')).toString(8), auth: mode(path.join(nw, 'bridge/auth.json')).toString(8), rules: mode(path.join(nw, 'Rules/team/r1.json')).toString(8) };
+    const permsOk = (mode(path.join(nw, 'Chat/deep')) & 0o770) === 0o770 && (mode(path.join(nw, 'Chat/deep')) & 0o007) === 0 && mode(path.join(nw, 'bridge/auth.json')) === 0o660 && (mode(path.join(nw, 'Rules/team/r1.json')) & 0o667) === 0o660;
+    const order = sysCalls.indexOf('--user stop viberoller-hub') >= 0 && sysCalls.indexOf('--user stop viberoller-hub') < sysCalls.indexOf('--user start viberoller-hub');
+    check('R790', L790.R790, pk.code === 0 && packed.length >= 20 && packed.includes('Rules') && rs.code === 0 && same && noCode && permsOk && order
+      && /accounts with a password file: 2/.test(rs.out) && /chat key: present/.test(rs.out) && /the hub is up with the data/.test(rs.out),
+      `pack ${pk.code}: ${pk.out.trim().split('\n')[0].slice(0, 100)} · restore ${rs.code}: ${rs.out.replace(/\s+/g, ' ').slice(0, 300)} · ${Object.keys(got).length}/${Object.keys(want).length} files same=${same} noCode=${noCode} perms ${JSON.stringify(perms)} systemctl ${JSON.stringify(sysCalls)}`);
+    stopFakeHub();
+
+    // R791: archives with more than data are refused whole
+    const ustar = (entries) => { // a tiny tar writer, so names tar itself would clean (../x) reach the restore as they are
+      const parts = [];
+      for (const e of entries) {
+        const h = Buffer.alloc(512), data = Buffer.from(e.data || '');
+        h.write(e.name, 0, 100, 'utf8'); h.write((e.type === '2' ? '0000777' : '0000644') + '\0', 100, 8, 'ascii'); h.write('0000000\0', 108, 8); h.write('0000000\0', 116, 8);
+        h.write((e.type === '0' ? data.length : 0).toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii'); h.write('00000000000\0', 136, 12, 'ascii'); h.write('        ', 148, 8, 'ascii'); h.write(e.type, 156, 1, 'ascii');
+        if (e.link) h.write(e.link, 157, 100, 'utf8'); h.write('ustar\0', 257, 6, 'ascii'); h.write('00', 263, 2, 'ascii');
+        let sum = 0; for (const b of h) sum += b; h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+        parts.push(h); if (e.type === '0') { parts.push(data, Buffer.alloc((512 - (data.length % 512)) % 512)); }
+      }
+      parts.push(Buffer.alloc(1024)); return require('zlib').gzipSync(Buffer.concat(parts));
+    };
+    const good = { name: 'Chat/a.json', type: '0', data: '{}' };
+    const bads = { code: [good, { name: 'bridge/server.js', type: '0', data: 'x' }], unknown: [good, { name: 'Secrets/x.json', type: '0', data: 'x' }], climbs: [good, { name: 'Chat/../../evil.sh', type: '0', data: 'x' }], link: [good, { name: 'Chat/evil', type: '2', link: '/etc/passwd' }] };
+    const r791 = {};
+    for (const [k, ents] of Object.entries(bads)) {
+      const a = path.join(tmp, `bad-${k}.tar.gz`); fs.writeFileSync(a, ustar(ents));
+      const d = fresh('bad-' + k); const before = JSON.stringify(tree(d)); fs.writeFileSync(sysLog, '');
+      const r = run(bin('vr-data'), ['restore', a, '--root', d], { env: envSys() });
+      r791[k] = { code: r.code, refused: /refusing/i.test(r.out), unchanged: JSON.stringify(tree(d)) === before && !fs.existsSync(path.join(tmp, 'evil.sh')), noStop: fs.readFileSync(sysLog, 'utf8').indexOf('stop') < 0, said: r.out.trim().split('\n')[0].slice(0, 90) };
+    }
+    check('R791', L790.R791, Object.values(r791).every((x) => x.code === 1 && x.refused && x.unchanged && x.noStop), JSON.stringify(r791));
+
+    // R792: existing accounts are never overwritten
+    const r792 = {};
+    for (const k of ['auth', 'profiles']) {
+      const d = fresh('has-' + k); if (k === 'auth') put(path.join(d, 'bridge/auth.json'), '{"mine":true}'); else put(path.join(d, 'bridge/profiles/zed/auth.json'), '{"mine":true}');
+      const before = JSON.stringify(tree(d)); fs.writeFileSync(sysLog, '');
+      const r = run(bin('vr-data'), ['restore', arch, '--root', d], { env: envSys() });
+      r792[k] = { code: r.code, said: /already has account data/i.test(r.out), unchanged: JSON.stringify(tree(d)) === before, noStop: fs.readFileSync(sysLog, 'utf8').indexOf('stop') < 0 };
+    }
+    check('R792', L790.R792, Object.values(r792).every((x) => x.code === 1 && x.said && x.unchanged && x.noStop), JSON.stringify(r792));
+
+    // R793: pack refuses while the hub answers (the scratch hub itself, its port in the copy's config.local.json)
+    const live = path.join(tmp, 'live'); fill(live); put(path.join(live, 'bridge', 'config.local.json'), JSON.stringify({ port: PORT })); put(path.join(live, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    const out793 = path.join(tmp, 'live.tar.gz'), r793 = run(bin('vr-data'), ['pack', '--root', live, '--out', out793]);
+    check('R793', L790.R793, r793.code === 1 && /still running/i.test(r793.out) && !fs.existsSync(out793), `exit ${r793.code}: ${r793.out.trim().slice(0, 160)}; archive written: ${fs.existsSync(out793)}`);
+
+    // R794: the start-up check fails loudly; without a service: refuse while it answers, then restore and say how to start it
+    const d794 = fresh('dead'); fs.writeFileSync(sysLog, '');
+    const r794 = run(bin('vr-data'), ['restore', arch, '--root', d794, '--wait', '3'], { env: envSys({ MODE: 'dead' }) });
+    const d794b = fresh('nounit');
+    const blocker = spawn(process.execPath, [srv, String(P2), path.join(tmp, 'blocker.pid')], { stdio: 'ignore' }); procs.push(blocker);
+    for (let i = 0; i < 40 && !(await listening(P2)); i++) await sleep(100);
+    const r794b = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
+    const r794bWrote = fs.existsSync(path.join(d794b, 'bridge/auth.json'));
+    killTree(blocker); for (let i = 0; i < 40 && (await listening(P2)); i++) await sleep(100);
+    const r794c = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
+    check('R794', L790.R794, r794.code === 1 && /did not answer/.test(r794.out) && /journalctl --user -u viberoller-hub/.test(r794.out)
+      && r794b.code === 1 && /still running/i.test(r794b.out) && !r794bWrote
+      && r794c.code === 0 && fs.existsSync(path.join(d794b, 'bridge/auth.json')) && /vr-run start/.test(r794c.out),
+      `dead: ${r794.code} ${r794.out.replace(/\s+/g, ' ').slice(-140)} · answering, no unit: ${r794b.code} ${r794b.out.trim().slice(0, 80)} · stopped, no unit: ${r794c.code} ${r794c.out.replace(/\s+/g, ' ').slice(-120)}`);
+
+    // R795: old and new together
+    const listed = run(bin('vr-data'), ['paths']).out.trim().split('\n');
+    const allow = ((/grep -qv '\^\\\((.*)\\\)' &&/.exec(restoreSh) || [])[1] || '');
+    const oldArch = path.join(tmp, 'old-script.tar.gz');
+    const oldCheckout = path.join(tmp, 'oldscript'); fill(oldCheckout); put(path.join(oldCheckout, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    cp(path.join(MILLS, 'deploy', 'pack-data.sh'), path.join(oldCheckout, 'deploy', 'pack-data.sh'));
+    const ops = run('sh', [path.join(oldCheckout, 'deploy', 'pack-data.sh')], { env: { ...process.env, HOME: tmp } });
+    const made = fs.readdirSync(tmp).find((f) => /^viberoller-data-.*\.tar\.gz$/.test(f)); if (made) fs.renameSync(path.join(tmp, made), oldArch);
+    const d795 = fresh('from-old'); stopFakeHub();
+    const r795 = run(bin('vr-data'), ['restore', oldArch, '--root', d795], { env: envSys() }); stopFakeHub();
+    const refuseLine = (restoreSh.split('\n').find((l) => l.startsWith('tar -tzf "$ARCHIVE" | grep -qv')) || '');
+    const oldTakes = run('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: arch } });
+    check('R795', L790.R795, JSON.stringify(listed) === JSON.stringify(packed) && packed.every((p) => allow.includes(p.replace(/^bridge\//, '').replace(/\.json$/, '').replace(/\./g, '\\.')))
+      && ops.code === 0 && !!made && r795.code === 0 && JSON.stringify(dataOf(d795)) === JSON.stringify(dataOf(oldCheckout)) && /accepted/.test(oldTakes.out),
+      `vr-data paths ${listed.length} (same as pack-data.sh: ${JSON.stringify(listed) === JSON.stringify(packed)}) · old pack ${ops.code} → vr-data restore ${r795.code} ${r795.out.replace(/\s+/g, ' ').slice(0, 80)} · old restore line on vr-data's archive: ${oldTakes.out.trim().slice(-40)}`);
+
+    // R796 / R797: the launcher, with run.js (no Rust builds) in a scratch checkout; node and claude are on the PATH
+    put(path.join(fake, 'claude'), '#!/bin/sh\necho fake claude\n', 0o755);
+    const lroot = path.join(tmp, 'hubpc', 'bridge'), P3 = await freePort(P2 + 1);
+    put(path.join(lroot, 'config.json'), JSON.stringify({ port: P3 }));
+    put(path.join(lroot, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P3} } });\n`);
+    put(path.join(lroot, 'set-password.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'auth.json'), JSON.stringify({ firstPassword: process.argv[2] }));\n`);
+    put(path.join(lroot, 'run.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'run.pid'), String(process.pid));\nrequire('http').createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404); r.end('{}'); }).listen(${P3}, '127.0.0.1');\n`);
+    const envL = { ...process.env, PATH: fake + path.delimiter + path.dirname(process.execPath) + path.delimiter + process.env.PATH };
+    const noAsk = run(bin('vr-run'), ['start', '--background', '--root', lroot], { env: envL, input: '' });
+    const noAskUp = await listening(P3);
+    const first = spawn(bin('vr-run'), ['start', '--root', lroot], { env: envL, stdio: ['pipe', 'ignore', 'ignore'] }); procs.push(first); first.stdin.end('pw-first-0001\n');
+    for (let i = 0; i < 150 && !(await listening(P3)); i++) await sleep(100);
+    const firstUp = await listening(P3);
+    const authNow = (() => { try { return JSON.parse(fs.readFileSync(path.join(lroot, 'auth.json'), 'utf8')); } catch { return {}; } })();
+    const firstStop = run(bin('vr-run'), ['stop', '--root', lroot], { env: envL, timeout: 60000 });
+    for (let i = 0; i < 100 && first.exitCode === null; i++) await sleep(100);
+    check('R797', L790.R797, noAsk.code === 1 && /password/i.test(noAsk.out) && !noAskUp && !fs.existsSync(path.join(lroot, '.vr-run.pid')) && firstUp && authNow.firstPassword === 'pw-first-0001' && firstStop.code === 0 && first.exitCode !== null,
+      `no one to ask: ${noAsk.code} ${noAsk.out.trim().slice(0, 120)} · asked: up ${firstUp}, auth.json ${JSON.stringify(authNow)}, stop ${firstStop.code}, launcher ended ${first.exitCode}`);
+    const st0 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL });
+    const bg = run(bin('vr-run'), ['start', '--background', '--root', lroot], { env: envL, timeout: 90000 });
+    const st1 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL }), stj = run(bin('vr-run'), ['status', '--root', lroot, '--json'], { env: envL });
+    const runPid = readPid(path.join(lroot, 'run.pid'));
+    const sp = run(bin('vr-run'), ['stop', '--root', lroot], { env: envL, timeout: 60000 });
+    for (let i = 0; i < 50 && runPid && !dead(runPid); i++) await sleep(100);
+    const st2 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL });
+    const j = (() => { try { return JSON.parse(stj.out); } catch { return {}; } })();
+    check('R796', L790.R796, st0.code === 3 && bg.code === 0 && /vr-run\.log/.test(bg.out) && st1.code === 0 && /answers/.test(st1.out) && j.running === true && j.answers === true && j.port === P3
+      && sp.code === 0 && runPid > 0 && dead(runPid) && st2.code === 3 && !(await listening(P3)) && !fs.existsSync(path.join(lroot, '.vr-run.pid')),
+      `before ${st0.code} · start ${bg.code}: ${bg.out.trim().split('\n').pop().slice(0, 100)} · status ${st1.code} ${JSON.stringify(j)} · stop ${sp.code}: ${sp.out.trim().slice(0, 60)}; run.js ${runPid} gone ${runPid ? dead(runPid) : '-'} · after ${st2.code}`);
+
+    // R798: the kept builds win over run.js; vr-run finds its checkout from its own folder
+    const pc2 = path.join(tmp, 'hubpc2'), r2 = path.join(pc2, 'bridge'), dist = path.join(pc2, 'native', 'dist', T), P4 = await freePort(P3 + 1);
+    put(path.join(r2, 'config.json'), JSON.stringify({ port: P4, rustHub: { alone: true } })); put(path.join(r2, 'auth.json'), '{}');
+    put(path.join(r2, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P4} } });\n`);
+    put(path.join(r2, 'run.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'ran-run-js'), '1'); setInterval(() => {}, 1000);\n`);
+    const fakeHub = path.join(tmp, 'fake-vr-hub.js');
+    put(fakeHub, `if (process.argv.includes('--modules')) { console.log(''); process.exit(0); }\nconst port = Number(process.argv[process.argv.indexOf('--port') + 1]); require('fs').writeFileSync(process.env.HUBPID, String(process.pid));\nrequire('http').createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404); r.end('{"serving":"' + (process.env.VR_SERVING || '') + '"}'); }).listen(port, '127.0.0.1');\n`);
+    put(path.join(dist, 'b1', 'vr-hub'), `#!/bin/sh\nexec "${process.execPath}" "${fakeHub}" "$@"\n`, 0o755); put(path.join(dist, 'current'), 'b1\n');
+    cp(bin('vr-run'), path.join(dist, 'vr-run'));
+    const hubPid798 = path.join(tmp, 'hub798.pid');
+    const envB = { ...envL, HUBPID: hubPid798 };
+    const bg2 = run(path.join(dist, 'vr-run'), ['start', '--background'], { env: envB, cwd: tmp, timeout: 90000 });
+    const st798 = run(path.join(dist, 'vr-run'), ['status', '--json'], { env: envB, cwd: tmp });
+    const j798 = (() => { try { return JSON.parse(st798.out); } catch { return {}; } })();
+    const hp = readPid(hubPid798);
+    const sp2 = run(path.join(dist, 'vr-run'), ['stop'], { env: envB, cwd: tmp, timeout: 60000 });
+    for (let i = 0; i < 50 && hp && !dead(hp); i++) await sleep(100);
+    check('R798', L790.R798, bg2.code === 0 && j798.answers === true && j798.root === fs.realpathSync(r2) && hp > 0 && !fs.existsSync(path.join(r2, 'ran-run-js')) && sp2.code === 0 && dead(hp) && !(await listening(P4)),
+      `start ${bg2.code}: ${bg2.out.trim().split('\n').pop().slice(0, 100)} · status ${JSON.stringify(j798)} · build pid ${hp} · run.js ran: ${fs.existsSync(path.join(r2, 'ran-run-js'))} · stop ${sp2.code}, build gone ${hp ? dead(hp) : '-'}`);
+
+    // R799: the legacy shims reach the binaries
+    const pc3 = path.join(tmp, 'shim'), r3 = path.join(pc3, 'bridge'), P5 = await freePort(P4 + 1);
+    cp(path.join(BRIDGE, 'start.sh'), path.join(r3, 'start.sh')); put(path.join(r3, 'auth.json'), '{}'); put(path.join(r3, 'config.json'), JSON.stringify({ port: P5 }));
+    put(path.join(r3, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P5} } });\n`);
+    put(path.join(r3, 'run.js'), `require('http').createServer((q, r) => { r.writeHead(200); r.end('{}'); }).listen(${P5}, '127.0.0.1');\n`);
+    cp(bin('vr-run'), path.join(pc3, 'native', 'dist', T, 'vr-run'));
+    const viaSh = run('sh', [path.join(r3, 'start.sh'), '--background'], { env: envL, timeout: 90000 });
+    const st799 = run(path.join(pc3, 'native', 'dist', T, 'vr-run'), ['status', '--root', r3], { env: envL });
+    const sp799 = run(path.join(pc3, 'native', 'dist', T, 'vr-run'), ['stop', '--root', r3], { env: envL, timeout: 60000 });
+    const hd = path.join(tmp, 'hostdir'), envH = { ...process.env, HOME: path.join(tmp, 'home'), VR_HOST_NO_BOOT: '1', VR_HOST_NO_PATH: '1' }; delete envH.INVOCATION_ID; delete envH.VR_HOST_DIR;
+    cp(bin('vr-host'), path.join(hd, 'vr-host')); cp(path.join(BRIDGE, 'host-tools', 'viberoller-host-control.sh'), path.join(hd, 'host-tools', 'viberoller-host-control.sh')); cp(path.join(BRIDGE, 'start-node.sh'), path.join(hd, 'start-node.sh'));
+    const ctl = run('sh', [path.join(hd, 'host-tools', 'viberoller-host-control.sh'), 'version'], { env: envH });
+    const sn = spawn('sh', [path.join(hd, 'start-node.sh')], { env: envH, stdio: 'ignore', detached: true }); procs.push(sn);
+    let snLog = ''; for (let i = 0; i < 60 && !/\[vr-host\]/.test(snLog); i++) { await sleep(250); try { snLog = fs.readFileSync(path.join(hd, 'ai-node.log'), 'utf8'); } catch {} }
+    try { process.kill(-sn.pid, 'SIGTERM'); } catch {} killTree(sn);
+    const dep = path.join(tmp, 'depl'); cp(path.join(MILLS, 'deploy', 'restore-data.sh'), path.join(dep, 'deploy', 'restore-data.sh')); fs.mkdirSync(path.join(dep, 'bridge'), { recursive: true }); cp(bin('vr-data'), path.join(dep, 'native', 'dist', T, 'vr-data'));
+    const viaRestore = run('sh', [path.join(dep, 'deploy', 'restore-data.sh'), path.join(tmp, 'bad-code.tar.gz')], { env: envSys() });
+    check('R799', L790.R799, viaSh.code === 0 && st799.code === 0 && sp799.code === 0 && !(await listening(P5))
+      && ctl.code === 0 && new RegExp(T).test(ctl.out) && /\[vr-host\]/.test(snLog) && viaRestore.code === 1 && /vr-data pack/.test(viaRestore.out),
+      `start.sh → ${viaSh.code} ${viaSh.out.trim().split('\n').pop().slice(0, 80)}, status ${st799.code}, stop ${sp799.code} · control.sh version → ${ctl.out.trim().slice(0, 60)} · start-node.sh → ${snLog.trim().split('\n').pop() || 'no log'} · restore-data.sh → ${viaRestore.out.trim().split('\n')[0].slice(0, 100)}`);
+  } catch (e) { // every check not reached yet fails with the reason (so --stop-after R799 still stops)
+    if (e.stopAfter) throw e;
+    const seen = new Set(results.map((r) => r.id));
+    for (const [id, l] of Object.entries(L790)) if (!seen.has(id)) check(id, l, false, 'the checks crashed before this one: ' + e.stack.split('\n').slice(0, 3).join(' '));
+  } finally {
+    for (const p of procs) killTree(p);
+    try { const p = Number(fs.readFileSync(path.join(tmp, 'hub.pid'), 'utf8')); if (p) process.kill(p); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 (async () => {

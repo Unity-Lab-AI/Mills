@@ -13,6 +13,8 @@ path = "src/lib.rs"
 [dependencies]
 pgm-core-internal = { path = "../pgm-core-internal" }
 pgm-net-internal = { path = "../pgm-net-internal" }
+# T-424: the auto-documentation's readers (built on repomap)
+pgm-context-internal = { path = "../pgm-context-internal" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 regex = "1"
 reqwest = { version = "0.13.3", default-features = false, features = ["rustls-no-provider", "json"] }

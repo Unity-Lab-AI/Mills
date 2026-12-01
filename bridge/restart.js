@@ -60,7 +60,7 @@ function windowRoot(pid) {
   let cur = byPid.get(pid);
   while (cur) {
     const parent = byPid.get(cur.ParentProcessId);
-    const ours = parent && (parent.Name === 'node.exe' || (parent.Name === 'cmd.exe' && /start[\w-]*\.bat/i.test(parent.CommandLine || '')));
+    const ours = parent && (parent.Name === 'node.exe' || parent.Name === 'vr-run.exe' /* the native launcher start.bat hands over to (T-455) */ || (parent.Name === 'cmd.exe' && /start[\w-]*\.bat/i.test(parent.CommandLine || '')));
     if (!ours) break;
     cur = parent;
   }

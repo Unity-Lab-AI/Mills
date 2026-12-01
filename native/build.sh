@@ -83,12 +83,13 @@ case "${1:-all}" in
     # (FR3): each build is staged under dist/<target>/<commit>/ and then put in service by native/use-build.sh (the files
     # at dist/<target>/ itself, where run.js, vr-run, the Downloads and the hosts' updates read them), which keeps the
     # current build + the 2 newest good ones. VR_STAGE_ONLY=1 stages without putting it in service: the auto-deploy
-    # tries the build first (deploy/trial.sh) and puts it in service itself.
+    # tries the build first (deploy/trial.sh) and puts it in service itself. pgm-setup (PGM Setup, crates/vr-setup,
+    # T-454) is served by the hub's install routes, stamped with a single-use install code (GET /install/<code>/setup).
     C=${VR_COMMIT:-nocommit-$(date -u +%Y%m%d%H%M%S)}
     for T in "$LINUX" "$WIN"; do
       [ -d "$TGT/$T/release" ] || continue
       S="dist/$T/.stage"; rm -rf "$S"; mkdir -p "$S"
-      for b in vr-host vr-hostw vr-desktop vr-hub vr-run; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
+      for b in vr-host vr-hostw vr-desktop vr-hub vr-run vr-data pgm-setup; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
       # Windows: the desktop app loads WebView2Loader.dll from its own folder (the windows-gnu build cannot link it in)
       [ -f "$TGT/$T/release/WebView2Loader.dll" ] && cp "$TGT/$T/release/WebView2Loader.dll" "$S/"
       printf '{"version":"%s","commit":"%s","target":"%s","builtAt":"%s"}\n' "${VR_VERSION:-}" "${VR_COMMIT:-}" "$T" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$S/BUILD.json"

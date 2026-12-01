@@ -1,0 +1,16 @@
+[package]
+name = "vr-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "VibeRoller's data move: packs a hub's data (hub stopped) and restores it on another checkout (data only, accounts never overwritten, group-shared, the start-up check), Windows and Linux; replaces deploy/pack-data.cmd/.sh and restore-data.sh"
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+pgm-dist-internal = { path = "../pgm-dist-internal" }
+pgm-platform-internal = { path = "../pgm-platform-internal" }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

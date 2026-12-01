@@ -7,6 +7,56 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.89.0 — 2026-12-01
+
+MINOR (a new installer program, new native programs, new hub routes and tools). Sponge, 2026-12-01: *"most of the
+projects revolving around viberoller should all have their own auto docs and manual AI edited docs"* and *"ideally we
+should have exes and binaries in place of scripts … so that windows and linux binaries should 'just work' … GUI
+installers are preferred."*
+
+### Added
+- **PGM Setup** (`pgm-setup` / `pgm-setup.exe`, new crate `vr-setup`; T-454): one native GUI installer for Windows and
+  Linux (egui, one self-contained binary; a text mode when there is no display or with `--text`).
+  - **Products:** it installs, updates and uninstalls Jcode PGM, Jcode PGM Desktop, the native AI host and the
+    VibeRoller app.
+  - **Windows:** no admin needed. It sets the user PATH, adds a Start menu shortcut and an uninstall entry under HKCU.
+  - **Linux:** `~/.local/bin`, a .desktop entry, and the Desktop's .deb through pkexec/apt when the person agrees.
+  - **Sign-in:** the Download panel's new "Download installer" button serves the program with the single-use install
+    code appended to it (`GET /install/<code>/setup?os=`), so a double-click just works. Without one it asks for the
+    hub and signs in with a device code.
+  - **Safety:** every file is checked against the release's SHA256SUMS, and a failed check installs nothing. The code
+    and tokens are never printed or logged, and the copy kept for uninstalling has the code stripped.
+  - **Library:** the logic is in `pgm-dist-internal::setup`, so Jcode PGM's updater can share it.
+  - **Checks:** R770–R779 drive the real binary.
+- **`vr-data pack` / `restore`** (new program; T-455) replace `deploy/pack-data.*` and `restore-data.sh`, with the same
+  rules: the same paths, Rules included; refusing anything but hub data; never overwriting accounts; refusing while the
+  hub runs. Restore is stricter than the script: links and `..` paths are refused.
+- **`vr-run start | stop | status | autostart [off]`** replace `bridge/start.*` and `autostart-windows.cmd`. The host
+  scripts' jobs were already `vr-host` subcommands.
+  - **The scripts stay as marked one-line legacy shims** that call the program when it is there, so existing installs
+    and the frozen JavaScript fallback keep working.
+  - **Checks:** R790–R799.
+- **Auto docs for every VibeRoller project** (T-424: T-434, T-435, T-438; spec in the team note plans/autodoc.md).
+  - **What is generated:** `pgm-context-internal::autodoc`, built on repomap, reads Rust (`syn`) and JS/TS without
+    compiling. `pgm-collab-internal::autodoc` writes Reference pages per crate and folder, plus Routes, MCP tools,
+    Config keys, Programs, Versions and Data files, and a Gaps page. The same code gives the same bytes, and text
+    outside the generated block is never touched.
+  - **When it runs (live only):** after a merge (`worktree.js merge` leaves a nudge), when a project is new, and in an
+    hourly catch-up. A failure never holds up a merge.
+  - **Which projects:** config `docs.projects` now defaults to VibeRoller, Jcode-PGM, Jcode-PGM-Desktop, pgm-libs,
+    Jcode-Mods, pgm-hyperprodman, pgm-prodsuit and pgm-shadowchat.
+  - **AI-edited docs:** the new tool `docs_gaps` (in both tool lists and the run prompt) lists what is undocumented,
+    and `mine: true` reads the run's own worktree. What an AI writes is marked needs-review.
+  - **The mirror:** it takes up to 500 files a project, READMEs and `docs/` first.
+  - **Checks:** R750–R758.
+
+### Fixed
+- **The handoff to the server** (`bridge/handoff.js` 1.2.7) now moves `Rules`, `bridge/hub-signing.key` and
+  `bridge/release-key.json`, as pack-data does. R743 compares the two lists (red before the fix).
+- **pgm-platform-internal** no longer counts a finished child that was not reaped yet as running (found by R797).
+  The same fix reaches `vr-host`.
+- `restart.js --hard` (1.0.1) closes the whole window when `start.bat` handed over to `vr-run.exe`.
+
 ## 5.88.0 — 2026-12-01
 
 MINOR (new install routes, a new status field, new settings box). Sponge, 2026-12-01: *"finalize 1-16, as you can,

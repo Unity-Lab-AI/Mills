@@ -8,8 +8,11 @@
 //! - [`service`]: a program as a service: the Windows service (from boot, before anyone signs in), a start at sign-in
 //!   (Windows Run key), the systemd system service or user service (Linux); status, start, stop, start at boot
 //! - [`winsvc`] (Windows): running inside the Service Control Manager
+//! - [`launcher`]: a program serving on a local port: does it answer, its port from its settings, the launcher's pid
+//!   file, stopping it and waiting until it is gone
 
 pub mod folders;
+pub mod launcher;
 pub mod path;
 pub mod proc;
 pub mod service;

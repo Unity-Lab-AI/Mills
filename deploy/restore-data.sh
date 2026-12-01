@@ -7,6 +7,9 @@
 # keys arrive as they were (hub laws 1, 2, 8).
 set -eu
 ARCHIVE=${1:-}; APP=$(cd "$(dirname "$0")/.." && pwd)
+# LEGACY SHIM (T-455): `vr-data restore` (native/crates/vr-data) does this now, the same rules (bridge/handoff.js still
+# runs this file over ssh); it is used when the checkout has it built, else the frozen script below runs, as before.
+[ -x "$APP/native/dist/x86_64-unknown-linux-gnu/vr-data" ] && exec "$APP/native/dist/x86_64-unknown-linux-gnu/vr-data" restore "$@" --root "$APP"
 [ "$(id -u)" != 0 ] || { echo "Run as the hub's account, not root."; exit 1; }
 [ -f "$ARCHIVE" ] || { echo "Usage: sh deploy/restore-data.sh <viberoller-data-*.tar.gz>"; exit 1; }
 [ -d "$APP/bridge" ] || { echo "$APP is not the live checkout: run deploy/setup-server.sh first."; exit 1; }

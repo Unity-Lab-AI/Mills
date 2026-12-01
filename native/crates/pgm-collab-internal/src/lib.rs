@@ -9,7 +9,10 @@
 //!   pushed first; history, an optimistic lock, a background pull, no secrets (T-428)
 //! - [`docs`]: the docs wiki's layout in a vault: per-project wikis, page front-matter and badges, generated blocks,
 //!   the scaffold a new project gets, mirrored repo files (T-423)
+//! - [`autodoc`]: the auto-documentation: a project's code at a commit made into Reference pages and a gap list in its
+//!   wiki, incremental by changed files, the same bytes for the same code (T-424)
 
+pub mod autodoc;
 pub mod codefind;
 pub mod board;
 pub mod docs;

@@ -32,7 +32,7 @@ const BRIDGE = path.join(REPO, 'bridge');
 const MAINT = path.join(BRIDGE, '.maintenance'), HANDOFF = path.join(BRIDGE, '.handoff'), RESTART = path.join(BRIDGE, '.restart');
 // (front-sessions.json / device-locks.json: the Rust hub's sign-in module keeps them, behind config rustHub; work.json
 // and work-current.json: the default account's Work state + conversation, next to its state.json)
-const DATA = ['bridge/auth.json', 'bridge/state.json', 'bridge/work.json', 'bridge/work-current.json', 'bridge/api-keys.json', 'bridge/hub-state.json', 'bridge/front-sessions.json', 'bridge/device-locks.json', 'bridge/usage.json', 'bridge/assistant.json', 'bridge/providers.json', 'bridge/forgejo.json', 'bridge/forgejo-users.json', 'bridge/server-owners.json', 'bridge/ai-hosts.json', 'bridge/pgm-server.secret', 'bridge/gateway', 'bridge/profiles', 'bridge/profiles-deleted', 'bridge/security', 'Chat', 'Archive', 'Board', 'Notes', 'Avatars', 'Images', 'Api'];
+const DATA = ['bridge/auth.json', 'bridge/state.json', 'bridge/work.json', 'bridge/work-current.json', 'bridge/api-keys.json', 'bridge/hub-state.json', 'bridge/front-sessions.json', 'bridge/device-locks.json', 'bridge/release-key.json', 'bridge/usage.json', 'bridge/assistant.json', 'bridge/providers.json', 'bridge/forgejo.json', 'bridge/forgejo-users.json', 'bridge/server-owners.json', 'bridge/ai-hosts.json', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/gateway', 'bridge/profiles', 'bridge/profiles-deleted', 'bridge/security', 'Chat', 'Archive', 'Board', 'Notes', 'Rules', 'Avatars', 'Images', 'Api'];
 const SKIP = /\.(tmp|log)$/i;
 
 // ---------- a tar writer (ustar), gzipped: the shape deploy/restore-data.sh and plain tar read ----------
@@ -86,7 +86,7 @@ function pack(opts) {
   fs.writeFileSync(out, zlib.gzipSync(buildTar(entries), { level: 6 }));
   const accounts = files.filter((e) => /(^|\/)auth\.json$/.test(e.rel)).length;
   const lines = [`Packed ${files.length} files (${accounts} account password files, Chat/agent-key.json ${files.some((e) => e.rel === 'Chat/agent-key.json') ? 'present' : 'MISSING'}) from ${REPO}`, `→ ${out} (${(fs.statSync(out).size / 1024).toFixed(0)} KB)`, `This hub now answers "moved to the server" to new sign-ins, chat, board and notes (bridge/.maintenance); "undo" lifts that.`];
-  if (!opts.to) return lines.concat(`Copy the archive to the server, then there: sh /srv/apps/VibeRoller/app/deploy/restore-data.sh <it>`);
+  if (!opts.to) return lines.concat(`Copy the archive to the server, then there: vr-data restore <it> (or the legacy sh /srv/apps/VibeRoller/app/deploy/restore-data.sh <it>, which calls it)`);
   const dir = String(opts.dir || '/srv/apps/VibeRoller').replace(/\/+$/, ''), remote = `${dir}/${name}`;
   const cp = spawnSync('ssh', [opts.to, `cat > '${remote}'`], { input: fs.readFileSync(out), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (cp.status !== 0) { fs.unlinkSync(MAINT); throw new Error(`Could not copy the archive to ${opts.to}:${remote} (${(cp.stderr || '').trim() || 'ssh failed'}). Nothing changed on the server; writes here are back on.`); }

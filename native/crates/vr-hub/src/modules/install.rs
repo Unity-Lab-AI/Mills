@@ -7,6 +7,11 @@
 //!   GET  /install/<code>/file?asset=       one file of that product's version (the binary, SHA256SUMS); the scripts send
 //!        /install/file?asset=              the code in the X-VR-Install-Code header instead, so it is not in a logged URL
 //!   POST /install/<code>/done | /install/done (header)   the script finished: the code is used up
+//!   GET  /install/<code>/info?os= | /install/info?os= (header)   PGM Setup (T-454): what the code installs on that system
+//!                                          (product, version, the file, SHA256SUMS) as JSON; the version is pinned to it
+//!   GET  /install/<code>/setup?os=linux|windows   PGM Setup itself (native/dist/<target>/pgm-setup[.exe]) with a stamp
+//!                                          appended (pgm_dist_internal::setup::trailer: this hub, the code, the product),
+//!                                          so the downloaded program needs no address and no sign-in
 //! A code only ever reaches its own product's files, as its person would see them (/api/releases' catalogue, the hub's
 //! Forgejo token or the person's own), and only of the version its script was made for. An unknown code is 404, a used or
 //! expired one 410. The code is 48 hex characters: the hub's own request log (obs::route_of) shows it as :id.
@@ -30,8 +35,16 @@ const SH: &str = include_str!("../../install/install.sh.tmpl");
 const PS1: &str = include_str!("../../install/install.ps1.tmpl");
 /// What can be installed this way: (product, label). jcode-* come from the release repos (/api/releases), ai-host is the
 /// Download panel's own native AI host package.
-const PRODUCTS: [(&str, &str); 3] = [("jcode-pgm", "Jcode PGM"), ("jcode-pgm-desktop", "Jcode PGM Desktop"), ("ai-host", "VibeRoller AI Host")];
+/// vr-app (T-454: PGM Setup only, no script) is the Download panel's VibeRoller desktop app package.
+const PRODUCTS: [(&str, &str); 4] = [("jcode-pgm", "Jcode PGM"), ("jcode-pgm-desktop", "Jcode PGM Desktop"), ("ai-host", "VibeRoller AI Host"), ("vr-app", "VibeRoller (desktop app)")];
 const HOST: &str = "ai-host";
+const APP: &str = "vr-app";
+/// The products that are this hub's own packages (the Download panel's zips), not a release on Forgejo
+fn packaged(product: &str) -> bool { product == HOST || product == APP }
+/// A packaged product's zips, per system that has one: (file name, zip, version)
+fn packages(hub: &Hub, product: &str) -> Vec<(String, std::sync::Arc<Vec<u8>>, String)> {
+    ["Linux", "Windows"].iter().filter_map(|os| if product == APP { super::downloads::app_package(hub, os) } else { super::downloads::host_package(hub, os) }).collect()
+}
 
 #[derive(Clone)]
 struct Code { user: String, product: String, made: Instant, life: Duration, tag: Option<String>, done: bool }
@@ -75,8 +88,8 @@ fn pick(product: &str, os: &str, names: &[String]) -> (String, String, String) {
         ("jcode-pgm-desktop", "Windows") => (find(&|n| n.contains("windows") && n.ends_with(".zip")), String::new()),
         // the .deb (installed with apt when there is one), and the tar.gz for everyone else
         ("jcode-pgm-desktop", _) => (find(&|n| n.ends_with("amd64.deb") || n.ends_with("x86_64.deb")), find(&|n| n.contains("linux") && n.ends_with(".tar.gz"))),
-        (HOST, "Windows") => (find(&|n| n.contains("windows") && n.ends_with(".zip")), String::new()),
-        (HOST, _) => (find(&|n| n.contains("linux") && n.ends_with(".zip")), String::new()),
+        (HOST | APP, "Windows") => (find(&|n| n.contains("windows") && n.ends_with(".zip")), String::new()),
+        (HOST | APP, _) => (find(&|n| n.contains("linux") && n.ends_with(".zip")), String::new()),
         _ => (String::new(), String::new()),
     };
     (a, b, sums)
@@ -84,9 +97,9 @@ fn pick(product: &str, os: &str, names: &[String]) -> (String, String, String) {
 
 /// The version a code's product installs and the names of its files, as its person sees them
 async fn version(hub: &Hub, c: &Code) -> Result<(String, Vec<String>), (u16, String)> {
-    if c.product == HOST {
-        let pk: Vec<_> = ["Linux", "Windows"].iter().filter_map(|os| super::downloads::host_package(hub, os)).collect();
-        let Some(first) = pk.first() else { return Err((404, "The AI host is not built on this hub yet.".into())) };
+    if packaged(&c.product) {
+        let pk = packages(hub, &c.product);
+        let Some(first) = pk.first() else { return Err((404, format!("{} is not built on this hub yet.", label(&c.product).unwrap_or("It")))) };
         let mut names: Vec<String> = pk.iter().map(|p| p.0.clone()).collect();
         names.push("SHA256SUMS".into());
         return Ok((first.2.clone(), names));
@@ -120,7 +133,7 @@ pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
     let b = r.json();
     let product = b["product"].as_str().unwrap_or("");
     let Some(_) = label(product) else { return Some(answer(404, json!({ "error": "That product cannot be installed this way." }))) };
-    let offered = if product == HOST { ["Linux", "Windows"].iter().any(|os| super::downloads::host_package(hub, os).is_some()) } else { releases::products(hub).iter().any(|p| p.0 == product) };
+    let offered = if packaged(product) { !packages(hub, product).is_empty() } else { releases::products(hub).iter().any(|p| p.0 == product) };
     if !offered { return Some(answer(404, json!({ "error": "That product is not offered on this hub." }))); }
     let origin = releases::origin(hub, r);
     if !safe_origin(&origin) { return Some(answer(400, json!({ "error": "This hub's address cannot go into a script." }))); }
@@ -133,9 +146,9 @@ pub async fn route(hub: &Hub, r: &Req, user: &str) -> Option<Routed> {
 pub async fn public(hub: &Hub, r: &Req, rest: &str) -> Routed {
     let header_code = r.header("x-vr-install-code").unwrap_or("").trim().to_string();
     let (code, what) = match rest {
-        "file" | "done" => (header_code, rest.to_string()),
+        "file" | "done" | "info" => (header_code, rest.to_string()),
         _ => match rest.split_once('/') {
-            Some((c, w)) if w == "file" || w == "done" => (c.to_string(), w.to_string()),
+            Some((c, w)) if matches!(w, "file" | "done" | "info" | "setup") => (c.to_string(), w.to_string()),
             Some(_) => return unknown(),
             None => match rest.rsplit_once('.') { Some((c, ext)) if ext == "sh" || ext == "ps1" => (c.to_string(), ext.to_string()), _ => return unknown() },
         },
@@ -146,11 +159,39 @@ pub async fn public(hub: &Hub, r: &Req, rest: &str) -> Routed {
     match what.as_str() {
         "done" => { hub.mods.install.finish(&key); answer(200, json!({ "ok": true })) }
         "file" => file(hub, &key, &c, &r.param("asset").unwrap_or_default()).await,
+        "info" => info(hub, &key, &c, &r.param("os").unwrap_or_default()).await,
+        "setup" => setup(hub, r, &c, &code, &r.param("os").unwrap_or_default()),
         ext => script(hub, r, &key, &c, &code, ext == "ps1").await,
     }
 }
 
+/// "linux" / "windows" (?os=) as the release names it
+fn os_of(q: &str) -> Option<&'static str> { match q.to_ascii_lowercase().as_str() { "linux" => Some("Linux"), "windows" => Some("Windows"), _ => None } }
+
+/// GET /install/info?os=: what PGM Setup installs with this code on that system (the version pinned to the code)
+async fn info(hub: &Hub, key: &str, c: &Code, os_q: &str) -> Routed {
+    let Some(os) = os_of(os_q) else { return answer(400, json!({ "error": "os is linux or windows." })) };
+    let (tag, names) = match version(hub, c).await { Ok(x) => x, Err((s, e)) => return answer(s, json!({ "error": e })) };
+    let (a, b, sums) = pick(&c.product, os, &names);
+    if a.is_empty() && b.is_empty() { return answer(404, json!({ "error": format!("{} {tag} has no {os} build.", label(&c.product).unwrap_or("")) })); }
+    hub.mods.install.pin(key, &tag);
+    answer(200, json!({ "product": c.product, "label": label(&c.product).unwrap_or(""), "version": tag, "os": os_q.to_ascii_lowercase(), "asset": a, "alt": b, "sums": sums }))
+}
+
+/// GET /install/<code>/setup?os=: PGM Setup for that system, stamped with this hub, the code and its product
+fn setup(hub: &Hub, r: &Req, c: &Code, code: &str, os_q: &str) -> Routed {
+    let Some(os) = os_of(os_q) else { return answer(400, json!({ "error": "os is linux or windows." })) };
+    let Some(prog) = super::downloads::setup_program(hub, os) else { return answer(404, json!({ "error": format!("PGM Setup is not built for {os} on this hub yet (sh native/build.sh).") })) };
+    let origin = releases::origin(hub, r);
+    if !safe_origin(&origin) { return answer(400, json!({ "error": "This hub's address cannot go into the installer." })); }
+    let st = pgm_dist_internal::setup::trailer::Stamp { hub: origin, code: code.to_ascii_lowercase(), product: c.product.clone() };
+    let body = pgm_dist_internal::setup::trailer::stamp(&prog, &st);
+    let file = format!("PGM-Setup-{}{}", label(&c.product).unwrap_or("").replace(" (desktop app)", "").replace(' ', ""), if os == "Windows" { ".exe" } else { "" });
+    Routed::Answer(hyper::Response::builder().status(200).header("content-type", "application/octet-stream").header("content-length", body.len()).header("content-disposition", format!("attachment; filename=\"{file}\"")).header("cache-control", "no-store").header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer").body(crate::front::full(body)).expect("response"))
+}
+
 async fn script(hub: &Hub, r: &Req, key: &str, c: &Code, code: &str, windows: bool) -> Routed {
+    if c.product == APP { return answer(404, json!({ "error": "The VibeRoller app installs with PGM Setup: Download installer, in the Download panel." })); }
     let (tag, names) = match version(hub, c).await { Ok(x) => x, Err((s, e)) => return answer(s, json!({ "error": e })) };
     let os = if windows { "Windows" } else { "Linux" };
     let (a, b, sums) = pick(&c.product, os, &names);
@@ -167,8 +208,8 @@ async fn script(hub: &Hub, r: &Req, key: &str, c: &Code, code: &str, windows: bo
 async fn file(hub: &Hub, key: &str, c: &Code, asset: &str) -> Routed {
     let refuse = || answer(404, json!({ "error": "Not a file of the version this install code is for." }));
     if asset.is_empty() { return refuse(); }
-    if c.product == HOST {
-        let pk: Vec<_> = ["Linux", "Windows"].iter().filter_map(|os| super::downloads::host_package(hub, os)).collect();
+    if packaged(&c.product) {
+        let pk = packages(hub, &c.product);
         if asset == "SHA256SUMS" { return text(200, pk.iter().map(|p| format!("{}  {}\n", vr_core::crypto::sha256_hex(&p.1), p.0)).collect()); }
         let Some(p) = pk.iter().find(|p| p.0 == asset) else { return refuse() };
         return Routed::Answer(hyper::Response::builder().status(200).header("content-type", "application/zip").header("content-length", p.1.len()).header("content-disposition", format!("attachment; filename=\"{}\"", p.0)).header("cache-control", "no-store").body(crate::front::full(p.1.to_vec())).expect("response"));
@@ -208,6 +249,11 @@ mod tests {
         let d = n(&["JcodePGM-1.2.0-linux-x86_64.tar.gz", "JcodePGM-1.2.0-linux-amd64.deb", "JcodePGM-1.2.0-windows-x86_64.zip"]);
         assert_eq!(pick("jcode-pgm-desktop", "Linux", &d), ("JcodePGM-1.2.0-linux-amd64.deb".into(), "JcodePGM-1.2.0-linux-x86_64.tar.gz".into(), "".into()));
         assert_eq!(pick("jcode-pgm-desktop", "Windows", &d).0, "JcodePGM-1.2.0-windows-x86_64.zip");
+        let a = n(&["VibeRoller-windows.zip", "VibeRoller-linux.zip", "SHA256SUMS"]);
+        assert_eq!(pick("vr-app", "Windows", &a), ("VibeRoller-windows.zip".into(), "".into(), "SHA256SUMS".into()));
+        assert_eq!(pick("vr-app", "Linux", &a).0, "VibeRoller-linux.zip");
+        assert_eq!((os_of("Linux"), os_of("windows"), os_of("mac")), (Some("Linux"), Some("Windows"), None));
+        assert!(packaged("vr-app") && packaged("ai-host") && !packaged("jcode-pgm") && label("vr-app").is_some());
         assert!(safe("jcodepgm-linux-x86_64", "") && safe("v5.87.0+abc", "+") && !safe("a'b", "") && !safe("a b", "") && !safe("../x", "") && !safe("$(x)", "") && !safe("", ""));
         assert!(safe_origin("https://hub.example") && safe_origin("http://127.0.0.1:8080") && !safe_origin("http://x'; rm -rf ~") && !safe_origin("ftp://x"));
         assert!(SH.contains("__VR_CODE__") && PS1.contains("__VR_CODE__") && SH.starts_with("#!/bin/sh"));

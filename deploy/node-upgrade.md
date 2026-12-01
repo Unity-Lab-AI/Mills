@@ -58,6 +58,7 @@ Unpacked under `/srv/apps/VibeRoller/node/`: `node-v24.22.1-linux-x64`, `node-v2
 
 ## AI hosts (PCs)
 
+The native AI host (`vr-host`) needs no Node.js at all; this is about the older JavaScript host (`bridge/ai-node.js`).
 They run the node the owner installed and keep working on 22 or newer; nothing forces a change. To move a host: install
 the same line from nodejs.org (the installer on Windows replaces the old one), then restart the service (the heart /
 knife, or `install-ai-host-service`'s service restart). A host's own restart on a code change does not change its Node.
