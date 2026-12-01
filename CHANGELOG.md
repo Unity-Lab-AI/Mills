@@ -7,6 +7,13 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.89.1 — 2026-12-01
+
+PATCH: `bridge/host-tools/HostTool.cs` is gone. It was the old C# control program for the JavaScript AI host, and nothing
+has built it since `vr-host` took over its jobs (Sponge, 2026-12-01: *"if it is un-used, delete it, we have git
+history"*). `AiHostService.cs` stays: the JavaScript host's Windows service still uses it. R139 no longer reads the
+deleted file.
+
 ## 5.89.0 — 2026-12-01
 
 MINOR (a new installer program, new native programs, new hub routes and tools). Sponge, 2026-12-01: *"most of the
