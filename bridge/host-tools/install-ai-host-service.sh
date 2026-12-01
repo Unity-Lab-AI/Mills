@@ -6,6 +6,13 @@
 # Needs Node.js on the PATH and ../ai-node.json (from ../ai-node.example.json: the hub address, this machine's node name, its token).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); DIR=$(cd "$HERE/.." && pwd)
+# LEGACY SHIM (T-455): `vr-host boot service` (or `boot off`) does this now, for the native host in this folder (it asks
+# sudo itself, as the person, so the unit runs as them); without vr-host here the frozen JavaScript host's install below runs.
+if [ -x "$DIR/vr-host" ]; then
+  M=service; [ "${1:-}" = remove ] && M=off
+  if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then exec sudo -u "$SUDO_USER" -H "$DIR/vr-host" boot "$M" --config "$DIR/ai-node.json"; fi
+  exec "$DIR/vr-host" boot "$M" --config "$DIR/ai-node.json"
+fi
 NAME=viberoller-ai-host; UNIT=/etc/systemd/system/$NAME.service
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
 WHO=${SUDO_USER:-$(id -un)}

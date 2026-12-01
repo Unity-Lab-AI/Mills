@@ -6,6 +6,10 @@
 # one that is ending, or a lock left by a power-off), like the native host's supervisor; 3 = new code or an update
 # arrived: start again at once; anything else = it crashed: start again after 10 seconds. Ctrl+C stops it.
 cd "$(dirname "$0")" || exit 1
+# LEGACY SHIM (T-455): the native AI host's `vr-host run` does this now (same folder, same ai-node.json, the same restart
+# rules). An install that still starts this file (an old Startup launcher, the JavaScript control app) gets the native
+# host when `vr-host install` put it in this folder; else the frozen JavaScript host below runs, as before.
+[ -x ./vr-host ] && exec ./vr-host run --config "$(pwd)/ai-node.json"
 command -v node >/dev/null || { echo "Node.js is required: https://nodejs.org"; exit 1; }
 [ -f ai-node.json ] || { echo "bridge/ai-node.json is missing: copy ai-node.example.json to ai-node.json and fill in the hub, name and token."; exit 1; }
 while :; do
