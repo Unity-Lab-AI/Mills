@@ -25,6 +25,28 @@ fanning out to get it done"*. The items from the 5.87.0 review are listed below.
   - **What a code can reach:** only its own product's fixed version, nothing else. Codes are kept in memory as hashes
     only, and never logged.
   - **Checks:** R720–R727 (R725 runs the real `.sh` in a temp HOME; R726 serves a tampered binary).
+- **The docs wiki** (T-423: T-427 to T-432; spec in the team note plans/docs-wiki.md). Each project has a wiki in the
+  vault (`Projects/<P>/docs/`), opened from a new Docs tile on the homepage (`web/docs.js` 1.0.0).
+  - **Who:** people and agents read, edit and delete pages, with history and restore.
+  - **The tools:** `/api/docs/*`, plus docs_list / docs_read / docs_write / docs_delete / docs_history / docs_restore /
+    docs_search in both tool lists. A planner session only reads.
+  - **Every change** is one git commit by its author (`<person>` or `<person> · Claude`), pushed to Forgejo first.
+    Writes are locked against a stale revision, and lines that look like secrets are refused.
+  - **Repo docs are mirrored in** (README, CHANGELOG, LAWS, docs/) and are read-only there, as are generated blocks.
+  - **Where it writes:** a vault clone of the hub's own (`bridge/vault`, gitignored data), never the shared checkout.
+  - **Dev** commits in its own clone and never pushes.
+  - **Which projects:** the pickup scaffolds and mirrors only config `docs.projects` (default `["VibeRoller"]`).
+  - **Code:** the library is `pgm-collab-internal` (`vault`, `docs`).
+  - **Checks:** R730–R739; R493 checks dev's clone.
+- **Work runs on a host's Claude get Jcode PGM's tool-output shaping** on the hub's relay (`relay_shape.rs`, using
+  `pgm_context_internal::shape` unchanged). Config `work.shapeToolOutput`: on by default on dev, off on live.
+  - **What is shaped:** only the newest message's tool results, once. What was sent is remembered per account, so
+    every resend carries the same bytes and the prompt cache keeps hitting. Errors, outputs under 2 KB and images are
+    never touched.
+  - **Nothing is lost:** what is folded is stashed, and a new team tool, `context_fetch`, brings lines back.
+  - **Measured:** `/api/cache-stats` gains `shaping` (bytes and tokens before and after).
+  - **R740:** on the fake, a 14 KB build log went out as 504 bytes, and 74.6 % of tokens were saved. Turn 2 starts with
+    turn 1 byte for byte.
 - **Settings → Work → "When you're away":** your own activity forecast:
   - here, or away and for how long;
   - the chance you are back within 5, 15 and 60 minutes;
