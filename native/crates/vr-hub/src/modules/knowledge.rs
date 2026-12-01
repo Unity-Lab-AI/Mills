@@ -30,23 +30,26 @@ const TURN_BUDGET: usize = 2400;
 
 struct Built { index: Index, owner: HashMap<String, String>, at: (u64, (usize, u64, u128), (usize, u64, u128)) }
 
-pub struct Knowledge { built: RwLock<Arc<Built>>, building: Mutex<()>, pub vault: PathBuf, notes: PathBuf }
+pub struct Knowledge { built: RwLock<Arc<Built>>, building: Mutex<()>, pub vault: PathBuf, notes: PathBuf, /// the hub's own vault clone (T-423), read instead of `vault` once it is there
+    pub own: Option<PathBuf> }
 
 impl Knowledge {
     pub fn new(vault: PathBuf, notes: PathBuf) -> Knowledge {
-        Knowledge { built: RwLock::new(Arc::new(Built { index: Index::build(vec![]), owner: HashMap::new(), at: (0, (0, 0, 0), (0, 0, 0)) })), building: Mutex::new(()), vault, notes }
+        Knowledge { built: RwLock::new(Arc::new(Built { index: Index::build(vec![]), owner: HashMap::new(), at: (0, (0, 0, 0), (0, 0, 0)) })), building: Mutex::new(()), vault, notes, own: None }
     }
     /// The vault this hub reads: config `vaultDir`, else the PsyGraphMedia-Vault project's checkout.
     pub fn vault_dir(cfg: &super::Config, projects_root: &Path) -> PathBuf {
         cfg.get("vaultDir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| projects_root.join("PsyGraphMedia-Vault").join("_repo"))
     }
+    /// The vault read now: the hub's own clone when it has one (the docs wiki writes there), else the configured checkout.
+    pub fn vault_now(&self) -> PathBuf { self.own.as_ref().filter(|o| o.join(".git").exists()).cloned().unwrap_or_else(|| self.vault.clone()) }
     fn now(&self) -> Arc<Built> { self.built.read().unwrap_or_else(|e| e.into_inner()).clone() }
     pub fn size(&self) -> usize { self.now().index.len() }
 
     /// Rebuilds the index when the rules, the notes or the vault changed; true when it did.
     pub fn refresh(&self, rules: &super::rules::Rules) -> bool {
         let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
-        let at = (rules.version(), vault::fingerprint(&self.notes, &[]), vault::fingerprint(&self.vault, &VAULT_SKIP));
+        let at = (rules.version(), vault::fingerprint(&self.notes, &[]), vault::fingerprint(&self.vault_now(), &VAULT_SKIP));
         if self.now().at == at { return false; }
         let mut docs: Vec<Doc> = vec![];
         let mut owner = HashMap::new();
@@ -60,7 +63,7 @@ impl Knowledge {
                 links: pgm_rag_internal::note::wiki_links(&s("text")), project, kind, prior: 1.3, ..Default::default() });
         }
         docs.extend(vault::read_dir(&self.notes, "notes", &[]));
-        docs.extend(vault::read_dir(&self.vault, "vault", &VAULT_SKIP));
+        docs.extend(vault::read_dir(&self.vault_now(), "vault", &VAULT_SKIP));
         let index = Index::build(docs);
         *self.built.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Built { index, owner, at });
         true
@@ -85,7 +88,7 @@ impl Knowledge {
         if b.owner.get(id).map(|o| o != user).unwrap_or(false) { return None; }
         let d = b.index.get(id)?;
         let text = match d.source.as_str() {
-            "vault" => std::fs::read_to_string(self.vault.join(&d.path)).ok()?,
+            "vault" => std::fs::read_to_string(self.vault_now().join(&d.path)).ok()?,
             "notes" => std::fs::read_to_string(self.notes.join(&d.path)).ok()?,
             _ => rules.get(user, id).ok()?["text"].as_str()?.to_string(),
         };

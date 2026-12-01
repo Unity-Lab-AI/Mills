@@ -86,6 +86,31 @@ impl Vault {
     }
     fn hide(&self, s: &str) -> String { let mut out = s.to_string(); for c in &self.remote_cfg { if let Some((_, v)) = c.split_once('=') { if v.len() > 8 { out = out.replace(v, "[hidden]"); } } } out }
 
+    /// Makes the folder a clone of `url` when it is not a checkout yet (a hub's own clone of the vault, made on first
+    /// use; the remote is `self.remote`), on `self.branch` when set, else on `develop` when the remote has one. A
+    /// folder that has files but no checkout is left alone (an error).
+    pub fn ensure_clone(&self, url: &str) -> Result<bool, String> {
+        if self.is_repo() { return Ok(false); }
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_repo() { return Ok(false); }
+        if url.trim().is_empty() { return Err("no remote to clone the vault from (config docs.remote, or the vault checkout's origin)".into()); }
+        if std::fs::read_dir(&self.dir).map(|mut r| r.next().is_some()).unwrap_or(false) { return Err(format!("{} has files but is no git checkout; move them away first", self.dir.display())); }
+        let parent = self.dir.parent().ok_or("the vault folder has no parent")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut args: Vec<String> = vec![];
+        for c in &self.remote_cfg { args.push("-c".into()); args.push(c.clone()); }
+        args.extend(["clone".into(), "--quiet".into(), "--origin".into(), self.remote.clone(), url.to_string(), self.dir.display().to_string()]);
+        let mut c = std::process::Command::new("git");
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+        let o = c.args(&args).current_dir(parent).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+        if !o.status.success() { let _ = std::fs::remove_dir_all(&self.dir); return Err(self.hide(&format!("could not clone the vault: {}", String::from_utf8_lossy(&o.stderr).trim()))); }
+        let want = if self.branch.is_empty() { "develop".to_string() } else { self.branch.clone() };
+        let cur = self.git(&["symbolic-ref", "--short", "HEAD"]).unwrap_or_default();
+        if cur != want && self.git(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{}/{want}", self.remote)]).is_ok() {
+            self.git(&["checkout", "--quiet", "-B", &want, &format!("{}/{want}", self.remote)]).map_err(|e| format!("could not check out {want}: {e}"))?;
+        }
+        Ok(true)
+    }
     /// Is the folder a git checkout (with at least the repository)?
     pub fn is_repo(&self) -> bool { self.dir.join(".git").exists() && self.git(&["rev-parse", "--git-dir"]).is_ok() }
     pub fn has_remote(&self) -> bool { self.git(&["remote", "get-url", &self.remote]).is_ok() }
@@ -479,6 +504,23 @@ mod tests {
         assert_eq!((out.as_str(), n), ("a\n[removed]\nb", 1));
     }
 
+    #[test]
+    fn a_hub_makes_its_own_clone_on_first_use_on_develop_and_writes_there() {
+        let (root, remote, _clone) = setup("ownclone");
+        let own = root.join("hub").join("vault");
+        let v = Vault::new(own.clone(), false);
+        assert!(v.ensure_clone(remote.to_str().unwrap()).unwrap(), "cloned");
+        assert!(!v.ensure_clone(remote.to_str().unwrap()).unwrap(), "only once");
+        assert_eq!(v.branch().unwrap(), "develop");
+        let w = v.write("Projects/P/docs/P - own.md", "own\n", Base::Absent, &me(), "").unwrap();
+        assert_eq!(w["pushed"], json!(false));
+        assert_ne!(sh(&remote, &["rev-parse", "develop"]), w["rev"].as_str().unwrap(), "a hub that does not push leaves the remote alone");
+        let busy = Vault::new(root.join("seed"), false); // a folder with files that is a checkout already: fine; one without .git: refused
+        assert!(!busy.ensure_clone("x").unwrap());
+        let junk = root.join("junk"); std::fs::create_dir_all(&junk).unwrap(); std::fs::write(junk.join("a"), "a").unwrap();
+        assert!(Vault::new(junk, false).ensure_clone(remote.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
     #[test]
     fn the_background_pull_fast_forwards_and_merges_on_a_checkout_with_its_own_commits() {
         let (root, remote, clone) = setup("pull");

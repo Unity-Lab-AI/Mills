@@ -7,9 +7,12 @@
 //!   · /restore { path, rev? } · /pickup (scaffold and mirror now)
 //!
 //! Every signed-in person and their agents may write; a planner session may not (work.rs `planner_refusal`); only
-//! wiki pages are written; generated and mirrored pages are refused. The live hub pushes each change to the vault's
-//! remote; the dev hub commits locally only (Instance job `docs`). Scaffolding new projects and mirroring repo docs
-//! run on the live hub only, every config `docs.pickupSeconds` (60); the checkout is pulled every `docs.pullSeconds`.
+//! wiki pages are written; generated and mirrored pages are refused. Each hub works in a vault clone of its own
+//! (`<hub root>/vault`, cloned on first use from config `docs.remote`, else the shared checkout's origin; config
+//! `vaultDir` names a checkout instead). The live hub pushes each change to the vault's remote; the dev hub commits
+//! locally only (Instance job `docs`). Scaffolding and mirroring repo docs run on the live hub only, for the projects
+//! in config `docs.projects` (default VibeRoller), every `docs.pickupSeconds` (60); the clone is pulled every
+//! `docs.pullSeconds`.
 use pgm_collab_internal::docs as wiki;
 use pgm_collab_internal::vault::{Author, Base, Vault};
 use serde_json::{json, Map, Value};
@@ -36,17 +39,24 @@ pub struct Docs {
     scaffolded: PathBuf,
     pub pickup_every: u64,
     pub pull_every: u64,
-    /// why this hub may not write the wiki ("" = it may): the dev hub on the shared default checkout (it would put its
-    /// local commits where live pushes from)
-    blocked: String,
+    /// the hub's own clone (no config vaultDir): made on first use from `remote_url`, else from the shared checkout's origin
+    own: bool,
+    remote_url: String,
+    /// the shared vault checkout (`<projectsRoot>/PsyGraphMedia-Vault/_repo`): only read here, for its remote's address
+    shared: PathBuf,
+    /// the projects the pickup scaffolds and mirrors (config docs.projects, default VibeRoller alone)
+    projects: Vec<String>,
 }
 fn err(status: u16, m: impl Into<String>) -> (u16, Value) { (status, json!({ "error": m.into() })) }
 
 impl Docs {
-    pub fn new(cfg: &super::Config, root: &Path, vault_dir: PathBuf, data: &Path, push: bool, dev: bool) -> Docs {
-        let own_dir = cfg.get("vaultDir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    /// `shared`: the vault checkout the knowledge lookup reads by default. With no config `vaultDir` the hub works in a
+    /// clone of its own (`<hub root>/vault`, live and dev alike, each in its own data: plans/docs-wiki.md § 7).
+    pub fn new(cfg: &super::Config, root: &Path, shared: PathBuf, data: &Path, push: bool) -> Docs {
+        let configured = cfg.get("vaultDir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
         let dc = cfg.get("docs").cloned().unwrap_or(Value::Null);
-        let mut vault = Vault::new(vault_dir, push && dc["push"].as_bool() != Some(false));
+        let dir = if configured { shared.clone() } else { root.join("vault") };
+        let mut vault = Vault::new(dir, push && dc["push"].as_bool() != Some(false));
         if let Some(b) = dc["branch"].as_str().filter(|b| !b.trim().is_empty()) { vault.branch = b.trim().to_string(); }
         // the hub's key for the vault's remote (plans/docs-wiki.md § 6): config docs.token, else the Forgejo mirror's hub token
         let token = dc["token"].as_str().map(String::from).filter(|t| !t.is_empty()).or_else(|| std::fs::read_to_string(root.join("forgejo.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["token"].as_str().map(String::from))).unwrap_or_default();
@@ -54,8 +64,23 @@ impl Docs {
         let (ver, _) = tokio::sync::watch::channel(1u64);
         Docs { vault, ver, changes: Mutex::new(VecDeque::new()), indexed: Mutex::new(0), mirrored: Mutex::new(HashMap::new()),
             names: dc["names"].as_object().cloned().unwrap_or_default(), extra: dc["mirror"].as_object().cloned().unwrap_or_default(),
-            scaffolded: data.join("Docs").join("scaffolded.json"), pickup_every: dc["pickupSeconds"].as_u64().unwrap_or(60).max(1), pull_every: dc["pullSeconds"].as_u64().unwrap_or(60).max(1), blocked: if dev && !own_dir { "The dev hub writes the wiki only in a vault checkout of its own (config vaultDir), never in the shared one the live hub pushes from.".into() } else { String::new() } }
+            scaffolded: data.join("Docs").join("scaffolded.json"), pickup_every: dc["pickupSeconds"].as_u64().unwrap_or(60).max(1), pull_every: dc["pullSeconds"].as_u64().unwrap_or(60).max(1),
+            own: !configured, remote_url: dc["remote"].as_str().unwrap_or("").trim().to_string(), shared,
+            projects: dc["projects"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![pgm_collab_internal::worktree::HUB_PROJECT.to_string()]) }
     }
+    /// The hub's own clone, made when it is not there yet (from config docs.remote, else the shared checkout's origin).
+    pub fn ready(&self) -> Result<(), String> {
+        if self.own && !self.vault.is_repo() {
+            let url = if self.remote_url.is_empty() { pgm_collab_internal::worktree::git(&self.shared, &["remote", "get-url", "origin"]).unwrap_or_default() } else { self.remote_url.clone() };
+            if url.is_empty() { return Err("The vault has no remote to clone from (config docs.remote, or an origin for the vault checkout).".into()); }
+            if self.vault.ensure_clone(&url)? { println!("[vr-hub] docs: the hub's own vault clone made at {}", self.vault.dir.display()); }
+        }
+        Ok(())
+    }
+    /// Where the hub's own clone is (or will be), when it works in one (the knowledge lookup reads it once it is there).
+    pub fn own_clone_dir(&self) -> Option<PathBuf> { self.own.then(|| self.vault.dir.clone()) }
+    /// Does the pickup look after this project (config docs.projects, any case)?
+    pub fn picks(&self, project: &str) -> bool { self.projects.iter().any(|p| p.eq_ignore_ascii_case(project)) }
     pub fn version(&self) -> u64 { *self.ver.borrow() }
     fn changed(&self, path: &str, action: &str, by: &str, rev: &str) {
         let mut v = 0;
@@ -71,10 +96,10 @@ impl Docs {
 
 /// The hub's projects: (name, repo, integration branch), without the vault itself.
 fn hub_projects(hub: &Hub) -> Vec<(String, PathBuf, String)> {
-    let vault = std::fs::canonicalize(hub.mods.docs.dir()).unwrap_or_default();
+    let (vault, shared) = (std::fs::canonicalize(hub.mods.docs.dir()).unwrap_or_default(), std::fs::canonicalize(&hub.mods.docs.shared).unwrap_or_default());
     hub.mods.work.wt.list().into_iter().filter_map(|p| {
         let name = p["name"].as_str()?.to_string(); let dir = PathBuf::from(p["dir"].as_str()?);
-        if name.eq_ignore_ascii_case("PsyGraphMedia-Vault") || std::fs::canonicalize(&dir).ok().is_some_and(|d| d == vault) { return None; }
+        if name.eq_ignore_ascii_case("PsyGraphMedia-Vault") || std::fs::canonicalize(&dir).ok().is_some_and(|d| d == vault || d == shared) { return None; }
         Some((name, dir, p["branch"].as_str().unwrap_or("develop").to_string()))
     }).collect()
 }
@@ -126,6 +151,8 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
     let d = &hub.mods.docs;
     let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
     let project = s("project");
+    // the hub's own clone is made on first use (a read too: the wiki is read from it)
+    if let Err(e) = d.ready() { if what != "projects" { return (503, json!({ "error": e })); } }
     let r: Result<Value, (u16, Value)> = (|| match what {
         "projects" => Ok(json!({ "projects": projects(hub), "ver": d.version(), "git": d.vault.is_repo(), "push": d.vault.push && d.vault.has_remote() })),
         "tree" => {
@@ -156,7 +183,6 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
                 .take(limit).map(|h| { let mut v = super::knowledge::hit_json(h); v["path"] = json!(h.path); v }).collect();
             Ok(json!({ "hits": hits }))
         }
-        "write" | "delete" | "move" | "restore" if !d.blocked.is_empty() => Err(err(503, d.blocked.clone())),
         "write" => {
             let path = in_wiki_or_400(&resolve(hub, &s("path"), &project))?;
             let text = b["text"].as_str().ok_or_else(|| err(400, "Give the whole text (text)."))?;
@@ -233,11 +259,12 @@ fn link_path(hub: &Hub, link: &str, project: &str) -> Option<String> {
 pub fn pickup(hub: &Hub, _force: bool) -> Value {
     let d = &hub.mods.docs;
     if !hub.mods.instance.allows("docs") { return json!({ "skipped": "the dev hub does not scaffold or mirror (Instance job docs)", "scaffolded": [], "mirrored": [] }); }
+    if let Err(e) = d.ready() { return json!({ "skipped": e, "scaffolded": [], "mirrored": [] }); }
     if !d.vault.is_repo() { return json!({ "skipped": "the vault is not a git checkout", "scaffolded": [], "mirrored": [] }); }
     let mut done: Vec<String> = std::fs::read_to_string(&d.scaffolded).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let (mut scaffolded, mut mirrored, mut errors) = (vec![], vec![], vec![]);
     let hub_author = Author::new("VibeRoller hub", "hub@viberoller");
-    for (name, repo, branch) in hub_projects(hub) {
+    for (name, repo, branch) in hub_projects(hub).into_iter().filter(|(n, _, _)| d.picks(n)) { // config docs.projects only: the others are left as they are
         let f = folder_of(hub, &name);
         if !wiki::folder_ok(&f) { continue; }
         if !done.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
@@ -280,7 +307,7 @@ pub fn start(hub: &Arc<Hub>) {
             let h2 = h.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let d = &h2.mods.docs;
-                if !d.blocked.is_empty() { return; } // the dev hub on the shared checkout: it reads it as it is
+                if d.ready().is_err() { return; } // no clone and none to make: nothing to pull (each hub pulls only its own clone)
                 match d.vault.pull() { Ok(v) if v["moved"] == json!(true) => { d.changed("", "pull", "VibeRoller hub", v["to"].as_str().unwrap_or("")); reindex(&h2); } Ok(_) => {} Err(e) => eprintln!("[vr-hub] docs: the vault pull failed: {e}") }
             }).await;
         }

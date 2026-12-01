@@ -151,9 +151,10 @@ impl Modules {
         let users: Vec<(String, String, bool)> = accounts.into_iter().map(|a| (a.username, a.display, a.admin)).collect();
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
         let work = Arc::new(work::Work::new(root, cfg));
-        let knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
+        let mut knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
         let instance = Instance::from_cfg(cfg);
-        let docs = docs::Docs::new(cfg, root, knowledge.vault.clone(), &mills, instance.allows("docs"), instance.is_dev());
+        let docs = docs::Docs::new(cfg, root, knowledge.vault.clone(), &mills, instance.allows("docs"));
+        knowledge.own = docs.own_clone_dir(); // T-423: the lookup reads the hub's own vault clone once it is there
         Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), install: Default::default(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
             rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
             files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, docs, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance, sync: Default::default(), pgm: pgm::Pgm::new(root), mills })

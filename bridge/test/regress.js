@@ -598,12 +598,12 @@ async function setup() {
   const real = readJson(path.join(BRIDGE, 'config.json'), {});
   // The scratch copy is its own git repo (main + develop) so per-account worktrees work there.
   const g = (...a) => execFileSync('git', a, { cwd: SCRATCH, stdio: 'ignore', windowsHide: true });
-  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/client-ledger.jsonl', 'bridge/client-ledger.jsonl.tmp', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
+  fs.writeFileSync(path.join(SCRATCH, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/cache-ledger.jsonl', 'bridge/cache-ledger.jsonl.tmp', 'bridge/cache-ledger.backfilled', 'bridge/client-ledger.jsonl', 'bridge/client-ledger.jsonl.tmp', 'bridge/window-ledger.jsonl', 'bridge/.restart', 'bridge/logs/', 'bridge/sync/', 'bridge/vault/', 'bridge/index/', 'bridge/security/', 'bridge/.fj/', 'bin/', 'Chat/', 'Archive/', 'Rules/', 'Mcp/', 'Hyperwork/', 'worktrees/', 'projects/', 'upstream.git/', 'host-pc/', 'host-claude-login/', 'host-codex/', 'Api/', 'bridge/host2/', 'bridge-handoff/', 'rust-host/', 'native/', 'handoff-run.log', 'hub.log', 'ai-node.log', 'host2.log', 'bridge/ai-node.lock', 'bridge/hub-signing.key', 'bridge/pgm-server.secret', 'bridge/pgm-server.tmp-*', ''].join('\n'));
   g('init', '-q', '-b', 'main'); g('config', 'user.email', 'regress@example.invalid'); g('config', 'user.name', 'regress');
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400 } /* R736: the docs pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj'] } /* R736, R739: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -1519,7 +1519,7 @@ async function r492Check() {
 // R493 (T-327): a second scratch Rust hub with config instance "dev" (the same accounts, its own data), next to the normal
 // scratch hub (live). Then the same dev hub again with devAllow naming the jobs, to show it is the gate that stopped them.
 const R495_LABEL = 'live and dev know the same devices: a device that signed in on live signs in on dev without being allowed again; a new device is refused on dev until an admin allows one more device on live, then it gets in on dev and signs in on live too; the allow is used up on both hubs (a third new device is refused on each); a reset on live and the claim after it reach dev (the new device signs in there, the old one is refused); every file the bridge writes is ignored by git (an untracked one stops the auto-deploy)';
-const R493_LABEL = 'the dev hub says so and acts once: with config instance "dev" /api/status says instance dev (and which jobs are off), every page has the DEV band with its build at the top and a title starting "DEV · ", and every answer has X-Robots-Tag noindex; there a timer trigger that is due does not fire, an event trigger starts nothing, @unity gets no answer (and nobody a sign-in greeting), a new board task is not mirrored to Forgejo and products get no gateway, and a done task past its archive age stays on the board (the archive sweep is live\'s); with devAllow naming them the same dev hub does all of those; the docs wiki (T-423) is never written by a dev hub in the shared vault checkout live pushes from (503, it needs a vault checkout of its own); the normal scratch hub says live and has no band, no DEV title and no noindex';
+const R493_LABEL = 'the dev hub says so and acts once: with config instance "dev" /api/status says instance dev (and which jobs are off), every page has the DEV band with its build at the top and a title starting "DEV · ", and every answer has X-Robots-Tag noindex; there a timer trigger that is due does not fire, an event trigger starts nothing, @unity gets no answer (and nobody a sign-in greeting), a new board task is not mirrored to Forgejo and products get no gateway, and a done task past its archive age stays on the board (the archive sweep is live\'s); with devAllow naming them the same dev hub does all of those; the docs wiki (T-423): the dev hub clones the vault into its own data on first use, commits a page there and never pushes it (the remote stays as it was); the normal scratch hub says live and has no band, no DEV title and no noindex';
 async function r493Check() {
   const seen = [], D = fs.mkdtempSync(path.join(SCRATCH, 'r493-dev-')), DB = path.join(D, 'bridge');
   let proc = null;
@@ -1554,10 +1554,18 @@ async function r493Check() {
     for (const u of ['t-admin', 't-user']) { fs.mkdirSync(path.join(DB, 'profiles', u)); for (const f of ['auth.json', 'config.json']) if (fs.existsSync(path.join(SB, 'profiles', u, f))) fs.copyFileSync(path.join(SB, 'profiles', u, f), path.join(DB, 'profiles', u, f)); }
     const cfg = JSON.parse(fs.readFileSync(path.join(SB, 'config.json'), 'utf8'));
     delete cfg.re; delete cfg.rustHub;
-    Object.assign(cfg, { port: P, worktreeRoot: path.join(D, 'worktrees'), projectsRoot: path.join(D, 'projects') });
+    const g = (...a) => spawnSync('git', ['-c', 'user.name=r493', '-c', 'user.email=r493@example.invalid', ...a], { cwd: D, encoding: 'utf8' });
+    // T-423: the vault's remote (a throw-away bare one with a develop): the dev hub clones it into its own data on first use
+    const vaultRemote = path.join(D, 'vault-remote.git'), vaultSeed = path.join(D, 'vault-seed');
+    g('init', '-q', '--bare', vaultRemote); spawnSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/develop'], { cwd: vaultRemote });
+    g('init', '-q', vaultSeed); spawnSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/develop'], { cwd: vaultSeed });
+    fs.mkdirSync(path.join(vaultSeed, 'Projects', 'VibeRoller', 'docs'), { recursive: true }); fs.writeFileSync(path.join(vaultSeed, 'Projects', 'VibeRoller', 'docs', 'VibeRoller - docs.md'), '# docs\n');
+    g('-C', vaultSeed, 'add', '-A'); g('-C', vaultSeed, 'commit', '-q', '-m', 'seed'); g('-C', vaultSeed, 'push', '-q', vaultRemote, 'develop');
+    const remoteTip = () => spawnSync('git', ['rev-parse', 'develop'], { cwd: vaultRemote, encoding: 'utf8' }).stdout.trim();
+    const tip0 = remoteTip();
+    Object.assign(cfg, { port: P, worktreeRoot: path.join(D, 'worktrees'), projectsRoot: path.join(D, 'projects'), docs: { ...(cfg.docs || {}), remote: vaultRemote } });
     fs.writeFileSync(path.join(DB, 'config.json'), JSON.stringify(cfg, null, 2));
     fs.cpSync(path.join(SCRATCH, 'web'), path.join(D, 'web'), { recursive: true });
-    const g = (...a) => spawnSync('git', ['-c', 'user.name=r493', '-c', 'user.email=r493@example.invalid', ...a], { cwd: D, encoding: 'utf8' });
     fs.writeFileSync(path.join(D, '.gitignore'), 'bridge/\nweb/\nChat/\nBoard/\nNotes/\nHyperwork/\nhub.log\n*\n!.gitignore\n'); g('init', '-q', '-b', 'develop'); g('add', '-A'); g('commit', '-q', '-m', 'r493 develop build');
     const short = g('rev-parse', 'HEAD').stdout.trim().slice(0, 7);
     if (!(await start({ instance: 'dev', board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start: ' + fs.readFileSync(path.join(D, 'hub.log'), 'utf8').slice(-400));
@@ -1587,7 +1595,11 @@ async function r493Check() {
     await dcall('/api/board/complete', U2, { id: done1.id });
     const gw1 = await dcall('/internal/gateway/status');
     const gwAdm1 = await dcall('/api/admin/gateway/products', A2, { id: 'r493-prod', name: 'R493' });
-    const docsW = await dcall('/api/docs/write', U2, { path: 'Projects/R493/docs/R493 - a.md', text: '# a\n' }); // T-423: the shared default vault checkout is live's
+    // T-423: the dev hub writes the wiki in a clone of its own (made on first use) and never pushes
+    const docsW = await dcall('/api/docs/write', U2, { path: 'Projects/VibeRoller/docs/VibeRoller - R493 dev.md', text: '# tried on dev\n' });
+    const docsH = await dcall('/api/docs/history?path=' + encodeURIComponent('Projects/VibeRoller/docs/VibeRoller - R493 dev.md'), U2);
+    const docsClone = fs.existsSync(path.join(DB, 'vault', '.git')) && fs.existsSync(path.join(DB, 'vault', 'Projects', 'VibeRoller', 'docs', 'VibeRoller - R493 dev.md'));
+    const docsTip = remoteTip();
     await sleep(9000); // past the timer (due 2 s after it was made; the hub looks every 5 s), the agent, the mirror (a 3-second poll)
     const t1 = trig(timer.data.id) || {}, agent1 = await fromAgent(U2, seq1), iss1 = issue('r493 dev task');
     const swept1 = !!((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt;
@@ -1605,7 +1617,7 @@ async function r493Check() {
     const iss2 = await waitFor(async () => issue('r493 dev task allowed'), 12000);
     const gw2 = await dcall('/internal/gateway/status');
     const swept2 = !!(await waitFor(async () => ((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt, 12000));
-    seen.push(`docs write on dev: ${docsW.status} ${docsW.data.error || ''}`);
+    seen.push(`docs write on dev: ${docsW.status} ${docsW.data.error || ''} pushed ${docsW.data.pushed} · its own clone ${docsClone} · history ${(docsH.data.commits || []).length} · remote moved ${docsTip !== tip0}`);
     seen.push(`allowed: off [${st2.data.devOff}] timer runs ${(t2.runs || []).length} · event runs ${(ev2.data.runs || []).length} · agent ${agent2.length} · mirrored ${!!iss2} · gateway ${gw2.status} · done task archived ${swept2}`);
     const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
       && stLive.data.instance === 'live' && stLive.data.devOff === undefined
@@ -1613,7 +1625,7 @@ async function r493Check() {
       && !pgLive.html.includes('id="devBand"') && !titleLive.startsWith('DEV') && !pgLive.robots && !!pgLive.html
       && !!A2 && !!U2 && keyUp.status === 200 && wf.status === 200 && timer.status === 200 && evT.status === 200
       && (t1.runs || []).length === 0 && t1.next === timer.data.next && ev1.status === 200 && Array.isArray(ev1.data.runs) && ev1.data.runs.length === 0
-      && docsW.status === 503 && /vault checkout of its own/.test(docsW.data.error || '')
+      && docsW.status === 200 && docsW.data.pushed === false && docsClone && (docsH.data.commits || []).length === 1 && !!tip0 && docsTip === tip0
       && agent1.length === 0 && !!done1.id && !swept1 && swept2 && task1.status === 200 && !iss1 && gw1.status === 503 && gwAdm1.status === 409
       && st2.data.instance === 'dev' && JSON.stringify(st2.data.devOff) === '["hostUpdates"]'
       && (t2.runs || []).length >= 1 && (ev2.data.runs || []).length === 1 && agent2.length >= 1 && task2.status === 200 && !!iss2 && gw2.status === 403;
@@ -1669,7 +1681,7 @@ async function run() {
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
-  if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R738 (with --stop-after R738)
+  if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
   if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
@@ -7125,6 +7137,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const W = 'Projects/VibeRoller/docs';
     const ruleRun = async (tok, spec, opts = {}) => { const r = await chat(tok, 'RULETOOL ' + JSON.stringify(spec), opts); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return v; };
     const remoteLog = (fmt) => g(remote, 'log', '-1', '--format=' + fmt, 'develop').out;
+    const hubVault = path.join(SB, 'vault'); // the hub's own clone (no config vaultDir): made on its first docs call
+    fs.rmSync(hubVault, { recursive: true, force: true });
     const remoteCount = () => Number(g(remote, 'rev-list', '--count', 'develop').out || 0);
     fs.mkdirSync(vault, { recursive: true }); fs.rmSync(remote, { recursive: true, force: true }); fs.mkdirSync(remote, { recursive: true });
     g(remote, 'init', '-q', '--bare'); g(remote, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
@@ -7132,7 +7146,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     g(vault, 'init', '-q'); g(vault, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
     fs.mkdirSync(path.join(vault, W), { recursive: true });
     fs.writeFileSync(path.join(vault, W, 'VibeRoller - docs.md'), '---\ntype: project-section\nproject: VibeRoller\nsection: docs\ntitle: "VibeRoller - docs"\n---\n\n# VibeRoller: docs\n\nThe wiki of [[VibeRoller]].\n');
-    g(vault, 'add', '-A'); g(vault, 'commit', '-q', '-m', 'seed'); g(vault, 'remote', 'add', 'origin', remote); const seeded = g(vault, 'push', '-q', 'origin', 'develop');
+    g(vault, 'add', '-A'); g(vault, 'commit', '-q', '-m', 'seed'); g(vault, 'remote', 'add', 'origin', remote); const seeded = g(vault, 'push', '-q', 'origin', 'develop'); const sharedHead = g(vault, 'rev-parse', 'HEAD').out;
     try {
       // R730: a person's edit is one commit on the remote, by that person
       const p1 = W + '/Guides/VibeRoller - R730 guide.md';
@@ -7163,9 +7177,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       // R732: the remote refuses the push: nothing changes on the hub
       const hook = path.join(remote, 'hooks', 'pre-receive');
       fs.writeFileSync(hook, '#!/bin/sh\necho "R732: refused by the suite" >&2\nexit 1\n'); fs.chmodSync(hook, 0o755);
-      const head732 = g(vault, 'rev-parse', 'HEAD').out, p732 = W + '/VibeRoller - R732 refused.md';
+      const head732 = g(hubVault, 'rev-parse', 'HEAD').out, p732 = W + '/VibeRoller - R732 refused.md';
       const refused = await call('/api/docs/write', U, { path: p732, text: '# refused\n' });
-      const after732 = { head: g(vault, 'rev-parse', 'HEAD').out, file: fs.existsSync(path.join(vault, p732)), read: (await call('/api/docs/read?path=' + encodeURIComponent(p732), U)).status };
+      const after732 = { head: g(hubVault, 'rev-parse', 'HEAD').out, file: fs.existsSync(path.join(hubVault, p732)), read: (await call('/api/docs/read?path=' + encodeURIComponent(p732), U)).status };
       fs.rmSync(hook, { force: true });
       const retried = await call('/api/docs/write', U, { path: p732, text: '# refused\n' });
       check('R732', 'when the vault\'s remote refuses a push, nothing changes on the hub: the write is refused (502) saying so with the remote\'s reason, the checkout keeps its commit and has no such file, the page is not there; once the remote takes pushes again the same write goes through',
@@ -7267,8 +7281,19 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         w737.status === 200 && ((s737.data.hits || [])[0] || {}).path === p737 && ms < 1000 && typeof ver0 === 'number' && ver1 > ver0 && (ch.data.changes || []).some((c) => c.path === p737 && c.action === 'write' && c.by)
         && !(outside737.data.hits || []).some((h) => !/^Projects\/[^/]+\/docs\//.test(h.path)),
         `write ${w737.status} · search ${s737.status} → ${((s737.data.hits || [])[0] || {}).path} in ${ms} ms · docsVer ${ver0} → ${ver1} · changes ${JSON.stringify((ch.data.changes || []).filter((c) => c.path === p737))} · outside hits ${(outside737.data.hits || []).map((h) => h.path).join(',')}`);
+
+      // R739: a project outside config docs.projects gets no wiki; live's shared vault checkout is never written
+      const other = await call('/api/projects', U, { name: 'r739-other' });
+      const pick739 = await call('/api/docs/pickup', U, {});
+      const tree739 = await call('/api/docs/tree?project=r739-other', U);
+      const folder739 = fs.existsSync(path.join(hubVault, 'Projects', 'r739-other'));
+      const sharedNow = g(vault, 'rev-parse', 'HEAD').out, sharedClean = g(vault, 'status', '--porcelain', '--', 'Projects/VibeRoller/docs').out === '';
+      check('R739', 'the pickup scaffolds and mirrors only the projects in config docs.projects (VibeRoller by default): a new project outside the list gets no wiki and nothing of it is mirrored, while the hub works in a vault clone of its own in its data folder (made on first use from the vault\'s remote) and never writes the shared vault checkout',
+        other.status === 200 && !(pick739.data.scaffolded || []).includes('r739-other') && !(pick739.data.mirrored || []).some((m) => m.project === 'r739-other') && (tree739.data.pages || []).length === 0 && !folder739
+        && fs.existsSync(path.join(hubVault, '.git')) && sharedNow === sharedHead && sharedClean,
+        `project ${other.status} · pickup ${JSON.stringify(pick739.data).slice(0, 200)} · its pages ${(tree739.data.pages || []).length} · its folder ${folder739} · own clone ${fs.existsSync(path.join(hubVault, '.git'))} · shared checkout moved ${sharedNow !== sharedHead}, clean ${sharedClean}`);
     } catch (e) { if (e.stopAfter) throw e; check('R730', 'the docs wiki checks ran', false, 'the checks themselves failed: ' + e.message); }
-    finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); }
+    finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); fs.rmSync(hubVault, { recursive: true, force: true }); }
     // R738: [static] both team MCP servers offer the docs tools alike; the page has the Docs tile and screen
     { const nat = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.filter((t) => t.name.startsWith('docs_'));
       const jsSrc = fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8');
@@ -7279,7 +7304,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
         `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
