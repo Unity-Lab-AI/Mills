@@ -138,7 +138,10 @@ pub fn may_switch(status: u16) -> bool { matches!(status, 0 | 404 | 408 | 429 | 
 pub fn switch_line(from: usize, a: &Value, why: &str, b: &Value) -> String { format!("model {}: {} unavailable ({why}), switching to model {}: {}", from + 1, step_name(a), from + 2, step_name(b)) }
 /// One OpenRouter answer the chain settled on: the response, and what was read of its stream to see that it had started
 /// (to be sent on before the rest; empty when nothing was read).
-pub struct Chained { pub resp: reqwest::Response, pub head: bytes::Bytes }
+pub struct Chained { pub resp: reqwest::Response, pub head: bytes::Bytes,
+    /// An auto-cheap answer that came (2xx) to a request whose `provider.order[0]` is known: the watch that notes who
+    /// served it (the reader of the answer pushes its bytes through it; [`crate::openrouter_cheap::Served`]). None else.
+    pub served: Option<crate::openrouter_cheap::Served> }
 /// A request to OpenRouter along its entry's chain (T-381): step 1, then each fallback while a step fails before it answers:
 /// a status [`may_switch`] allows, not reached, or, with `peek` (a stream), an error as the stream's first event (OpenRouter
 /// sends a failure after the 200 that way). Returns the answer it settled on (or why none came) and the switch lines, in
@@ -152,7 +155,11 @@ pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], hea
     let (mut lines, mut step) = (vec![], 0usize);
     loop {
         let mut b2 = bv.clone(); if !chain.is_empty() && b2.is_object() { b2["_vr_step"] = json!(step); }
-        let mut rb = post(hub, p, path, &serde_json::to_vec(&b2).unwrap_or_default());
+        let sent = shaped(p, &serde_json::to_vec(&b2).unwrap_or_default());
+        // T-449: who an auto-cheap request named first, as it was really sent (a session's pin may have changed the
+        // order): an answer served by another provider counts as a skip of that one (only when it is known)
+        let watch = || served_watch(auto_model.as_deref(), &sent);
+        let mut rb = post_shaped(hub, p, path, &sent);
         for (k, v) in headers { if !k.eq_ignore_ascii_case("content-type") { rb = rb.header(k.as_str(), v.as_str()); } }
         let more = step + 1 < n;
         let why = match rb.send().await {
@@ -166,23 +173,30 @@ pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], hea
                         let mut r = r; let mut head = Vec::new();
                         while head.len() < 1 << 20 { match r.chunk().await { Ok(Some(c)) => head.extend_from_slice(&c), _ => break } }
                         crate::openrouter_cheap::note_failure(model, st, &head);
-                        return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines);
+                        return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: None }), lines);
                     }
-                    if !(more && may_switch(st)) { return (Ok(Chained { resp: r, head: bytes::Bytes::new() }), lines); }
+                    if !(more && may_switch(st)) { return (Ok(Chained { resp: r, head: bytes::Bytes::new(), served: None }), lines); }
                     let t = r.bytes().await.unwrap_or_default(); why_of(st, &t)
                 } else if peek && more {
                     let mut r = r; let (mut head, mut first) = (Vec::new(), None);
                     while first.is_none() && head.len() < 65_536 { match r.chunk().await { Ok(Some(c)) => { head.extend_from_slice(&c); first = first_event(&head); } _ => break } }
                     match first.filter(|e| e["error"].is_object()) {
-                        Some(e) => { let code = e["error"]["code"].as_u64().map(|c| c as u16).unwrap_or(502); if !may_switch(code) { return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines); } why_of(code, &serde_json::to_vec(&e).unwrap_or_default()) }
-                        None => return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines),
+                        Some(e) => { let code = e["error"]["code"].as_u64().map(|c| c as u16).unwrap_or(502); if !may_switch(code) { return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: None }), lines); } why_of(code, &serde_json::to_vec(&e).unwrap_or_default()) }
+                        None => return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: watch() }), lines),
                     }
-                } else { return (Ok(Chained { resp: r, head: bytes::Bytes::new() }), lines); }
+                } else { return (Ok(Chained { resp: r, head: bytes::Bytes::new(), served: watch() }), lines); }
             }
         };
         lines.push(switch_line(step, &chain[step], &why, &chain[step + 1]));
         step += 1;
     }
+}
+/// The watch for an auto-cheap answer (T-449): `model` the entry's OpenRouter model when it is an auto-cheap one, `sent`
+/// the body as sent. None when it is not auto-cheap or the order sent has no first endpoint (nothing is guessed).
+pub fn served_watch(model: Option<&str>, sent: &Value) -> Option<crate::openrouter_cheap::Served> {
+    let model = model.filter(|m| !m.is_empty())?;
+    let first = sent["provider"]["order"][0].as_str().filter(|f| !f.is_empty())?;
+    Some(crate::openrouter_cheap::Served::new(model, first))
 }
 /// The first data event of an SSE stream read so far, once its line is complete (comments and blank lines skipped; [DONE] or
 /// a line that is not JSON is an empty object).
@@ -253,11 +267,13 @@ pub fn shape(p: &Value, body: &mut Value) {
 }
 /// A POST to OpenRouter at `path` (under its API base) with the provider's key, the hub's referer and title, the body
 /// shaped by [`shape`].
-pub fn post(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8]) -> reqwest::RequestBuilder {
-    let mut b: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
-    shape(p, &mut b);
+pub fn post(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8]) -> reqwest::RequestBuilder { post_shaped(hub, p, path, &shaped(p, body)) }
+/// A request body as [`shape`] makes it, from its bytes (what [`post`] sends).
+pub fn shaped(p: &Value, body: &[u8]) -> Value { let mut b: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({})); shape(p, &mut b); b }
+/// [`post`] of a body already shaped (so the caller knows the order it sent).
+fn post_shaped(hub: &dyn AiHub, p: &Value, path: &str, b: &Value) -> reqwest::RequestBuilder {
     crate::openai::self_http(hub).post(format!("{}{path}", base_url(hub))).header("content-type", "application/json").header("authorization", format!("Bearer {}", s(p, "apiKey")))
-        .header("HTTP-Referer", hub.public_url()).header("X-Title", "VibeRoller").body(serde_json::to_vec(&b).unwrap_or_default())
+        .header("HTTP-Referer", hub.public_url()).header("X-Title", "VibeRoller").body(serde_json::to_vec(b).unwrap_or_default())
 }
 
 // ---------- named keys: a person's own (shared: false) or the team's (shared: true) ----------

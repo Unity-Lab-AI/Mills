@@ -313,11 +313,16 @@ impl Sse {
 type Tok = Option<mpsc::UnboundedSender<String>>;
 fn tok(t: &Tok, x: &str) { if let Some(t) = t { let _ = t.send(x.to_string()); } }
 /// A body as it comes, from the internet or from an AI host.
-enum Src { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Pre(Option<Vec<u8>>, reqwest::Response) }
-impl Src { async fn next(&mut self) -> Option<Vec<u8>> { match self { Src::Http(r) => r.chunk().await.ok().flatten().map(|b| b.to_vec()), Src::Host(rx) => match rx.recv().await { Some(Ok(b)) => Some(b.to_vec()), _ => None }, Src::Pre(h, r) => match h.take() { Some(b) => Some(b), None => r.chunk().await.ok().flatten().map(|b| b.to_vec()) } } } async fn all(mut self) -> Vec<u8> { let mut v = vec![]; while let Some(c) = self.next().await { v.extend(c); } v } }
+/// `Watched`: an auto-cheap OpenRouter answer whose bytes also go through the watch that notes who served it (T-449).
+enum Src { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Pre(Option<Vec<u8>>, reqwest::Response), Watched(Option<Vec<u8>>, reqwest::Response, crate::openrouter_cheap::Served) }
+impl Src { async fn next(&mut self) -> Option<Vec<u8>> { match self { Src::Http(r) => r.chunk().await.ok().flatten().map(|b| b.to_vec()), Src::Host(rx) => match rx.recv().await { Some(Ok(b)) => Some(b.to_vec()), _ => None }, Src::Pre(h, r) => match h.take() { Some(b) => Some(b), None => r.chunk().await.ok().flatten().map(|b| b.to_vec()) },
+    Src::Watched(h, r, w) => { let x = match h.take() { Some(b) => Some(b), None => r.chunk().await.ok().flatten().map(|b| b.to_vec()) }; match &x { Some(b) => w.push(b), None => w.finish() } x } } } async fn all(mut self) -> Vec<u8> { let mut v = vec![]; while let Some(c) = self.next().await { v.extend(c); } v } }
 /// An OpenRouter answer the chain settled on, as a source: what was already read of it goes first (T-449: a failed
-/// auto-cheap answer is read to see which endpoint failed).
-fn chained_src(c: crate::openrouter::Chained) -> (reqwest::Response, Option<Vec<u8>>) { let h = (!c.head.is_empty()).then(|| c.head.to_vec()); (c.resp, h) }
+/// auto-cheap answer is read to see which endpoint failed), and the watch on who served an auto-cheap one.
+fn chained_src(c: crate::openrouter::Chained) -> (reqwest::Response, Option<Vec<u8>>, Option<crate::openrouter_cheap::Served>) { let h = (!c.head.is_empty()).then(|| c.head.to_vec()); (c.resp, h, c.served) }
+fn src_of(r: reqwest::Response, head: Option<Vec<u8>>, watch: Option<crate::openrouter_cheap::Served>) -> Src {
+    match (head, watch) { (h, Some(w)) => Src::Watched(h, r, w), (Some(h), None) => Src::Pre(Some(h), r), (None, None) => Src::Http(r) }
+}
 
 /// The provider's own usage object, in whatever shape its kind gives, as the ledger's one shape (input paid, output,
 /// cache read, cache written). None when the answer carried no usage.
@@ -366,9 +371,9 @@ async fn complete_inner(hub: &Arc<dyn AiHub>, user: &str, provider: &str, model:
             let (status, ct, src) = if kind == "openai" || kind == "openrouter" {
                 let mut rb = if kind == "openrouter" { crate::openrouter::post(&**hub, &p, "/chat/completions", body.to_string().as_bytes()) } else { self_http(&**hub).post(format!("{}/chat/completions", s(&p, "baseUrl"))).header("content-type", "application/json").body(body.to_string()) };
                 if kind == "openai" && !s(&p, "apiKey").is_empty() { rb = rb.header("authorization", format!("Bearer {}", s(&p, "apiKey"))); }
-                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
-                let (r, head) = r;
-                (r.status().as_u16(), r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(), match head { Some(h) => Src::Pre(Some(h), r), None => Src::Http(r) })
+                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
+                let (r, head, watch) = r;
+                (r.status().as_u16(), r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(), src_of(r, head, watch))
             } else {
                 let r = ai.provider_fetch_for(user, "", &host, &pid, "/chat/completions", "POST", vec![("content-type".into(), "application/json".into())], body.to_string().into_bytes()).await.map_err(|e| err(e.status, e.msg))?;
                 (r.status, r.headers.iter().find(|(k, _)| k == "content-type").map(|x| x.1.clone()).unwrap_or_default(), Src::Host(r.body))
@@ -484,9 +489,9 @@ async fn complete_tools(hub: &Arc<dyn AiHub>, user: &str, provider: &str, model:
             let (status, src) = if kind == "openai" || kind == "openrouter" {
                 let mut rb = if kind == "openrouter" { crate::openrouter::post(&**hub, &p, "/chat/completions", body.to_string().as_bytes()) } else { self_http(&**hub).post(format!("{}/chat/completions", s(&p, "baseUrl"))).header("content-type", "application/json").body(body.to_string()) };
                 if kind == "openai" && !s(&p, "apiKey").is_empty() { rb = rb.header("authorization", format!("Bearer {}", s(&p, "apiKey"))); }
-                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
-                let (r, head) = r;
-                (r.status().as_u16(), match head { Some(h) => Src::Pre(Some(h), r), None => Src::Http(r) })
+                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
+                let (r, head, watch) = r;
+                (r.status().as_u16(), src_of(r, head, watch))
             } else {
                 let r = ai.provider_fetch_for(user, "", &host, &pid, "/chat/completions", "POST", vec![("content-type".into(), "application/json".into())], body.to_string().into_bytes()).await.map_err(|e| err(e.status, e.msg))?;
                 (r.status, Src::Host(r.body))

@@ -129,10 +129,17 @@ impl UsageReader {
 }
 
 /// An upstream body as it comes: from the internet or from an AI host.
-enum Up { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Mem(Option<Bytes>), Pre(Option<Bytes>, reqwest::Response) }
+/// `Watched`: an auto-cheap OpenRouter answer (what was read of it first, the rest) whose bytes also go through the watch
+/// that notes which provider served it (T-449).
+enum Up { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Mem(Option<Bytes>), Pre(Option<Bytes>, reqwest::Response), Watched(Option<Bytes>, reqwest::Response, crate::openrouter_cheap::Served) }
 impl Up {
     async fn next(&mut self) -> Option<Result<Bytes, String>> {
-        match self { Up::Http(r) => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) }, Up::Host(rx) => rx.recv().await, Up::Mem(b) => b.take().map(Ok), Up::Pre(h, r) => match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } } }
+        match self { Up::Http(r) => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) }, Up::Host(rx) => rx.recv().await, Up::Mem(b) => b.take().map(Ok), Up::Pre(h, r) => match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } },
+            Up::Watched(h, r, w) => {
+                let x = match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } };
+                match &x { Some(Ok(b)) => w.push(b), None => w.finish(), Some(Err(_)) => {} }
+                x
+            } }
     }
 }
 type Upstream = (u16, Vec<(String, String)>, Up);
@@ -343,7 +350,8 @@ async fn oa_upstream(hub: &Arc<dyn AiHub>, user: &str, p: &Value, path: &str, bo
         if let Some(m) = crate::openrouter::refused(p, st) { return Err(err_resp(f, 502, &m)); }
         let mut hs: Vec<(String, String)> = c.resp.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
         for l in &lines { hs.push(("x-vr-openrouter-switch".into(), l.chars().map(|ch| if ch.is_ascii() && !ch.is_control() { ch } else { '?' }).collect())); }
-        Ok((st, hs, if c.head.is_empty() { Up::Http(c.resp) } else { Up::Pre(Some(c.head), c.resp) }))
+        let head = (!c.head.is_empty()).then_some(c.head);
+        Ok((st, hs, match c.served { Some(w) => Up::Watched(head, c.resp, w), None => match head { Some(h) => Up::Pre(Some(h), c.resp), None => Up::Http(c.resp) } }))
     } else if s(p, "kind") == "openai" {
         let mut rb = openai::self_http(&**hub).post(format!("{}{path}", s(p, "baseUrl").trim_end_matches('/'))).body(body);
         for (k, v) in &headers { rb = rb.header(k.as_str(), v.as_str()); }
