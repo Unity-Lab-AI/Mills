@@ -63,8 +63,12 @@ impl Downloads {
 }
 /// The native AI host's package for "Linux" or "Windows" (the Download panel's, with no personal config inside) for the
 /// one-command install: (file name, the zip, its version), or None when it is not built on this hub
-pub(crate) fn host_package(hub: &Hub, os: &str) -> Option<(String, Arc<Vec<u8>>, String)> {
-    let id = if os == "Windows" { "host-windows" } else { "host-linux" };
+pub(crate) fn host_package(hub: &Hub, os: &str) -> Option<(String, Arc<Vec<u8>>, String)> { package(hub, if os == "Windows" { "host-windows" } else { "host-linux" }) }
+/// The same for the VibeRoller desktop app (PGM Setup's product vr-app)
+pub(crate) fn app_package(hub: &Hub, os: &str) -> Option<(String, Arc<Vec<u8>>, String)> { package(hub, if os == "Windows" { "app-windows" } else { "app-linux" }) }
+/// PGM Setup itself for "Linux" or "Windows" (native/dist/<target>/pgm-setup[.exe]), as built: the install routes stamp it
+pub(crate) fn setup_program(hub: &Hub, os: &str) -> Option<Vec<u8>> { std::fs::read(hub.mods.downloads.bin(os, "pgm-setup")).ok().filter(|b| !b.is_empty()) }
+fn package(hub: &Hub, id: &str) -> Option<(String, Arc<Vec<u8>>, String)> {
     let d = &hub.mods.downloads;
     if !d.available(id) { return None; }
     let (z, v) = d.built(&hub_version(hub), id, &hub_url(hub), None);
@@ -103,7 +107,9 @@ pub fn route(hub: &Arc<Hub>, r: &Req, user: &str) -> Option<Routed> {
     if p == "/api/downloads" {
         let items: Vec<Value> = IDS.iter().filter(|id| d.available(id)).map(|id| { let pk = pkg(id).unwrap(); let (z, v) = d.built(&hv, id, &url, None); json!({ "id": id, "group": pk.group, "os": pk.os, "title": pk.title, "file": pk.file, "bytes": z.len(), "version": v, "native": true }) }).collect();
         // T-251: `platform` = what the asker's User-Agent says it runs on (windows / linux / mac / android / ""); a hint, the page's own detection wins
-        return Some(answer(200, json!({ "items": items, "version": hv, "platform": platform_of(r.header("user-agent").unwrap_or("")), "native": hub.mods.native.list(&hub.mods.ai.release()) })));
+        // T-454: the systems PGM Setup is built for here (the page offers "Download installer" for those)
+        let setup: Vec<&str> = ["Windows", "Linux"].into_iter().filter(|os| d.bin(os, "pgm-setup").exists()).collect();
+        return Some(answer(200, json!({ "items": items, "setup": setup, "version": hv, "platform": platform_of(r.header("user-agent").unwrap_or("")), "native": hub.mods.native.list(&hub.mods.ai.release()) })));
     }
     let id = p.strip_prefix("/api/downloads/").and_then(|x| x.strip_suffix(".zip")).unwrap_or("");
     let Some(pk) = pkg(id) else { return Some(answer(404, json!({ "error": "No such download." }))) };
