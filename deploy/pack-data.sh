@@ -6,6 +6,9 @@
 #   sh deploy/pack-data.sh ovh      → the same, then copied with scp to <alias>:/srv/apps/VibeRoller/ for restore-data.sh
 set -eu
 cd "$(dirname "$0")/.."
+# LEGACY SHIM (T-455): `vr-data pack` (native/crates/vr-data) does this now, the same rules; it is used when this checkout
+# has it built, else the frozen script below runs, as before.
+[ -x native/dist/x86_64-unknown-linux-gnu/vr-data ] && exec native/dist/x86_64-unknown-linux-gnu/vr-data pack --root "$(pwd)" "$@"
 PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' bridge/config.local.json bridge/config.json 2>/dev/null | head -n 1); PORT=${PORT:-7777}
 curl -fsS -m 2 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1 && { echo "The hub is still running here. Stop it first, then run this again."; exit 1; }
 OUT=$HOME/viberoller-data-$(date +%Y%m%d-%H%M).tar.gz

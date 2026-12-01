@@ -1,6 +1,6 @@
 [package]
 name = "pgm-dist-internal"
-description = "PGM_Dist_Internal (PsyGraphMediaDistributionInternal): shipping programs: Ed25519-signed release manifests, self-update (verify, swap in, self-test, roll back), a zip writer for packages, version stamps"
+description = "PGM_Dist_Internal (PsyGraphMediaDistributionInternal): shipping programs: Ed25519-signed release manifests, self-update (verify, swap in, self-test, roll back), a zip writer for packages, version stamps, a program's data moved as one .tar.gz"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.0", features = ["time"] }
 reqwest = { version = "0.13.3", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
+
+# datamove: the tar format (ustar, GNU long names, pax) without extended attributes
+tar = { version = "0.4.46", default-features = false }
 
 [target."cfg(windows)".dependencies]
 # PGM Setup (setup::sys): the user PATH and the Uninstall entry in the registry, Start menu shortcuts through IShellLinkW

@@ -131,7 +131,7 @@ auto-deploy does not call it.
 2. A checkout with uncommitted changes is not deployed (`live checkout has uncommitted changes`).
 3. If there is no `last-good` yet, the running commit becomes it when the hub answers on it.
 4. A data snapshot is written to `<base>/snapshots/data-<time>-<commit>.tar.gz` (owner-only, the last 10 kept). It
-   holds the same data files `deploy/pack-data.sh` packs: accounts, chat, board, notes, rules, keys, profiles and so
+   holds the same data files `vr-data pack` (and its legacy shim `deploy/pack-data.sh`) packs: accounts, chat, board, notes, rules, keys, profiles and so
    on (the full list is in the script). A failed snapshot is logged and the deploy goes on.
 5. `git merge --ff-only origin/<branch>`. Anything but a fast-forward stops the deploy.
 6. `node --check` on every `bridge/*.js`. A syntax error resets to the old commit and marks the new one bad.
@@ -164,7 +164,8 @@ A graceful restart is a file: `bridge/.restart` with a timestamp. The hub restar
 as no reply is in progress, and nobody is signed out. The auto-deploy, `native/build.sh` via the deploy chain,
 `setup-dev.sh pair`, `setup-headroom.sh` and `setup-cache-proxy.sh` all request restarts this way.
 `node bridge/restart.js` does the same by hand. Its `--hard` and `--stop` modes close the hub window and relaunch
-`start.bat` / `start.sh`; they are meant for a hub on a PC, not for the systemd service.
+`start.bat` / `start.sh` (legacy shims of `vr-run start`); they are meant for a hub on a PC, not for the systemd service.
+On a PC, `vr-run start | stop | status | autostart` is the launcher (`native/crates/vr-run/src/launch.rs`).
 
 The restart rule: a hub restart or go-live happens at a quiet moment (`/api/status` says `busy: false`, no shared Work
 session) and is **announced in the team chat first** (`LAWS.md`, "Going live never cuts anyone off" and "Finish the

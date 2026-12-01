@@ -5,6 +5,9 @@ rem no code is included. Run on the host PC from the VibeRoller folder, WITH THE
 rem   deploy\pack-data.cmd            → %USERPROFILE%\Desktop\viberoller-data-<date>.tar.gz
 rem   deploy\pack-data.cmd ovh        → the same, then copied to the server with scp (ovh = your SSH alias for it) into
 rem                                     /srv/apps/VibeRoller/, ready for: sh deploy/restore-data.sh <that file>
+rem LEGACY SHIM (T-455): "vr-data pack" (native\crates\vr-data) does this now, the same rules; it is used when this
+rem checkout has vr-data.exe built, else the frozen script below runs, as before.
+if exist "%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-data.exe" ("%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-data.exe" pack --root "%~dp0.." %* & pause & exit /b)
 setlocal
 cd /d "%~dp0.."
 curl -s -m 2 http://127.0.0.1:7777/api/status >nul 2>nul && (echo The hub is still running here. Stop it first ^(close its window^), then run this again. & pause & exit /b 1)

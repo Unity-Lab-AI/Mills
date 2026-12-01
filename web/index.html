@@ -6130,7 +6130,7 @@ async function renderHosts() {
         it.append(sc);
       }
     }
-    if (!(h.providers || []).length) { const n = document.createElement('small'); n.textContent = h.online ? 'This host offers no providers yet (its ai-node.json providers list is empty).' : 'Download the package below, unzip it on that computer and run it (host-tools\\build.cmd on Windows, say Y to the service; sh host-tools/install-ai-host-service.sh on Linux). Its providers appear here once it connects.'; it.append(n); }
+    if (!(h.providers || []).length) { const n = document.createElement('small'); n.textContent = h.online ? 'This host offers no providers yet (its ai-node.json providers list is empty).' : 'Download the package below, unzip it on that computer and run vr-host install there (then vr-host boot service starts it at boot, on Windows and Linux alike). Its providers appear here once it connects.'; it.append(n); }
     const ren = document.createElement('button'); ren.type = 'button'; ren.className = 'ghost'; ren.textContent = 'Rename';
     ren.onclick = () => { const n = prompt('New nickname (two to four lowercase words joined by dashes):', h.nickname); if (!n) return; json('/api/hosts/rename', { method: 'POST', body: JSON.stringify({ id: h.id, nickname: n }) }).then(renderHosts).catch((e) => sysSettings(e.message)); };
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'ghost'; rm.textContent = 'Remove';

@@ -4,7 +4,7 @@ kind: architecture
 title: "VibeRoller - JavaScript fallback hub"
 project: VibeRoller
 status: draft
-source: [bridge/server.js, bridge/run.js, native/crates/vr-run/src/main.rs, native/crates/vr-hub/src/front.rs, bridge/start.sh, bridge/test/js-fallback.js, bridge/test/regress.js, LAWS.md]
+source: [bridge/server.js, bridge/run.js, native/crates/vr-run/src/main.rs, native/crates/vr-run/src/launch.rs, native/crates/vr-hub/src/front.rs, bridge/start.sh, bridge/test/js-fallback.js, bridge/test/regress.js, LAWS.md]
 commit: a5dc002
 owner: sponge
 tags: [type/doc, project/viberoller, kind/architecture]
@@ -63,8 +63,9 @@ The list comes from `vr-hub --modules` (`native_modules()` in `native/crates/vr-
 
 ### By vr-run (the Rust supervisor)
 
-`native/crates/vr-run/src/main.rs`, started by `bridge/start.sh` when a built `vr-run` and `current` exist, and by the
-dev hub's unit `deploy/viberoller-dev-hub.service`:
+`native/crates/vr-run/src/main.rs`, started by `vr-run start` on a PC when the checkout has kept builds
+(`native/dist/<target>/current`; the legacy shim `bridge/start.sh` calls it), and by the dev hub's unit
+`deploy/viberoller-dev-hub.service`:
 
 - `Back::new` finds `bridge/server.js` and a Node.js (`VR_NODE`, else `node` on the PATH). Without both, there is no
   JavaScript fallback at all (`can_fallback`).
@@ -76,7 +77,8 @@ dev hub's unit `deploy/viberoller-dev-hub.service`:
 
 ### By run.js (the JavaScript supervisor)
 
-`bridge/run.js` is what `bridge/start.sh` falls back to (`exec node run.js`), and what the repo's live unit template
+`bridge/run.js` is what `vr-run start` runs when the checkout has no kept Rust builds (and what the legacy shim
+`bridge/start.sh` still runs, frozen, where vr-run is not built), and what the repo's live unit template
 `deploy/viberoller-hub.service` runs (`node run.js --no-tunnel`). It starts vr-hub in front and `server.js` behind
 (`startFront`, `startApp`). It runs `server.js` alone, on config `port`, when:
 

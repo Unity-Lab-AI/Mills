@@ -1818,6 +1818,7 @@ async function run() {
   if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
   if (process.argv.includes('--only-r770') && RUST_HUB) await setupChecks(U); // development: just R770 to R779 (with --stop-after R779)
+  if (process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // development: just R790 to R799 (with --stop-after R799)
   if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
@@ -4315,6 +4316,7 @@ async function run() {
       packed.length >= 20 && packed.includes('Rules') && !!refuseLine && tarOk && /accepted/.test(good.stdout) && /refusing/.test(bad.stdout) && !/accepted/.test(bad.stdout),
       `packs ${packed.length} paths; data archive: ${(good.stdout || '').trim().split('\n').pop()}; code archive: ${(bad.stdout || '').trim().slice(0, 60)}`);
   }
+  if (!process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), hostTool = fs.readFileSync(path.join(BRIDGE, 'host-tools', 'HostTool.cs'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
   check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart and the heart start the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
@@ -13268,6 +13270,232 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const tracked = spawnSync('git', ['ls-files', 'bridge/profiles', 'bridge/auth.json', 'bridge/state.json', 'bridge/hub-state.json'], { cwd: MILLS, encoding: 'utf8' }).stdout.trim();
   const configs = accts.filter(Boolean).every((p) => fs.existsSync(path.join(prodDir(p), 'config.json')));
   check('R35', 'account files are untracked (git cannot delete them on merge) and every account has its config.json', !tracked && configs, tracked || (configs ? '' : 'a profile is missing config.json'));
+}
+
+// R790 to R799 (T-455): the people-facing scripts became native programs. vr-data packs and restores a hub's data
+// (deploy/pack-data.* and restore-data.sh), vr-run start / stop / status / autostart is the hub's launcher (bridge/start.*,
+// autostart-windows.cmd), and the AI host's scripts hand over to vr-host. The scripts stay as legacy shims that reach the
+// binaries. Every check drives the real binaries in a scratch folder of its own; systemd is a stand-in `systemctl` on
+// the PATH, so the machine's real services are never touched. (--only-r790 runs just these.)
+const L790 = {
+  R790: 'vr-data pack, then vr-data restore, carries a hub\'s data to another checkout exactly: every data path deploy/pack-data.sh packs (Rules too) arrives byte for byte, logs, temporary files and code stay behind, the hub\'s service is stopped before and started after, the accounts and Unity\'s chat key are counted, the data is group-shared, the settings files are 660 and nothing is readable by others',
+  R791: 'vr-data restore refuses an archive with anything but hub data in it (code, an unknown folder, a path that climbs out, a link) and changes nothing: the hub\'s service is not stopped and no file is written',
+  R792: 'vr-data restore never overwrites the accounts a checkout already has (its bridge/auth.json or bridge/profiles): it refuses before it stops the hub, and those accounts stay as they were',
+  R793: 'vr-data pack refuses while the hub still answers on its port (from bridge/config.local.json, then config.json) and writes no archive',
+  R794: 'vr-data restore fails, and says where to look, when the hub does not answer after the restore (the start-up check); without a service for the hub it refuses while the hub answers and, once the hub is stopped, restores and says to start it with vr-run start',
+  R795: 'the native and the old data moves work together: the data list vr-data uses is exactly deploy/pack-data.sh\'s and restore-data.sh\'s, an archive the old pack-data.sh makes is restored by vr-data, and one vr-data makes passes the old restore-data.sh\'s refusal line',
+  R796: 'vr-run start --background starts the hub of a checkout\'s bridge folder and says where its log is; vr-run status then says it runs and answers on its port (exit 0); vr-run stop stops it and what it started, and status says it is not running (exit 3) with nothing answering',
+  R797: 'on the first run (no bridge/auth.json) vr-run start asks for the first password and gives it to set-password.js, and with no one to ask it refuses instead of starting a hub nobody can sign in to',
+  R798: 'with kept Rust builds next to it (native/dist/<target>/current), vr-run start serves the newest build instead of run.js (what start.sh did), found from its own folder without --root, and vr-run stop stops that build too',
+  R799: 'the legacy scripts reach the native programs: bridge/start.sh hands over to vr-run when the checkout has it built, start-node.sh and host-tools/viberoller-host-control.sh to the vr-host in their folder, and deploy/restore-data.sh to vr-data',
+};
+async function nativeLaunchersCheck() {
+  if (WIN) { for (const [id, l] of Object.entries(L790)) skip(id, l, 'drives sh, tar and the Linux builds (Windows: the shims are .cmd)'); return; }
+  const T = 'x86_64-unknown-linux-gnu', native = path.join(MILLS, 'native'), home = (() => { try { return os.userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+  const env0 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
+  env0.PATH = path.join(env0.CARGO_HOME, 'bin') + path.delimiter + (env0.PATH || '');
+  const crates = ['vr-data', 'vr-run', 'vr-host'].filter((c) => fs.existsSync(path.join(native, 'crates', c)));
+  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c])], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
+  const bin = (n) => path.join(NATIVE_TARGET, 'release', n);
+  if (built.status !== 0 || !fs.existsSync(bin('vr-data')) || !fs.existsSync(bin('vr-run'))) { const why = 'the native programs do not build: ' + String(built.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 200); for (const [id, l] of Object.entries(L790)) check(id, l, false, why); return; }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r790-'));
+  const procs = [];
+  try {
+    const put = (f, text, mode) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); if (mode) fs.chmodSync(f, mode); };
+    const cp = (from, to) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); fs.chmodSync(to, 0o755); };
+    const run = (exe, args, opts = {}) => { const r = spawnSync(exe, args, { encoding: 'utf8', timeout: opts.timeout || 60000, ...opts }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
+    const tree = (dir) => { const out = {}; const walk = (rel) => { const a = path.join(dir, rel); const st = fs.lstatSync(a); if (st.isDirectory()) { for (const k of fs.readdirSync(a).sort()) walk(rel ? rel + '/' + k : k); } else out[rel] = fs.readFileSync(a, 'utf8'); }; if (fs.existsSync(dir)) walk(''); return out; };
+    const mode = (f) => fs.statSync(f).mode & 0o777;
+    const dead = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+    const readPid = (f) => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch { return 0; } };
+    // a stand-in hub: answers /api/status with 200 on its port, writes its pid
+    const srv = path.join(tmp, 'srv.js');
+    put(srv, `const http = require('http'), fs = require('fs'); const port = Number(process.argv[2]), pidf = process.argv[3];\nif (pidf) fs.writeFileSync(pidf, String(process.pid));\nhttp.createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404, { 'content-type': 'application/json' }); r.end('{"ok":true}'); }).listen(port, '127.0.0.1');\n`);
+    // the stand-in systemctl: logs every call; "--user cat <unit>" finds the unit, start runs the stand-in hub (MODE=dead: nothing comes up)
+    const fake = path.join(tmp, 'fakebin');
+    put(path.join(fake, 'systemctl'), `#!/bin/sh\necho "$*" >> "$SYSTEMCTL_LOG"\ncase "$*" in\n  "--user cat viberoller-hub"|"--user cat viberoller-hub.service") exit 0 ;;\n  "--user stop viberoller-hub") [ -f "$HUB_PIDF" ] && kill "$(cat "$HUB_PIDF")" 2>/dev/null; rm -f "$HUB_PIDF"; exit 0 ;;\n  "--user start viberoller-hub") [ "$MODE" = dead ] && exit 0; nohup "${process.execPath}" "${srv}" "$HUB_PORT" "$HUB_PIDF" >/dev/null 2>&1 & exit 0 ;;\nesac\nexit 0\n`, 0o755);
+    // the data list as deploy/pack-data.sh has it (R742 reads it the same way)
+    const packSh = fs.readFileSync(path.join(MILLS, 'deploy', 'pack-data.sh'), 'utf8'), restoreSh = fs.readFileSync(path.join(MILLS, 'deploy', 'restore-data.sh'), 'utf8');
+    const packed = ((/for p in ([^;]+); do/.exec(packSh) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
+    const fill = (root) => {
+      for (const p of packed) { if (/\.(json|key|secret)$/.test(p)) put(path.join(root, p), JSON.stringify({ p })); else put(path.join(root, p, 'x.json'), JSON.stringify({ p })); }
+      put(path.join(root, 'bridge/profiles/t-user/auth.json'), '{"user":"t-user"}'); put(path.join(root, 'Chat/agent-key.json'), '{"k":1}');
+      put(path.join(root, 'Chat/deep/er/m.json'), 'deep'); put(path.join(root, 'Rules/team/r1.json'), '{"rule":1}');
+      put(path.join(root, 'Chat/noise.log'), 'log'); put(path.join(root, 'Board/w.tmp'), 'tmp'); put(path.join(root, 'bridge/server.js'), '// code'); put(path.join(root, 'web/index.html'), '<html>');
+    };
+    const dataOf = (root) => Object.fromEntries(Object.entries(tree(root)).filter(([k]) => packed.some((p) => k === p || k.startsWith(p + '/')) && !/\.(log|tmp)$/.test(k)));
+    const P1 = await freePort(PORT + 340), P2 = await freePort(P1 + 1);
+    const sysLog = path.join(tmp, 'systemctl.log'), hubPidf = path.join(tmp, 'hub.pid');
+    const envSys = (extra = {}) => ({ ...process.env, PATH: fake + path.delimiter + process.env.PATH, SYSTEMCTL_LOG: sysLog, HUB_PIDF: hubPidf, HUB_PORT: String(P2), ...extra });
+    const stopFakeHub = () => { const p = readPid(hubPidf); if (p) { try { process.kill(p); } catch {} } try { fs.rmSync(hubPidf, { force: true }); } catch {} };
+    const fresh = (name) => { const d = path.join(tmp, name); put(path.join(d, 'bridge', 'config.local.json'), JSON.stringify({ port: P2 })); put(path.join(d, 'bridge', 'config.json'), JSON.stringify({ port: 1 })); return d; };
+
+    // R790: pack → restore
+    const old = path.join(tmp, 'old'); fill(old); put(path.join(old, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    const arch = path.join(tmp, 'data.tar.gz');
+    const pk = run(bin('vr-data'), ['pack', '--root', old, '--out', arch]);
+    const nw = fresh('new'); fs.writeFileSync(sysLog, '');
+    const rs = run(bin('vr-data'), ['restore', arch, '--root', nw], { env: envSys() });
+    const sysCalls = fs.readFileSync(sysLog, 'utf8').trim().split('\n');
+    const want = dataOf(old), got = dataOf(nw);
+    const same = JSON.stringify(want) === JSON.stringify(got), noCode = !fs.existsSync(path.join(nw, 'bridge/server.js')) && !fs.existsSync(path.join(nw, 'web')) && !fs.existsSync(path.join(nw, 'Chat/noise.log')) && !fs.existsSync(path.join(nw, 'Board/w.tmp'));
+    const perms = { chatDir: mode(path.join(nw, 'Chat/deep')).toString(8), key: mode(path.join(nw, 'Chat/agent-key.json')).toString(8), auth: mode(path.join(nw, 'bridge/auth.json')).toString(8), rules: mode(path.join(nw, 'Rules/team/r1.json')).toString(8) };
+    const permsOk = (mode(path.join(nw, 'Chat/deep')) & 0o770) === 0o770 && (mode(path.join(nw, 'Chat/deep')) & 0o007) === 0 && mode(path.join(nw, 'bridge/auth.json')) === 0o660 && (mode(path.join(nw, 'Rules/team/r1.json')) & 0o667) === 0o660;
+    const order = sysCalls.indexOf('--user stop viberoller-hub') >= 0 && sysCalls.indexOf('--user stop viberoller-hub') < sysCalls.indexOf('--user start viberoller-hub');
+    check('R790', L790.R790, pk.code === 0 && packed.length >= 20 && packed.includes('Rules') && rs.code === 0 && same && noCode && permsOk && order
+      && /accounts with a password file: 2/.test(rs.out) && /chat key: present/.test(rs.out) && /the hub is up with the data/.test(rs.out),
+      `pack ${pk.code}: ${pk.out.trim().split('\n')[0].slice(0, 100)} · restore ${rs.code}: ${rs.out.replace(/\s+/g, ' ').slice(0, 300)} · ${Object.keys(got).length}/${Object.keys(want).length} files same=${same} noCode=${noCode} perms ${JSON.stringify(perms)} systemctl ${JSON.stringify(sysCalls)}`);
+    stopFakeHub();
+
+    // R791: archives with more than data are refused whole
+    const ustar = (entries) => { // a tiny tar writer, so names tar itself would clean (../x) reach the restore as they are
+      const parts = [];
+      for (const e of entries) {
+        const h = Buffer.alloc(512), data = Buffer.from(e.data || '');
+        h.write(e.name, 0, 100, 'utf8'); h.write((e.type === '2' ? '0000777' : '0000644') + '\0', 100, 8, 'ascii'); h.write('0000000\0', 108, 8); h.write('0000000\0', 116, 8);
+        h.write((e.type === '0' ? data.length : 0).toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii'); h.write('00000000000\0', 136, 12, 'ascii'); h.write('        ', 148, 8, 'ascii'); h.write(e.type, 156, 1, 'ascii');
+        if (e.link) h.write(e.link, 157, 100, 'utf8'); h.write('ustar\0', 257, 6, 'ascii'); h.write('00', 263, 2, 'ascii');
+        let sum = 0; for (const b of h) sum += b; h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+        parts.push(h); if (e.type === '0') { parts.push(data, Buffer.alloc((512 - (data.length % 512)) % 512)); }
+      }
+      parts.push(Buffer.alloc(1024)); return require('zlib').gzipSync(Buffer.concat(parts));
+    };
+    const good = { name: 'Chat/a.json', type: '0', data: '{}' };
+    const bads = { code: [good, { name: 'bridge/server.js', type: '0', data: 'x' }], unknown: [good, { name: 'Secrets/x.json', type: '0', data: 'x' }], climbs: [good, { name: 'Chat/../../evil.sh', type: '0', data: 'x' }], link: [good, { name: 'Chat/evil', type: '2', link: '/etc/passwd' }] };
+    const r791 = {};
+    for (const [k, ents] of Object.entries(bads)) {
+      const a = path.join(tmp, `bad-${k}.tar.gz`); fs.writeFileSync(a, ustar(ents));
+      const d = fresh('bad-' + k); const before = JSON.stringify(tree(d)); fs.writeFileSync(sysLog, '');
+      const r = run(bin('vr-data'), ['restore', a, '--root', d], { env: envSys() });
+      r791[k] = { code: r.code, refused: /refusing/i.test(r.out), unchanged: JSON.stringify(tree(d)) === before && !fs.existsSync(path.join(tmp, 'evil.sh')), noStop: fs.readFileSync(sysLog, 'utf8').indexOf('stop') < 0, said: r.out.trim().split('\n')[0].slice(0, 90) };
+    }
+    check('R791', L790.R791, Object.values(r791).every((x) => x.code === 1 && x.refused && x.unchanged && x.noStop), JSON.stringify(r791));
+
+    // R792: existing accounts are never overwritten
+    const r792 = {};
+    for (const k of ['auth', 'profiles']) {
+      const d = fresh('has-' + k); if (k === 'auth') put(path.join(d, 'bridge/auth.json'), '{"mine":true}'); else put(path.join(d, 'bridge/profiles/zed/auth.json'), '{"mine":true}');
+      const before = JSON.stringify(tree(d)); fs.writeFileSync(sysLog, '');
+      const r = run(bin('vr-data'), ['restore', arch, '--root', d], { env: envSys() });
+      r792[k] = { code: r.code, said: /already has account data/i.test(r.out), unchanged: JSON.stringify(tree(d)) === before, noStop: fs.readFileSync(sysLog, 'utf8').indexOf('stop') < 0 };
+    }
+    check('R792', L790.R792, Object.values(r792).every((x) => x.code === 1 && x.said && x.unchanged && x.noStop), JSON.stringify(r792));
+
+    // R793: pack refuses while the hub answers (the scratch hub itself, its port in the copy's config.local.json)
+    const live = path.join(tmp, 'live'); fill(live); put(path.join(live, 'bridge', 'config.local.json'), JSON.stringify({ port: PORT })); put(path.join(live, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    const out793 = path.join(tmp, 'live.tar.gz'), r793 = run(bin('vr-data'), ['pack', '--root', live, '--out', out793]);
+    check('R793', L790.R793, r793.code === 1 && /still running/i.test(r793.out) && !fs.existsSync(out793), `exit ${r793.code}: ${r793.out.trim().slice(0, 160)}; archive written: ${fs.existsSync(out793)}`);
+
+    // R794: the start-up check fails loudly; without a service: refuse while it answers, then restore and say how to start it
+    const d794 = fresh('dead'); fs.writeFileSync(sysLog, '');
+    const r794 = run(bin('vr-data'), ['restore', arch, '--root', d794, '--wait', '3'], { env: envSys({ MODE: 'dead' }) });
+    const d794b = fresh('nounit');
+    const blocker = spawn(process.execPath, [srv, String(P2), path.join(tmp, 'blocker.pid')], { stdio: 'ignore' }); procs.push(blocker);
+    for (let i = 0; i < 40 && !(await listening(P2)); i++) await sleep(100);
+    const r794b = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
+    const r794bWrote = fs.existsSync(path.join(d794b, 'bridge/auth.json'));
+    killTree(blocker); for (let i = 0; i < 40 && (await listening(P2)); i++) await sleep(100);
+    const r794c = run(bin('vr-data'), ['restore', arch, '--root', d794b, '--no-unit']);
+    check('R794', L790.R794, r794.code === 1 && /did not answer/.test(r794.out) && /journalctl --user -u viberoller-hub/.test(r794.out)
+      && r794b.code === 1 && /still running/i.test(r794b.out) && !r794bWrote
+      && r794c.code === 0 && fs.existsSync(path.join(d794b, 'bridge/auth.json')) && /vr-run start/.test(r794c.out),
+      `dead: ${r794.code} ${r794.out.replace(/\s+/g, ' ').slice(-140)} · answering, no unit: ${r794b.code} ${r794b.out.trim().slice(0, 80)} · stopped, no unit: ${r794c.code} ${r794c.out.replace(/\s+/g, ' ').slice(-120)}`);
+
+    // R795: old and new together
+    const listed = run(bin('vr-data'), ['paths']).out.trim().split('\n');
+    const allow = ((/grep -qv '\^\\\((.*)\\\)' &&/.exec(restoreSh) || [])[1] || '');
+    const oldArch = path.join(tmp, 'old-script.tar.gz');
+    const oldCheckout = path.join(tmp, 'oldscript'); fill(oldCheckout); put(path.join(oldCheckout, 'bridge', 'config.json'), JSON.stringify({ port: P1 }));
+    cp(path.join(MILLS, 'deploy', 'pack-data.sh'), path.join(oldCheckout, 'deploy', 'pack-data.sh'));
+    const ops = run('sh', [path.join(oldCheckout, 'deploy', 'pack-data.sh')], { env: { ...process.env, HOME: tmp } });
+    const made = fs.readdirSync(tmp).find((f) => /^viberoller-data-.*\.tar\.gz$/.test(f)); if (made) fs.renameSync(path.join(tmp, made), oldArch);
+    const d795 = fresh('from-old'); stopFakeHub();
+    const r795 = run(bin('vr-data'), ['restore', oldArch, '--root', d795], { env: envSys() }); stopFakeHub();
+    const refuseLine = (restoreSh.split('\n').find((l) => l.startsWith('tar -tzf "$ARCHIVE" | grep -qv')) || '');
+    const oldTakes = run('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: arch } });
+    check('R795', L790.R795, JSON.stringify(listed) === JSON.stringify(packed) && packed.every((p) => allow.includes(p.replace(/^bridge\//, '').replace(/\.json$/, '').replace(/\./g, '\\.')))
+      && ops.code === 0 && !!made && r795.code === 0 && JSON.stringify(dataOf(d795)) === JSON.stringify(dataOf(oldCheckout)) && /accepted/.test(oldTakes.out),
+      `vr-data paths ${listed.length} (same as pack-data.sh: ${JSON.stringify(listed) === JSON.stringify(packed)}) · old pack ${ops.code} → vr-data restore ${r795.code} ${r795.out.replace(/\s+/g, ' ').slice(0, 80)} · old restore line on vr-data's archive: ${oldTakes.out.trim().slice(-40)}`);
+
+    // R796 / R797: the launcher, with run.js (no Rust builds) in a scratch checkout; node and claude are on the PATH
+    put(path.join(fake, 'claude'), '#!/bin/sh\necho fake claude\n', 0o755);
+    const lroot = path.join(tmp, 'hubpc', 'bridge'), P3 = await freePort(P2 + 1);
+    put(path.join(lroot, 'config.json'), JSON.stringify({ port: P3 }));
+    put(path.join(lroot, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P3} } });\n`);
+    put(path.join(lroot, 'set-password.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'auth.json'), JSON.stringify({ firstPassword: process.argv[2] }));\n`);
+    put(path.join(lroot, 'run.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'run.pid'), String(process.pid));\nrequire('http').createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404); r.end('{}'); }).listen(${P3}, '127.0.0.1');\n`);
+    const envL = { ...process.env, PATH: fake + path.delimiter + path.dirname(process.execPath) + path.delimiter + process.env.PATH };
+    const noAsk = run(bin('vr-run'), ['start', '--background', '--root', lroot], { env: envL, input: '' });
+    const noAskUp = await listening(P3);
+    const first = spawn(bin('vr-run'), ['start', '--root', lroot], { env: envL, stdio: ['pipe', 'ignore', 'ignore'] }); procs.push(first); first.stdin.end('pw-first-0001\n');
+    for (let i = 0; i < 150 && !(await listening(P3)); i++) await sleep(100);
+    const firstUp = await listening(P3);
+    const authNow = (() => { try { return JSON.parse(fs.readFileSync(path.join(lroot, 'auth.json'), 'utf8')); } catch { return {}; } })();
+    const firstStop = run(bin('vr-run'), ['stop', '--root', lroot], { env: envL, timeout: 60000 });
+    for (let i = 0; i < 100 && first.exitCode === null; i++) await sleep(100);
+    check('R797', L790.R797, noAsk.code === 1 && /password/i.test(noAsk.out) && !noAskUp && !fs.existsSync(path.join(lroot, '.vr-run.pid')) && firstUp && authNow.firstPassword === 'pw-first-0001' && firstStop.code === 0 && first.exitCode !== null,
+      `no one to ask: ${noAsk.code} ${noAsk.out.trim().slice(0, 120)} · asked: up ${firstUp}, auth.json ${JSON.stringify(authNow)}, stop ${firstStop.code}, launcher ended ${first.exitCode}`);
+    const st0 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL });
+    const bg = run(bin('vr-run'), ['start', '--background', '--root', lroot], { env: envL, timeout: 90000 });
+    const st1 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL }), stj = run(bin('vr-run'), ['status', '--root', lroot, '--json'], { env: envL });
+    const runPid = readPid(path.join(lroot, 'run.pid'));
+    const sp = run(bin('vr-run'), ['stop', '--root', lroot], { env: envL, timeout: 60000 });
+    for (let i = 0; i < 50 && runPid && !dead(runPid); i++) await sleep(100);
+    const st2 = run(bin('vr-run'), ['status', '--root', lroot], { env: envL });
+    const j = (() => { try { return JSON.parse(stj.out); } catch { return {}; } })();
+    check('R796', L790.R796, st0.code === 3 && bg.code === 0 && /vr-run\.log/.test(bg.out) && st1.code === 0 && /answers/.test(st1.out) && j.running === true && j.answers === true && j.port === P3
+      && sp.code === 0 && runPid > 0 && dead(runPid) && st2.code === 3 && !(await listening(P3)) && !fs.existsSync(path.join(lroot, '.vr-run.pid')),
+      `before ${st0.code} · start ${bg.code}: ${bg.out.trim().split('\n').pop().slice(0, 100)} · status ${st1.code} ${JSON.stringify(j)} · stop ${sp.code}: ${sp.out.trim().slice(0, 60)}; run.js ${runPid} gone ${runPid ? dead(runPid) : '-'} · after ${st2.code}`);
+
+    // R798: the kept builds win over run.js; vr-run finds its checkout from its own folder
+    const pc2 = path.join(tmp, 'hubpc2'), r2 = path.join(pc2, 'bridge'), dist = path.join(pc2, 'native', 'dist', T), P4 = await freePort(P3 + 1);
+    put(path.join(r2, 'config.json'), JSON.stringify({ port: P4, rustHub: { alone: true } })); put(path.join(r2, 'auth.json'), '{}');
+    put(path.join(r2, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P4} } });\n`);
+    put(path.join(r2, 'run.js'), `require('fs').writeFileSync(require('path').join(__dirname, 'ran-run-js'), '1'); setInterval(() => {}, 1000);\n`);
+    const fakeHub = path.join(tmp, 'fake-vr-hub.js');
+    put(fakeHub, `if (process.argv.includes('--modules')) { console.log(''); process.exit(0); }\nconst port = Number(process.argv[process.argv.indexOf('--port') + 1]); require('fs').writeFileSync(process.env.HUBPID, String(process.pid));\nrequire('http').createServer((q, r) => { r.writeHead(q.url === '/api/status' ? 200 : 404); r.end('{"serving":"' + (process.env.VR_SERVING || '') + '"}'); }).listen(port, '127.0.0.1');\n`);
+    put(path.join(dist, 'b1', 'vr-hub'), `#!/bin/sh\nexec "${process.execPath}" "${fakeHub}" "$@"\n`, 0o755); put(path.join(dist, 'current'), 'b1\n');
+    cp(bin('vr-run'), path.join(dist, 'vr-run'));
+    const hubPid798 = path.join(tmp, 'hub798.pid');
+    const envB = { ...envL, HUBPID: hubPid798 };
+    const bg2 = run(path.join(dist, 'vr-run'), ['start', '--background'], { env: envB, cwd: tmp, timeout: 90000 });
+    const st798 = run(path.join(dist, 'vr-run'), ['status', '--json'], { env: envB, cwd: tmp });
+    const j798 = (() => { try { return JSON.parse(st798.out); } catch { return {}; } })();
+    const hp = readPid(hubPid798);
+    const sp2 = run(path.join(dist, 'vr-run'), ['stop'], { env: envB, cwd: tmp, timeout: 60000 });
+    for (let i = 0; i < 50 && hp && !dead(hp); i++) await sleep(100);
+    check('R798', L790.R798, bg2.code === 0 && j798.answers === true && j798.root === fs.realpathSync(r2) && hp > 0 && !fs.existsSync(path.join(r2, 'ran-run-js')) && sp2.code === 0 && dead(hp) && !(await listening(P4)),
+      `start ${bg2.code}: ${bg2.out.trim().split('\n').pop().slice(0, 100)} · status ${JSON.stringify(j798)} · build pid ${hp} · run.js ran: ${fs.existsSync(path.join(r2, 'ran-run-js'))} · stop ${sp2.code}, build gone ${hp ? dead(hp) : '-'}`);
+
+    // R799: the legacy shims reach the binaries
+    const pc3 = path.join(tmp, 'shim'), r3 = path.join(pc3, 'bridge'), P5 = await freePort(P4 + 1);
+    cp(path.join(BRIDGE, 'start.sh'), path.join(r3, 'start.sh')); put(path.join(r3, 'auth.json'), '{}'); put(path.join(r3, 'config.json'), JSON.stringify({ port: P5 }));
+    put(path.join(r3, 'common.js'), `exports.loadProfile = () => ({ config: { port: ${P5} } });\n`);
+    put(path.join(r3, 'run.js'), `require('http').createServer((q, r) => { r.writeHead(200); r.end('{}'); }).listen(${P5}, '127.0.0.1');\n`);
+    cp(bin('vr-run'), path.join(pc3, 'native', 'dist', T, 'vr-run'));
+    const viaSh = run('sh', [path.join(r3, 'start.sh'), '--background'], { env: envL, timeout: 90000 });
+    const st799 = run(path.join(pc3, 'native', 'dist', T, 'vr-run'), ['status', '--root', r3], { env: envL });
+    const sp799 = run(path.join(pc3, 'native', 'dist', T, 'vr-run'), ['stop', '--root', r3], { env: envL, timeout: 60000 });
+    const hd = path.join(tmp, 'hostdir'), envH = { ...process.env, HOME: path.join(tmp, 'home'), VR_HOST_NO_BOOT: '1', VR_HOST_NO_PATH: '1' }; delete envH.INVOCATION_ID; delete envH.VR_HOST_DIR;
+    cp(bin('vr-host'), path.join(hd, 'vr-host')); cp(path.join(BRIDGE, 'host-tools', 'viberoller-host-control.sh'), path.join(hd, 'host-tools', 'viberoller-host-control.sh')); cp(path.join(BRIDGE, 'start-node.sh'), path.join(hd, 'start-node.sh'));
+    const ctl = run('sh', [path.join(hd, 'host-tools', 'viberoller-host-control.sh'), 'version'], { env: envH });
+    const sn = spawn('sh', [path.join(hd, 'start-node.sh')], { env: envH, stdio: 'ignore', detached: true }); procs.push(sn);
+    let snLog = ''; for (let i = 0; i < 60 && !/\[vr-host\]/.test(snLog); i++) { await sleep(250); try { snLog = fs.readFileSync(path.join(hd, 'ai-node.log'), 'utf8'); } catch {} }
+    try { process.kill(-sn.pid, 'SIGTERM'); } catch {} killTree(sn);
+    const dep = path.join(tmp, 'depl'); cp(path.join(MILLS, 'deploy', 'restore-data.sh'), path.join(dep, 'deploy', 'restore-data.sh')); fs.mkdirSync(path.join(dep, 'bridge'), { recursive: true }); cp(bin('vr-data'), path.join(dep, 'native', 'dist', T, 'vr-data'));
+    const viaRestore = run('sh', [path.join(dep, 'deploy', 'restore-data.sh'), path.join(tmp, 'bad-code.tar.gz')], { env: envSys() });
+    check('R799', L790.R799, viaSh.code === 0 && st799.code === 0 && sp799.code === 0 && !(await listening(P5))
+      && ctl.code === 0 && new RegExp(T).test(ctl.out) && /\[vr-host\]/.test(snLog) && viaRestore.code === 1 && /vr-data pack/.test(viaRestore.out),
+      `start.sh → ${viaSh.code} ${viaSh.out.trim().split('\n').pop().slice(0, 80)}, status ${st799.code}, stop ${sp799.code} · control.sh version → ${ctl.out.trim().slice(0, 60)} · start-node.sh → ${snLog.trim().split('\n').pop() || 'no log'} · restore-data.sh → ${viaRestore.out.trim().split('\n')[0].slice(0, 100)}`);
+  } catch (e) { // every check not reached yet fails with the reason (so --stop-after R799 still stops)
+    if (e.stopAfter) throw e;
+    const seen = new Set(results.map((r) => r.id));
+    for (const [id, l] of Object.entries(L790)) if (!seen.has(id)) check(id, l, false, 'the checks crashed before this one: ' + e.stack.split('\n').slice(0, 3).join(' '));
+  } finally {
+    for (const p of procs) killTree(p);
+    try { const p = Number(fs.readFileSync(path.join(tmp, 'hub.pid'), 'utf8')); if (p) process.kill(p); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 (async () => {

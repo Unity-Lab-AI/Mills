@@ -89,7 +89,7 @@ case "${1:-all}" in
     for T in "$LINUX" "$WIN"; do
       [ -d "$TGT/$T/release" ] || continue
       S="dist/$T/.stage"; rm -rf "$S"; mkdir -p "$S"
-      for b in vr-host vr-hostw vr-desktop vr-hub vr-run pgm-setup; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
+      for b in vr-host vr-hostw vr-desktop vr-hub vr-run vr-data pgm-setup; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
       # Windows: the desktop app loads WebView2Loader.dll from its own folder (the windows-gnu build cannot link it in)
       [ -f "$TGT/$T/release/WebView2Loader.dll" ] && cp "$TGT/$T/release/WebView2Loader.dll" "$S/"
       printf '{"version":"%s","commit":"%s","target":"%s","builtAt":"%s"}\n' "${VR_VERSION:-}" "${VR_COMMIT:-}" "$T" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$S/BUILD.json"

@@ -1,4 +1,8 @@
 #!/usr/bin/env sh
+# LEGACY SHIM (T-455): the hub's launcher is the native `vr-run start` now (vr-run stop / status / autostart too:
+# native/crates/vr-run). This file stays for what already calls it (bridge/restart.js --hard, old shortcuts and units):
+# it hands over to vr-run when this checkout has it built, else it runs the frozen launcher below, as before.
+V="$(cd "$(dirname "$0")/.." && pwd)/native/dist/x86_64-unknown-linux-gnu/vr-run"; [ -x "$V" ] && exec "$V" start --root "$(cd "$(dirname "$0")" && pwd)" "$@"
 # Starts the VibeRoller hub: one process serves every account. To start it by itself at boot, see viberoller.service.
 cd "$(dirname "$0")"
 command -v node >/dev/null || { echo "Node.js is required: https://nodejs.org"; exit 1; }

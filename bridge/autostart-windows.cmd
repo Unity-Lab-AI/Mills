@@ -5,6 +5,9 @@ rem   - this checkout's bridge\start.bat (the hub) when there is no bridge\ai-no
 rem   - bridge\start-node.bat (this PC's AI node, lending Unity's engines to the hub on the server) when there is.
 rem Run it again after moving or renaming the folder, or after creating ai-node.json. Undo: autostart-windows.cmd remove
 rem (or delete VibeRoller.cmd from the Startup folder: Win+R, shell:startup).
+rem LEGACY SHIM (T-455): "vr-run autostart" (on / off) does this now for the hub, "vr-host boot sign-in" for an AI node.
+rem For a hub checkout with vr-run.exe built it hands over to it; else the frozen script below runs, as before.
+if not exist "%~dp0ai-node.json" if exist "%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-run.exe" ("%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-run.exe" autostart --root "%~dp0." %* & pause & exit /b)
 setlocal
 set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
 set "LAUNCHER=%STARTUP%\VibeRoller.cmd"

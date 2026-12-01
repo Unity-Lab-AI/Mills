@@ -4,6 +4,13 @@ rem server from the moment it boots (before anyone signs in). Needs administrato
 rem   install-ai-host-service.cmd           install (or update) + start the service; signed-in users may start / stop it
 rem   install-ai-host-service.cmd remove    stop and remove the service
 rem Needs VibeRollerAIHost.exe next to this file (build.cmd builds it) and Node.js installed.
+rem LEGACY SHIM (T-455): "vr-host boot service" (or "boot off") does this now for the native host in the folder above
+rem (it asks for administrator rights itself); without vr-host.exe there the frozen JavaScript host's install below runs.
+if not exist "%~dp0..\vr-host.exe" goto frozen
+if /i "%~1"=="remove" ("%~dp0..\vr-host.exe" boot off --config "%~dp0..\ai-node.json") else ("%~dp0..\vr-host.exe" boot service --config "%~dp0..\ai-node.json")
+if /i not "%~2"=="quiet" pause
+exit /b
+:frozen
 setlocal
 set "HERE=%~dp0"
 set "EXE=%HERE%VibeRollerAIHost.exe"

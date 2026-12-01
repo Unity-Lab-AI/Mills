@@ -1,5 +1,9 @@
 @echo off
 cd /d "%~dp0"
+rem LEGACY SHIM (T-455): the native AI host's "vr-host run" does this now (same folder, same ai-node.json, the same restart
+rem rules). An install that still starts this file (an old Startup launcher, the JavaScript control app) gets the native
+rem host when "vr-host install" put it in this folder; else the frozen JavaScript host below runs, as before.
+if exist "%~dp0vr-host.exe" ("%~dp0vr-host.exe" run --config "%~dp0ai-node.json" & exit /b)
 rem Starts this PC's VibeRoller AI node (bridge\ai-node.js): it lends Unity's local engines (Ollama, image, voice,
 rem speech) and its AI to the hub named in bridge\ai-node.json, connecting out. A second copy waits for the first.
 rem The knife (stop-viberoller-host) pauses it; the heart (start-viberoller-host) starts or resumes it.
