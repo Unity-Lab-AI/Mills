@@ -103,8 +103,8 @@ cat <<EOF
    (portal.git.unityailab.com works at once: the lab's wildcard certificate covers it).
 2. Gee's Claude login on the server (Gee, once; Work runs use it):
      HOME=$HOME_DIR CLAUDE_CONFIG_DIR=$HOME_DIR/.claude $BASE/tools/bin/claude login
-3. The data, with the hub on Gee's PC stopped: on his PC  deploy\\pack-data.cmd ovh  (packs + copies), then here:
-     sh $APP/deploy/restore-data.sh $BASE/viberoller-data-<date>.tar.gz
-4. Gee's PC becomes an AI host: Download → Vibe Roller AI Host (Windows), ai-node.json with the gee-pc secret from
-   $APP/bridge/config.local.json, build.cmd, say Y to the service.
+3. The data, with the hub on Gee's PC stopped: on his PC  vr-data pack ovh  (packs + copies), then here:
+     $APP/native/dist/x86_64-unknown-linux-gnu/vr-data restore $BASE/viberoller-data-<date>.tar.gz
+   (deploy\\pack-data.cmd and sh $APP/deploy/restore-data.sh still work: they call vr-data where it is built)
+4. Gee's PC becomes an AI host: Download → Vibe Roller AI Host (Windows), vr-host install, then vr-host boot service.
 EOF

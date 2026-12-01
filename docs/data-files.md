@@ -4,7 +4,7 @@ kind: architecture
 title: "VibeRoller - Data files"
 project: VibeRoller
 status: draft
-source: [LAWS.md, .gitignore, deploy/pack-data.sh, deploy/restore-data.sh, bridge/common.js, bridge/server.js, native/crates/pgm-identity-internal/src/lib.rs, native/crates/vr-hub/src/modules/mod.rs, native/crates/vr-hub/src/modules/sync.rs]
+source: [LAWS.md, .gitignore, native/crates/vr-data/src/main.rs, native/crates/pgm-dist-internal/src/datamove.rs, deploy/pack-data.sh, deploy/restore-data.sh, bridge/common.js, bridge/server.js, native/crates/pgm-identity-internal/src/lib.rs, native/crates/vr-hub/src/modules/mod.rs, native/crates/vr-hub/src/modules/sync.rs]
 commit: a5dc002
 owner: sponge
 tags: [type/doc, project/viberoller, kind/architecture]
@@ -189,30 +189,32 @@ changes" (for example the comments above `bridge/sync/` and `bridge/.mcp-runtime
 
 ## Backup and restore
 
-`deploy/pack-data.sh` packs the data, with the hub stopped (it checks `/api/status` and refuses while the hub answers),
+`vr-data pack` (`native/crates/vr-data`, Windows and Linux; the shared code is `pgm-dist-internal`'s `datamove`) packs the data, with the hub stopped (it checks `/api/status` and refuses while the hub answers),
 into `~/viberoller-data-<date>.tar.gz`, skipping `*.tmp` and `*.log`. Its list: `auth.json`, `state.json`, `work.json`,
 `work-current.json`, `api-keys.json`, `hub-state.json`, `front-sessions.json`, `device-locks.json`, `release-key.json`,
 `usage.json`, `assistant.json`, `providers.json`, `forgejo.json`, `forgejo-users.json`, `server-owners.json`,
 `ai-hosts.json`, `hub-signing.key`, `pgm-server.secret`, `gateway/`, `profiles/`, `profiles-deleted/`, `security/` (all
 under `bridge/`), and `Chat`, `Archive`, `Board`, `Notes`, `Rules`, `Avatars`, `Images`, `Api`. It says that
-`bridge/config.json`, `bridge/tunnel.json` and the code are left out on purpose.
+`bridge/config.json`, `bridge/tunnel.json` and the code are left out on purpose. `vr-data paths` prints the list;
+suite check R795 keeps it equal to the list in the legacy shim `deploy/pack-data.sh`.
 
-`deploy/restore-data.sh` unpacks such an archive into the live checkout. It runs as the hub's account, not root; refuses
-an archive that holds anything outside its list of data paths; refuses when the server already has account data; stops
+`vr-data restore <archive>` unpacks such an archive into the live checkout. It runs as the hub's account, not root;
+refuses an archive that holds anything outside its list of data paths (or a `..` path, or a link); refuses when the server already has account data; stops
 the hub, unpacks, makes the files group-shared, counts the accounts with a password file, checks for
-`Chat/agent-key.json`, starts the hub and checks `/api/status`.
+`Chat/agent-key.json`, starts the hub and checks `/api/status`. Without a systemd user service for the hub (`--no-unit`,
+or Windows) it refuses while the hub answers and leaves the start to `vr-run start`. `deploy/pack-data.cmd` / `.sh`
+and `deploy/restore-data.sh` are legacy shims: they run `vr-data` when the checkout has it built, else their frozen
+script. Suite checks R790 to R795 drive both programs.
 
 `bridge/handoff.js` keeps a similar list (`DATA`) for moving the hub between machines.
 
 Files that none of these lists name, such as `ai-host-sessions.json`, `device-tokens.json`, `site-roles.json`,
-`Rules/` in `restore-data.sh`, `Docs/`, `Mcp/` and the per-hub `sync/` and `vault/` folders, are not carried by them.
+`Docs/`, `Mcp/` and the per-hub `sync/` and `vault/` folders, are not carried by them.
 A host whose session is not restored says hello again (see [[VibeRoller - docs - ai-host-protocol]]).
 
 ## Points to check
 
-- `deploy/pack-data.sh` packs `Rules`, but the allow-list in `deploy/restore-data.sh` has no `Rules` entry, so
-  `restore-data.sh` would refuse an archive that contains it ("holds more than hub data"). This was read in the scripts,
-  not tested.
+- `Rules` was missing from `restore-data.sh`'s allow-list until 5.88.0 (R742); `vr-data` uses one list for both sides.
 - `bridge/handoff.js` `DATA` does not list `Rules` or `hub-signing.key` either.
 - Which JavaScript files touch `Images/` and `Api/` was not checked.
 - Linked-machine files (`scope.json`, `machine-audit.jsonl`) are not covered here.

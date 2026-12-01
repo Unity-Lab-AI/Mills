@@ -101,8 +101,9 @@ the same folder (`WEB_DIR` in `bridge/server.js`). The page always talks to the 
   restart (`bridge/.restart`) and rolls back to the last good commit, with its kept build, if the hub does not answer
   `/api/status` with the new commit within 2 minutes.
 
-Which supervisor a machine uses: `bridge/start.sh` prefers vr-run when `native/dist/x86_64-unknown-linux-gnu/vr-run`
-and `current` exist, else `node run.js`. The dev hub's unit (`deploy/viberoller-dev-hub.service`) runs vr-run. The
+Which supervisor a machine uses: on a PC the launcher `vr-run start` (T-455) runs the supervisor itself when
+`native/dist/<target>/current` exists, else `node run.js`; the legacy shim `bridge/start.sh` calls it, or runs its
+frozen launcher where vr-run is not built. The dev hub's unit (`deploy/viberoller-dev-hub.service`) runs vr-run. The
 live unit template in the repo (`deploy/viberoller-hub.service`) still has `node run.js --no-tunnel` with the vr-run
 line commented out; whether the live server's installed unit was switched is not visible in the repo (not verified).
 Deploy steps are on [[VibeRoller - docs - deploy]] and [[VibeRoller - deploy - README]].

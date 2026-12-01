@@ -17,14 +17,14 @@ engines stay on Gee's PC and reach the hub through its **AI node**, the VibeRoll
 Anyone can open the sign-in page; without a username, a password and an unlocked device nobody can do anything, and the
 hub tells anonymous callers nothing but that a hub is here. No tunnel or proxy is needed.
 
-Nothing here changes a machine by itself. The scripts do the work; people run them.
+Nothing here changes a machine by itself. The scripts and programs do the work; people run them.
 
 | Who | Where | What |
 |---|---|---|
 | gee (or mills / sponge) | the server | `sh deploy/setup-server.sh` (no root; safe to run again) |
 | root (Sponge / Red), once | the server | `loginctl enable-linger gee`; the two nginx sites from `/srv/apps/VibeRoller/deploy-ready/`; DNS + certificate for `portal.unityailab.com` |
 | Claude, in a Work run on the old hub | Gee's PC | `node bridge/handoff.js pack --to ovh` then `node bridge/handoff.js switch`: data to the server, Gee's PC becomes the AI host (his Claude login stays on his PC; the server never gets one) |
-| Gee, optional | his PC | `bridge\host-tools\build.cmd` → Y: the heart / knife on the Desktop and the service that starts the host at boot (without it, the Startup launcher starts it at sign-in) |
+| Gee, optional | his PC | `vr-host boot service` (the native AI host): the service that starts the host at boot (`vr-host boot sign-in` without administrator rights); `vr-host start` / `vr-host stop` are the heart and the knife |
 
 ## The files
 
@@ -36,8 +36,9 @@ Nothing here changes a machine by itself. The scripts do the work; people run th
 | `deploy/nginx-portal.conf` | `portal.unityailab.com` + `portal.git.unityailab.com`: TLS, streaming unbuffered, WebSocket-ready, `/internal/` blocked, forged forwarding headers dropped. |
 | `deploy/nginx-viberoller.conf` | the plain name `viberoller.git.unityailab.com`, the same settings. |
 | `deploy/config.local.example.json` | the server's own hub settings: fixed address, no tunnel, behind a proxy, worktrees + projects under `/srv/apps/sharedwork`, the AI node secret, Unity's engines via the node. |
-| `deploy/pack-data.cmd` / `.sh` | on the old host, hub stopped: packs exactly the data (accounts with their password hashes and device locks, chat, keys, board, notes, pictures, saved sessions, settings). With a host alias it also copies the archive over by `scp`. No code, nothing reset. |
-| `deploy/restore-data.sh` | as the hub's account: refuses anything that is not hub data, never overwrites existing accounts, unpacks group-shared, counts the accounts, checks Unity's chat key, restarts the hub. |
+| `vr-data pack` (native/crates/vr-data; `native/dist/<target>/vr-data`) | on the old host, hub stopped (it refuses while the hub answers): packs exactly the data (accounts with their password hashes and device locks, chat, keys, board, notes, rules, pictures, saved sessions, settings). With a host alias (`vr-data pack ovh`) it also copies the archive over by `scp`. No code, nothing reset. Windows and Linux, no `tar` needed. |
+| `vr-data restore <archive>` | as the hub's account (never root): refuses anything that is not hub data (another path, `..`, a link), never overwrites existing accounts, stops the hub's user service, unpacks group-shared, counts the accounts, checks Unity's chat key, starts the hub and checks that it answers. |
+| `deploy/pack-data.cmd` / `.sh`, `deploy/restore-data.sh` | legacy shims: they run `vr-data` when the checkout has it built (the server does), else their old frozen script. `bridge/handoff.js` still calls `restore-data.sh` over ssh. |
 | `.forgejo/workflows/deploy.yml` | the optional Forgejo-Actions deploy (a key locked to one command), for a server where the timer cannot run; off unless the repo variable `VIBEROLLER_DEPLOY` is `on`. |
 
 ## 1. Server (gee; no root)
@@ -77,13 +78,14 @@ Nothing for Gee to type. In a Work run on the old hub (Claude, from a worktree):
 1. Announce it in the team chat.
 2. `node bridge/handoff.js pack --to ovh`: the hub packs its own data, pauses its writes (sign-ins, chat, board and notes
    answer "moved to https://portal.unityailab.com"), copies the archive to `/srv/apps/VibeRoller/` and runs
-   `deploy/restore-data.sh` on the server. It prints the account count and "the hub is up with the data".
+   `deploy/restore-data.sh` on the server (which runs `vr-data restore`). It prints the account count and "the hub is up with the data".
 3. `node bridge/handoff.js switch` as the very last step: from its next graceful restart (and at every start after it)
    Gee's PC runs the AI host instead of the hub. The Work run ends with the old hub.
 4. Sign in at the portal with every account (a right password from a new device answers "locked to another device": that
    proves it without touching the lock). `node bridge/handoff.js undo` on Gee's PC brings the old hub back if ever needed.
 
-By hand instead: close the hub window, `deploy\pack-data.cmd ovh`, then `restore-data.sh` on the server. Passwords, device
+By hand instead: stop the hub (`vr-run stop`, or close its window), `vr-data pack ovh`, then on the server
+`/srv/apps/VibeRoller/app/native/dist/x86_64-unknown-linux-gnu/vr-data restore /srv/apps/VibeRoller/<the archive>`. Passwords, device
 locks and keys arrive exactly as they were (hub laws 1, 2, 8). `bridge/config.json` is tracked and `bridge/tunnel.json`
 belongs to the old tunnel: neither moves.
 
@@ -91,9 +93,10 @@ belongs to the old tunnel: neither moves.
 
 Settings → Connections → **My AI hosts** → **New host** (the hub issues a nickname and a UUID) → **Download Windows**: the
 package has `ai-node.json` filled in (hub address, id, secret, user, a Claude provider shared with the group, Unity's engine
-addresses). Unzip it somewhere permanent, run `host-tools\build.cmd` and say **Y** to the service. From then on the
-**VibeRollerAIHost** service starts at boot and his PC is the team's Claude (and Unity's engines); the heart and the knife
-on the Desktop start and stop it. (Gee's checkout works the same way: `bridge\ai-node.json`, `bridge\host-tools\build.cmd`.)
+addresses). Unzip it, run `vr-host install` (it puts itself in place and keeps an earlier install's settings), then
+`vr-host boot service`. From then on the **VibeRollerAIHost** service starts at boot and his PC is the team's Claude (and
+Unity's engines); `vr-host start` / `vr-host stop` (the heart and the knife), or `vr-host` alone (the control app), start
+and stop it. (The older JavaScript host in Gee's checkout still has `bridge\host-tools\build.cmd`, now a legacy shim.)
 The legacy `aiNodes.gee-pc` secret in the server's `config.local.json` keeps working for the engines-only config.
 
 ## 6. Deploys
