@@ -36,6 +36,8 @@ pub const INDEX_BLOCK: &str = "autodoc-index";
 const MAX_BLOB: u64 = 8 * 1024 * 1024;
 const MAX_DATA_FILES: usize = 150;
 const MAX_DATA_BYTES: u64 = 64 * 1024;
+/// The Gaps page lists at most this many open gaps (a big upstream-based project has thousands; the tool gives all).
+pub const GAPS_ON_PAGE: usize = 1500;
 
 // ---------- git ----------
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> { crate::worktree::git(repo, args) }
@@ -362,7 +364,10 @@ pub fn gaps_page(folder: &str, project: &str, g: &Value) -> String {
         by_page.into_iter().map(|(t, ls)| format!("\n### [[{t}]]\n\n{}\n", ls.join("\n"))).collect()
     };
     s.push_str("\n## Open\n");
-    if open.is_empty() { s.push_str("\nNone.\n"); } else { s.push_str(&list(&open)); }
+    if open.is_empty() { s.push_str("\nNone.\n"); } else if open.len() > GAPS_ON_PAGE {
+        s.push_str(&format!("\nThe first {GAPS_ON_PAGE} of {} (by page); docs_gaps and GET /api/docs/gaps give them all.\n", open.len()));
+        s.push_str(&list(&open[..GAPS_ON_PAGE]));
+    } else { s.push_str(&list(&open)); }
     s.push_str("\n## Filled, awaiting review\n");
     if filled.is_empty() { s.push_str("\nNone.\n"); } else { s.push_str(&list(&filled)); }
     s
@@ -633,6 +638,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn a_gaps_page_of_a_big_project_lists_a_bounded_number() {
+        let open: Vec<Value> = (0..GAPS_ON_PAGE + 7).map(|i| json!({ "id": format!("rs:a.rs::f{i:05}"), "kind": "undocumented", "item": format!("f{i:05}"), "file": "a.rs", "title": "P - a (crate)", "sig": "00000000" })).collect();
+        let t = gaps_page("P", "P", &json!({ "open": open, "filled": [], "reviewed": 0, "counts": { "undocumented": GAPS_ON_PAGE + 7 } }));
+        assert_eq!(t.matches("\n- undocumented").count(), GAPS_ON_PAGE);
+        assert!(t.contains(&format!("The first {GAPS_ON_PAGE} of {}", GAPS_ON_PAGE + 7)) && t.contains(&format!("**Open: {}**", GAPS_ON_PAGE + 7)));
+    }
     #[test]
     fn a_runs_own_files_give_their_gaps_before_any_merge() {
         let (root, repo, _) = setup("wt");

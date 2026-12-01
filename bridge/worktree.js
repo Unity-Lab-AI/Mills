@@ -469,9 +469,13 @@ function versionGate(repo, base, branch) {
 // T-424: tell the live hub's auto-documentation that a project's integration branch moved: a file per project in the
 // hub's data (<host folder>/Docs/merged/<project>, the merged commit in it), which the hub takes within seconds and
 // regenerates that project's Reference pages. Nothing here waits for it and nothing can fail the merge because of it
-// (the hub's pickup and its hourly catch-up find the move anyway).
+// (the hub's pickup and its hourly catch-up find the move anyway). Only where git ignores it (the host folder's
+// .gitignore keeps its data out), so a nudge never makes a checkout look mid-work.
 function nudgeDocs(name, head) {
-  try { const d = path.join(REPO, 'Docs', 'merged'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), String(head || '') + '\n'); } catch { /* the docs follow at the next pickup */ }
+  try {
+    if (!tryGit(REPO, 'check-ignore', '-q', `Docs/merged/${name}`).ok) return;
+    const d = path.join(REPO, 'Docs', 'merged'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), String(head || '') + '\n');
+  } catch { /* the docs follow at the next pickup */ }
 }
 
 // A throwaway detached checkout of one commit (so nobody's checkout is touched), removed again by done().
