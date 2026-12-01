@@ -44,7 +44,34 @@ pub fn set_boot(f: &Folder, mode: &str) -> Vec<String> { set_boot_for(f, &exe(),
 /// Start at boot for the program at `exe` (an install sets it for the installed program, not for the download it runs from).
 pub fn set_boot_for(f: &Folder, exe: &str, mode: &str) -> Vec<String> {
     if crate::install::no_boot() { return vec!["(start at boot left alone: VR_HOST_NO_BOOT is set)".into()]; }
-    pgm_platform_internal::service::set_boot(&spec(f, exe), mode)
+    #[allow(unused_mut)] // only Windows adds to it
+    let mut lines = pgm_platform_internal::service::set_boot(&spec(f, exe), mode);
+    // the JavaScript host's own start at sign-in would start a second host (the one this replaced) next to this one
+    #[cfg(windows)]
+    if mode != "off" {
+        if let Some(startup) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Startup")) {
+            for l in remove_legacy_startup(&startup) { crate::append_line(&f.log(), &crate::supervisor_line(&l, vr_core::now_ms() / 1000)); lines.push(l); }
+        }
+    }
+    lines
+}
+/// The legacy JavaScript host's start-at-sign-in files in a Startup folder, removed: "VibeRoller AI Host.cmd" (written by
+/// bridge/vr-host.js) and "VibeRoller.cmd" when it starts the AI node (bridge/autostart-windows.cmd; one that starts a
+/// hub, start.bat, stays). Returns a line for each file removed (or that could not be).
+#[cfg_attr(not(windows), allow(dead_code))] // called on Windows only (its unit test runs everywhere)
+pub fn remove_legacy_startup(dir: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    for name in ["VibeRoller AI Host.cmd", "VibeRoller.cmd"] {
+        let p = dir.join(name);
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let t = text.to_lowercase();
+        if !t.contains("start-node.bat") && !t.contains("ai-node.js") { continue; }
+        out.push(match std::fs::remove_file(&p) {
+            Ok(()) => format!("removed the JavaScript AI host's start at sign-in: {}", p.display()),
+            Err(e) => format!("could not remove the JavaScript AI host's start at sign-in ({}): {e}", p.display()),
+        });
+    }
+    out
 }
 /// What starts the host when nothing does yet: Windows at sign-in (no administrator), Linux a user service (no sudo).
 pub fn default_boot() -> &'static str { if WIN { "sign-in" } else { "user" } }
@@ -287,6 +314,23 @@ mod tests {
     use super::*;
     fn scratch(tag: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("vr-host-doctor-{tag}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
     fn row<'a>(c: &'a [Check], id: &str) -> Option<&'a Check> { c.iter().find(|x| x.id == id) }
+    #[test]
+    fn the_javascript_hosts_start_at_sign_in_goes_when_the_native_host_starts_itself() {
+        let d = scratch("startup");
+        std::fs::write(d.join("VibeRoller AI Host.cmd"), "@echo off\r\ncd /d \"C:\\vr\\bridge\"\r\nstart \"VibeRoller AI node\" /min \"C:\\vr\\bridge\\start-node.bat\"\r\n").unwrap();
+        std::fs::write(d.join("VibeRoller.cmd"), "@echo off\r\nstart \"VibeRoller (leave this window open)\" /min cmd /c \"\"C:\\vr\\bridge\\start-node.bat\"\"\r\n").unwrap();
+        std::fs::write(d.join("Other.cmd"), "start-node.bat\r\n").unwrap();
+        let said = remove_legacy_startup(&d);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().all(|l| l.starts_with("removed the JavaScript AI host's start at sign-in: ")), "{said:?}");
+        assert!(!d.join("VibeRoller AI Host.cmd").exists() && !d.join("VibeRoller.cmd").exists());
+        assert!(d.join("Other.cmd").exists(), "only the host's own files");
+        // a VibeRoller.cmd that starts the hub (autostart-windows.cmd without ai-node.json) stays
+        std::fs::write(d.join("VibeRoller.cmd"), "@echo off\r\nstart \"VibeRoller (leave this window open)\" /min cmd /c \"\"C:\\vr\\bridge\\start.bat\"\"\r\n").unwrap();
+        assert!(remove_legacy_startup(&d).is_empty() && d.join("VibeRoller.cmd").exists());
+        assert!(remove_legacy_startup(&d.join("missing")).is_empty(), "no Startup folder: nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[cfg(unix)]
     #[test]
     fn the_doctor_reads_a_folder() {

@@ -158,7 +158,7 @@ pub fn supervise(f: &Folder, stop: Option<std::sync::Arc<std::sync::atomic::Atom
         }
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(winsys::CREATE_NO_WINDOW); }
-        let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => { eprintln!("[vr-host] could not start the host: {e}"); std::thread::sleep(std::time::Duration::from_secs(5)); continue; } };
+        let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => { say(f, &format!("could not start the host: {e}")); std::thread::sleep(std::time::Duration::from_secs(5)); continue; } };
         let code = loop {
             if let Ok(Some(s)) = child.try_wait() { break s.code().unwrap_or(1); }
             if stopped.load(Ordering::SeqCst) { let _ = std::fs::write(f.stop_now(), "now"); for _ in 0..50 { if let Ok(Some(_)) = child.try_wait() { break; } std::thread::sleep(std::time::Duration::from_millis(100)); } let _ = child.kill(); let _ = child.wait(); return 0; }
@@ -170,22 +170,46 @@ pub fn supervise(f: &Folder, stop: Option<std::sync::Arc<std::sync::atomic::Atom
             // take over then, instead of ending, which made systemd start this one again every 5 s, for ever
             2 => {
                 let pid = f.host_pid();
-                if pid.is_some() && pid != waiting_for { eprintln!("[vr-host] another AI host runs in this folder (pid {}): waiting for it to end, then this one takes over", pid.unwrap_or(0)); }
+                if pid.is_some() && pid != waiting_for { say(f, &format!("another AI host runs in this folder (pid {}): waiting for it to end, then this one takes over", pid.unwrap_or(0))); }
                 waiting_for = pid;
                 sleep_unless(&stopped, 30);
             }
             3 => { fast_fails = 0; continue; }
-            1 => { eprintln!("[vr-host] the host cannot start with these settings; trying again in 30 s"); sleep_unless(&stopped, 30); }
+            1 => { say(f, "the host cannot start with these settings; trying again in 30 s"); sleep_unless(&stopped, 30); }
             _ => {
                 fast_fails = if started.elapsed().as_secs() < 30 { fast_fails + 1 } else { 0 };
                 let wait = (5 * (1 + fast_fails.min(11))) as u64; // 5 s, 10 s … at most a minute when it keeps failing at once
-                eprintln!("[vr-host] the host stopped (code {code}); starting it again in {wait} s");
+                say(f, &format!("the host stopped (code {code}); starting it again in {wait} s"));
                 sleep_unless(&stopped, wait);
             }
         }
     }
 }
-fn sleep_unless(stop: &std::sync::atomic::AtomicBool, secs: u64) { for _ in 0..secs * 5 { if stop.load(std::sync::atomic::Ordering::SeqCst) { return; } std::thread::sleep(std::time::Duration::from_millis(200)); } }
+/// One line of the supervisor's own ("HH:MM:SS [vr-host] ...", the host's own log style). Under vr-hostw, the Windows
+/// service or a background start its stderr goes nowhere (or is ai-node.log itself), so the line is appended to the
+/// folder's ai-node.log whenever the host's output goes there; it is printed to stderr when that is a terminal, or (not
+/// on Windows) a file or pipe of its own (a systemd journal, a test's capture): never twice into ai-node.log.
+fn say(f: &Folder, msg: &str) {
+    let line = supervisor_line(msg, vr_core::now_ms() / 1000);
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let to_log = !std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("INVOCATION_ID").is_none(); // as the host's own output (supervise)
+    if to_log { append_line(&f.log(), &line); }
+    if terminal || (!cfg!(windows) && !(to_log && stderr_is(&f.log()))) { eprintln!("{line}"); }
+}
+/// "HH:MM:SS [vr-host] msg" at that time (seconds since 1970; UTC, as the host's own lines).
+fn supervisor_line(msg: &str, secs: u64) -> String { format!("{:02}:{:02}:{:02} [vr-host] {msg}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60) }
+/// Appends one line to a file (made when missing); a failure is ignored (a log never stops the supervisor).
+fn append_line(p: &std::path::Path, line: &str) { use std::io::Write; if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(o, "{line}"); } }
+/// Whether this process's stderr is that file (a background start sends it to ai-node.log).
+#[cfg(unix)]
+fn stderr_is(p: &std::path::Path) -> bool {
+    use std::os::fd::AsFd; use std::os::unix::fs::MetadataExt;
+    let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() else { return false };
+    match (std::fs::File::from(fd).metadata(), std::fs::metadata(p)) { (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(), _ => false }
+}
+#[cfg(not(unix))]
+fn stderr_is(_: &std::path::Path) -> bool { false }
+fn sleep_unless(stop:&std::sync::atomic::AtomicBool, secs: u64) { for _ in 0..secs * 5 { if stop.load(std::sync::atomic::Ordering::SeqCst) { return; } std::thread::sleep(std::time::Duration::from_millis(200)); } }
 /// Ctrl+C / SIGTERM set the flag (the supervisor then stops the host gently).
 fn ctrlc_hook(f: impl Fn() + Send + 'static) -> std::io::Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -197,4 +221,28 @@ fn ctrlc_hook(f: impl Fn() + Send + 'static) -> std::io::Result<()> {
         f();
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_supervisors_lines_go_to_the_folders_log_in_the_hosts_style() {
+        assert_eq!(supervisor_line("the host stopped (code 7); starting it again in 5 s", 86_400 * 3 + 3_600 * 13 + 60 * 4 + 9), "13:04:09 [vr-host] the host stopped (code 7); starting it again in 5 s");
+        let dir = std::env::temp_dir().join(format!("vr-host-say-{}", std::process::id())); let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("ai-node.log");
+        std::fs::write(&log, "12:00:00 [ai-host] connected\n").unwrap();
+        append_line(&log, "12:00:01 [vr-host] one"); append_line(&log, "12:00:02 [vr-host] two");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "12:00:00 [ai-host] connected\n12:00:01 [vr-host] one\n12:00:02 [vr-host] two\n", "appended, nothing lost");
+        // say(): a test's stdout is captured (no terminal, no systemd), so the line lands in the folder's log
+        if std::env::var_os("INVOCATION_ID").is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+            let f = Folder { dir: dir.clone(), config: dir.join("ai-node.json") };
+            say(&f, "another AI host runs in this folder (pid 42): waiting for it to end, then this one takes over");
+            let t = std::fs::read_to_string(&log).unwrap();
+            assert!(t.lines().last().map(|l| l.ends_with(" [vr-host] another AI host runs in this folder (pid 42): waiting for it to end, then this one takes over") && l.len() > 20 && &l[2..3] == ":").unwrap_or(false), "{t}");
+        }
+        #[cfg(unix)]
+        { assert!(!stderr_is(&log), "a test's stderr is not that log"); }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
