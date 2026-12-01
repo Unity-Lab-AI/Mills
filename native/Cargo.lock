@@ -3370,6 +3370,7 @@ dependencies = [
  "chrono",
  "pgm-core-internal",
  "pgm-net-internal",
+ "regex",
  "reqwest",
  "serde_json",
  "tokio",

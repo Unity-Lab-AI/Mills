@@ -39,6 +39,8 @@ pub trait ChatHost: Send + Sync {
     fn usage_status(&self, a: &Account) -> Value;
     /// The team notes' version (the room's answer names it, so pages notice a change).
     fn notes_version(&self) -> u64;
+    /// The docs wiki's version (T-423; the room's answer names it as `docsVer`, so an open Docs screen notices a change). 0 = none.
+    fn docs_version(&self) -> u64 { 0 }
     /// The AI hosts and whether each is up (the team tools' hub_status).
     fn ai_hosts_status(&self) -> Vec<Value>;
     /// The chat's AI member was called: answer `target` privately ('' = where she was called), with `caller`'s tools,
@@ -1038,7 +1040,7 @@ fn room_answer(hub: &dyn ChatHost, r: &Req, u: &str, us: &[(String, String, bool
     };
     let mut seen_out = Map::new();
     for (who, convs) in c.seen.lock().unwrap_or_else(|e| e.into_inner()).iter() { for (cv, v) in convs.as_object().cloned().unwrap_or_default() { if rd.sees_conv(&cv) { seen_out.entry(who.clone()).or_insert(json!({}))[&cv] = v; } } }
-    answer(200, json!({ "messages": out, "latest": latest, "latestRev": latest_rev, "seen": seen_out, "shares": hub.shares_for(u), "ver": c.room_ver.load(Ordering::SeqCst), "keysVer": c.keys_ver.load(Ordering::SeqCst), "guildsVer": c.guilds.version(), "notesVer": hub.notes_version(),
+    answer(200, json!({ "messages": out, "latest": latest, "latestRev": latest_rev, "seen": seen_out, "shares": hub.shares_for(u), "ver": c.room_ver.load(Ordering::SeqCst), "keysVer": c.keys_ver.load(Ordering::SeqCst), "guildsVer": c.guilds.version(), "notesVer": hub.notes_version(), "docsVer": hub.docs_version(),
         "status": status_list(hub, u, us), "online": c.online(us), "presence": c.presence_list(us), "typing": typing_for(hub, u, us), "older": older }))
 }
 /// How much of a conversation a page gets at first, and per "Loading history…" (characters of text, cut at a message).

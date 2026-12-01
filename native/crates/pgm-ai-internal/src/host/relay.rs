@@ -86,7 +86,11 @@ async fn refresh_login(h: &H, p: &Provider) {
     let sandbox = h.folder.sandbox(); let _ = std::fs::create_dir_all(&sandbox);
     let claude = p.relay_kind() == "claude-relay";
     let cmd = if !p.command.is_empty() { p.command.clone() } else if claude { h.cfg.work().get("claudeCommand").and_then(Value::as_str).unwrap_or("claude").to_string() } else { "codex".into() };
-    let args: Vec<&str> = if claude { vec!["-p", "--strict-mcp-config", "--max-turns", "1", "--model", "claude-haiku-5-5"] } else { vec!["exec", "--skip-git-repo-check", "-s", "read-only", "Reply with OK."] };
+    let mut args: Vec<String> = if claude { ["-p", "--strict-mcp-config", "--max-turns", "1"].map(String::from).to_vec() } else { ["exec", "--skip-git-repo-check", "-s", "read-only", "Reply with OK."].map(String::from).to_vec() };
+    if claude { // the cheapest model this login has (never a pinned one: a retired model fails the refresh); none known, Claude Code picks
+        let learned = h.claude_models.lock().unwrap_or_else(|e| e.into_inner()).get(&p.id).map(|k| k.models.clone()).unwrap_or_default();
+        if let Some(m) = crate::host::claude_models::refresh_model(&learned, &p.models) { args.push("--model".into()); args.push(m); }
+    }
     log(format!("refreshing the {} login", if claude { "Claude" } else { "Codex" }));
     let mut c = pgm_platform_internal::proc::command(&cmd);
     c.args(&args).current_dir(&sandbox).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())

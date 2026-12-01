@@ -7,6 +7,95 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.88.0 — 2026-12-01
+
+MINOR (new install routes, a new status field, new settings box). Sponge, 2026-12-01: *"finalize 1-16, as you can,
+fanning out to get it done"*. The items from the 5.87.0 review are listed below.
+
+### Added
+- **One-command installs and updates** (Download panel, "Copy install / update command"), for Jcode PGM, Jcode PGM
+  Desktop and the native AI host.
+  - **Getting a code:** `POST /api/install/code {product}` (signed in) gives a single-use code that lives 10 minutes
+    (`install.codeSeconds` can only shorten it), with a Linux and a Windows command:
+    - `curl -fsSL <hub>/install/<code>.sh | sh`
+    - `powershell … "irm <hub>/install/<code>.ps1 | iex"`
+  - **What the scripts do:** take the newest non-pre-release (read with the person's Forgejo access) and check its
+    sha256 where the release has SHA256SUMS. A failed check installs nothing and leaves the code alive. On success the
+    code is used up.
+  - **What a code can reach:** only its own product's fixed version, nothing else. Codes are kept in memory as hashes
+    only, and never logged.
+  - **Checks:** R720–R727 (R725 runs the real `.sh` in a temp HOME; R726 serves a tampered binary).
+- **The docs wiki** (T-423: T-427 to T-432; spec in the team note plans/docs-wiki.md). Each project has a wiki in the
+  vault (`Projects/<P>/docs/`), opened from a new Docs tile on the homepage (`web/docs.js` 1.0.0).
+  - **Who:** people and agents read, edit and delete pages, with history and restore.
+  - **The tools:** `/api/docs/*`, plus docs_list / docs_read / docs_write / docs_delete / docs_history / docs_restore /
+    docs_search in both tool lists. A planner session only reads.
+  - **Every change** is one git commit by its author (`<person>` or `<person> · Claude`), pushed to Forgejo first.
+    Writes are locked against a stale revision, and lines that look like secrets are refused.
+  - **Repo docs are mirrored in** (README, CHANGELOG, LAWS, docs/) and are read-only there, as are generated blocks.
+  - **Where it writes:** a vault clone of the hub's own (`bridge/vault`, gitignored data), never the shared checkout.
+  - **Dev** commits in its own clone and never pushes.
+  - **Which projects:** the pickup scaffolds and mirrors only config `docs.projects` (default `["VibeRoller"]`).
+  - **Code:** the library is `pgm-collab-internal` (`vault`, `docs`).
+  - **Checks:** R730–R739; R493 checks dev's clone.
+- **Work runs on a host's Claude get Jcode PGM's tool-output shaping** on the hub's relay (`relay_shape.rs`, using
+  `pgm_context_internal::shape` unchanged). Config `work.shapeToolOutput`: on by default on dev, off on live.
+  - **What is shaped:** only the newest message's tool results, once. What was sent is remembered per account, so
+    every resend carries the same bytes and the prompt cache keeps hitting. Errors, outputs under 2 KB and images are
+    never touched.
+  - **Nothing is lost:** what is folded is stashed, and a new team tool, `context_fetch`, brings lines back.
+  - **Measured:** `/api/cache-stats` gains `shaping` (bytes and tokens before and after).
+  - **R740:** on the fake, a 14 KB build log went out as 504 bytes, and 74.6 % of tokens were saved. Turn 2 starts with
+    turn 1 byte for byte.
+- **Settings → Work → "When you're away":** your own activity forecast:
+  - here, or away and for how long;
+  - the chance you are back within 5, 15 and 60 minutes;
+  - how many breaks have been learned.
+
+  Read-only, and only you see it. R713.
+- docs/: hub architecture, modules, protocol, data files, deploy and runbooks (T-440)
+- **A pending graceful restart says what it waits for.** `/api/status` (this machine only) gains `restartPending`:
+  since when, how many runs, the oldest. The hub log and the auto-deploy log say so every 10 minutes, replacing the
+  6-hour line. Runs are still never cut off ("Going live never cuts anyone off"). R711, R712.
+
+### Changed
+- **The hub's own Claude model lists and the /model choices follow what AI hosts discovered** (5.87.0), not a
+  hard-coded list.
+  - The /model command offers the model menu's own list.
+  - API-key providers whose list is the built-in default say so (`defaultModels`).
+  - R700.
+- **A host's login refresh** uses the cheapest model its login has (haiku from the discovered list), never a pinned
+  `claude-haiku-5-5`. The JavaScript relay leaves `--model` out.
+- **T-448: the weekly window's readings are kept too.** `window-ledger.jsonl` lines name their window (a line without
+  one reads as the 5-hour window, as before). Window weights are fitted per window. `/api/cache-stats`'s
+  `windowWeights` adds `windows: {five_hour, seven_day}` and keeps its old fields. R710.
+- **vr-auto-cheap learns from who actually answered.** When OpenRouter served an answer from another provider than
+  the one named first, that endpoint counts as skipped. Three skips within 10 minutes move it last (`Breaker::skipped`).
+- **The native host's supervisor lines reach `ai-node.log`** (they were lost on Windows). Its own start-at-sign-in
+  removes the JavaScript host's old Startup entry.
+
+### Fixed
+- **The legacy JavaScript host (`ai-node.js` 3.4.2) on Windows:**
+  - it finds `claude.cmd`;
+  - its lock check looks at the program behind the pid (tasklist or /proc), not just whether that pid lives;
+  - `start-node.bat` / `.sh` try again when the host exits 2 ("already running") right after a reboot.
+
+  R701.
+- `host-relay.js` 1.0.1: a comment had swallowed the Codex refresh's arguments.
+- **A data archive with `Rules` in it was refused by `deploy/restore-data.sh`**, although `pack-data` packs `Rules`, so
+  a move to a new server would have stopped at the restore. `Rules` is now on the allow-list and its permissions are
+  set like the others. Check R742 packs every path pack-data packs and runs restore-data's own refusal line on the
+  archive (red before the fix); an archive with code in it is still refused.
+- **A mirrored repo file that brings its own front-matter** (`docs/*.md`) is one wiki page with one front-matter
+  block, titled by the file (cargo test, red first).
+- **Two files of Work's shaping are now gitignored** (`bridge/shape-ledger.jsonl`, `bridge/context-stash/`), as R656
+  requires: an untracked file in the live checkout once stopped an auto-deploy.
+- **Checks updated for the deliberate changes:** R634 (the Docs tile in Utility), and R164 (a team tool pushed only
+  while its switch is on, `context_fetch`, is not in the host's fixed list).
+- The Rust hub's `/api/check` lost `model` and `defaultModel` when the model list change above put a `//` comment in
+  the middle of its line. Caught by R12 before it shipped, and fixed. Also updated: R500's sandbox gets the page's own
+  `modelChoices` with a stand-in menu, and R546 knows Settings → Work's new "When you're away" group.
+
 ## 5.87.0 — 2026-11-30
 
 MINOR (AI hosts offer the models Claude lists for their login, not a fixed list): **new Claude models show up by

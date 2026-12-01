@@ -1,0 +1,126 @@
+# VibeRoller: install or update __VR_LABEL__ __VR_TAG__ on this Windows computer, in one command.
+# Made by __VR_HUB__ for one person: the install code below works for 10 minutes and is used up when this finishes.
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '__VR_HUB__/install/<code>.ps1' | iex"
+# Environment: VR_NO_PATH=1 leaves your PATH as it is.
+# It runs inside a script block and stops with an error instead of `exit`, so the window it was pasted in stays open.
+& {
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Hub = '__VR_HUB__'
+$Code = '__VR_CODE__'
+$Product = '__VR_PRODUCT__'
+$Label = '__VR_LABEL__'
+$Tag = '__VR_TAG__'
+$Asset = '__VR_ASSET__'
+$Sums = '__VR_SUMS__'
+
+function Say($m) { Write-Host $m }
+function Die($m) { throw "VibeRoller install: $m (The same command works again for a few minutes; after that copy a new one from the Download panel.)" }
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+if (-not [Environment]::Is64BitOperatingSystem) { Die "$Label is built for 64-bit Windows only." }
+
+$Tmp = Join-Path ([IO.Path]::GetTempPath()) ('vr-install-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Tmp | Out-Null
+
+# one file of this version, through the hub (the code goes in a header, not in the address)
+function Fetch($name, $dest) {
+  Say "Downloading $name ..."
+  try { Invoke-WebRequest -UseBasicParsing -Headers @{ 'X-VR-Install-Code' = $Code } -Uri "$Hub/install/file?asset=$name" -OutFile $dest }
+  catch { Die "could not download ${name}: $($_.Exception.Message)" }
+}
+# the file against the release's SHA256SUMS (when the release has one)
+function Verify($file, $name) {
+  if (-not $Sums) { Say "(this release has no SHA256SUMS: $name came straight from your hub, not checked further)"; return }
+  $sf = Join-Path $Tmp 'SHA256SUMS'
+  if (-not (Test-Path $sf)) { Fetch $Sums $sf }
+  $want = $null
+  foreach ($l in Get-Content $sf) { $p = $l.Trim() -split '\s+', 2; if ($p.Count -eq 2 -and $p[1].TrimStart('*') -eq $name) { $want = $p[0].ToLower(); break } }
+  if (-not $want) { Die "$name is not listed in SHA256SUMS." }
+  $got = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLower()
+  if ($got -ne $want) { Die "$name failed its sha256 check (got $got, expected $want): nothing was installed." }
+  Say "sha256 checked: $got"
+}
+function Done-Report { try { Invoke-WebRequest -UseBasicParsing -Method Post -Headers @{ 'X-VR-Install-Code' = $Code } -Uri "$Hub/install/done" | Out-Null } catch {} }
+# the user's own PATH (no administrator needed), and this window's
+function Add-UserPath($dir) {
+  if ($env:VR_NO_PATH -eq '1') { Say "(VR_NO_PATH=1: $dir is not added to your PATH)"; return }
+  $p =[Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $p) { $p = '' }
+  if (-not (($p -split ';') -contains $dir)) { [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $dir).TrimStart(';')), 'User'); Say "Added $dir to your PATH (new windows see it)." }
+  if (-not (($env:Path -split ';') -contains $dir)) { $env:Path = $env:Path + ';' + $dir }
+}
+# a .zip into a fresh folder; the one top folder of the archive taken away when there is one
+function Unpack($zip, $into) {
+  Expand-Archive -Path $zip -DestinationPath $into -Force
+  $top = @(Get-ChildItem -Force $into)
+  if ($top.Count -eq 1 -and $top[0].PSIsContainer) { return $top[0].FullName } else { return $into }
+}
+# a folder replaced by another; the old one kept aside until the new one is in place
+function Replace-Folder($from, $dest) {
+  $old = "$dest.old"
+  if (Test-Path $old) { Remove-Item -Recurse -Force $old }
+  if (Test-Path $dest) { try { Rename-Item $dest (Split-Path -Leaf $old) } catch { Die "$dest is in use: close $Label and run the command again." } }
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+  try { Copy-Item -Recurse -Force $from $dest } catch { if (Test-Path $old) { Rename-Item $old (Split-Path -Leaf $dest) }; Die "could not write ${dest}: $($_.Exception.Message)" }
+  if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
+}
+function Shortcut($name, $target) {
+  $dir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $dir "$name.lnk"))
+  $s.TargetPath = $target; $s.WorkingDirectory = (Split-Path -Parent $target); $s.Save()
+  Say "Start menu: $name"
+}
+
+function Install-Jcode {
+  $f = Join-Path $Tmp 'jcodepgm.exe'
+  Fetch $Asset $f; Verify $f $Asset
+  $dir = Join-Path $env:LOCALAPPDATA 'Programs\JcodePGM'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $exe = Join-Path $dir 'jcodepgm.exe'
+  # a running jcodepgm.exe cannot be overwritten but can be renamed: it is set aside and the new one put in its place
+  if (Test-Path $exe) { Remove-Item -Force "$exe.old" -ErrorAction SilentlyContinue; try { Move-Item -Force $exe "$exe.old" } catch { Die "could not replace ${exe}: $($_.Exception.Message)" } }
+  Copy-Item -Force $f $exe
+  Remove-Item -Force "$exe.old" -ErrorAction SilentlyContinue
+  Add-UserPath $dir
+  Say "Installed $Label $Tag to $exe"
+  try { & $exe --version } catch { Say "(it did not run here: $exe --version failed)" }
+}
+function Install-Desktop {
+  $z = Join-Path $Tmp $Asset
+  Fetch $Asset $z; Verify $z $Asset
+  $src = Unpack $z (Join-Path $Tmp 'x')
+  $dest = Join-Path $env:LOCALAPPDATA 'Programs\JcodePGMDesktop'
+  Replace-Folder $src $dest
+  $exe = Get-ChildItem -Path $dest -Recurse -Depth 1 -Filter *.exe | Where-Object { $_.Name -match 'desktop' } | Select-Object -First 1
+  if (-not $exe) { $exe = Get-ChildItem -Path $dest -Recurse -Depth 1 -Filter *.exe | Where-Object { $_.Name -match 'jcode' -and $_.Name -notmatch 'unins|setup|update' } | Select-Object -First 1 }
+  if (-not $exe) { Die "installed to $dest, but found no program in it to start." }
+  Shortcut 'Jcode PGM Desktop' $exe.FullName
+  Say "Installed $Label $Tag to $dest"
+}
+function Install-Host {
+  $z = Join-Path $Tmp $Asset
+  Fetch $Asset $z; Verify $z $Asset
+  $src = Unpack $z (Join-Path $Tmp 'x')
+  $bin = Join-Path $src 'vr-host.exe'
+  if (-not (Test-Path $bin)) { Die 'the package has no vr-host.exe.' }
+  Say 'Running vr-host install (it installs the AI host or updates the one you have, keeping its ai-node.json) ...'
+  & $bin install
+  if ($LASTEXITCODE -ne 0) { Die "vr-host install failed (exit $LASTEXITCODE)." }
+  Say "Installed $Label $Tag. A new host needs its own config: VibeRoller -> AI Admin -> My AI hosts."
+}
+
+try {
+  Say "VibeRoller: installing $Label $Tag from $Hub"
+  switch ($Product) {
+    'jcode-pgm' { Install-Jcode }
+    'jcode-pgm-desktop' { Install-Desktop }
+    'ai-host' { Install-Host }
+    default { Die "unknown product $Product." }
+  }
+  Done-Report
+  Say 'Done.'
+} catch {
+  Write-Host $_.Exception.Message -ForegroundColor Red
+} finally {
+  Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+}
+}

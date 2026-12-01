@@ -1,0 +1,151 @@
+#!/bin/sh
+# VibeRoller: install or update __VR_LABEL__ __VR_TAG__ on this Linux computer, in one command.
+# Made by __VR_HUB__ for one person: the install code below works for 10 minutes and is used up when this finishes.
+#   curl -fsSL '__VR_HUB__/install/<code>.sh' | sh
+# Environment: VR_NO_SUDO=1 never uses sudo (Jcode PGM Desktop goes to your home folder instead of apt).
+set -eu
+HUB='__VR_HUB__'
+CODE='__VR_CODE__'
+PRODUCT='__VR_PRODUCT__'
+LABEL='__VR_LABEL__'
+TAG='__VR_TAG__'
+ASSET='__VR_ASSET__'
+ASSET2='__VR_ASSET2__'
+SUMS='__VR_SUMS__'
+
+say() { printf '%s\n' "$*" >&2; }
+die() { say "VibeRoller install: $*"; say "(The same command works again for a few minutes; after that copy a new one from the Download panel.)"; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# (everything is in functions and runs from the last line: `curl | sh` reads the script as it goes, so nothing runs
+# before all of it has arrived, and no program started here reads the rest of it as its input)
+# one file of this version, through the hub (the code goes in a header, not in the address)
+fetch() {
+  say "Downloading $1 ..."
+  if have curl; then curl -fSL --retry 2 --progress-bar -H "X-VR-Install-Code: $CODE" -o "$2" "$HUB/install/file?asset=$1" || die "could not download $1."
+  elif have wget; then wget -q --header="X-VR-Install-Code: $CODE" -O "$2" "$HUB/install/file?asset=$1" || die "could not download $1."
+  else die "needs curl or wget."; fi
+}
+sha() {
+  if have sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  elif have shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif have openssl; then openssl dgst -sha256 "$1" | sed 's/.*= *//'
+  else die "needs sha256sum, shasum or openssl to check the download."; fi
+}
+# the file against the release's SHA256SUMS (when the release has one)
+verify() {
+  if [ -z "$SUMS" ]; then say "(this release has no SHA256SUMS: $2 came straight from your hub, not checked further)"; return 0; fi
+  [ -f "$TMP/SHA256SUMS" ] || fetch "$SUMS" "$TMP/SHA256SUMS"
+  want=$(awk -v f="$2" '{ n = $2; sub(/^\*/, "", n); if (n == f) { print tolower($1); exit } }' "$TMP/SHA256SUMS")
+  [ -n "$want" ] || die "$2 is not listed in SHA256SUMS."
+  got=$(sha "$1")
+  [ "$got" = "$want" ] || die "$2 failed its sha256 check (got $got, expected $want): nothing was installed."
+  say "sha256 checked: $got"
+}
+done_report() {
+  if have curl; then curl -fsS -X POST -H "X-VR-Install-Code: $CODE" "$HUB/install/done" >/dev/null 2>&1 || true
+  elif have wget; then wget -q --method=POST --header="X-VR-Install-Code: $CODE" -O /dev/null "$HUB/install/done" >/dev/null 2>&1 || true; fi
+}
+on_path() { case ":$PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
+# unpack a .zip or a .tar.gz into a folder, the one top folder of the archive taken away when there is one
+unpack() {
+  mkdir -p "$3"
+  case "$1" in
+    *.zip)
+      if have unzip; then unzip -q "$2" -d "$3"
+      elif have bsdtar; then bsdtar -xf "$2" -C "$3"
+      elif have python3; then python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$2" "$3"
+      else die "needs unzip (or bsdtar or python3) to unpack $1."; fi ;;
+    *) tar -xzf "$2" -C "$3" ;;
+  esac
+  set -- "$3"/*
+  if [ "$#" -eq 1 ] && [ -d "$1" ]; then UNPACKED=$1; else UNPACKED=${1%/*}; fi
+}
+
+install_jcode() {
+  fetch "$ASSET" "$TMP/jcodepgm"
+  verify "$TMP/jcodepgm" "$ASSET"
+  chmod 755 "$TMP/jcodepgm"
+  # an existing jcodepgm this account may write is updated where it is; else ~/.local/bin
+  dest="$HOME/.local/bin/jcodepgm"
+  old=$(command -v jcodepgm 2>/dev/null || true)
+  if [ -n "$old" ] && [ -L "$old" ] && have readlink; then old=$(readlink -f "$old" 2>/dev/null || echo "$old"); fi
+  if [ -n "$old" ] && [ -f "$old" ] && [ -w "$(dirname "$old")" ]; then dest=$old; fi
+  mkdir -p "$(dirname "$dest")"
+  # copied next to it, then moved over it: a running jcodepgm keeps its old file, the next start is the new one
+  cp "$TMP/jcodepgm" "$dest.new.$$" && mv -f "$dest.new.$$" "$dest" || die "could not write $dest."
+  say "Installed $LABEL $TAG to $dest"
+  "$dest" --version || say "(it did not run here: $dest --version failed)"
+  on_path "$(dirname "$dest")" || say "Add $(dirname "$dest") to your PATH (e.g. in ~/.profile: export PATH=\"$(dirname "$dest"):\$PATH\"), then run: jcodepgm"
+}
+
+desktop_entry() { # name exec icon
+  apps="$HOME/.local/share/applications"; mkdir -p "$apps"
+  {
+    echo '[Desktop Entry]'; echo 'Type=Application'; echo "Name=$1"; echo "Exec=\"$2\""
+    [ -n "$3" ] && echo "Icon=$3"
+    echo 'Categories=Development;'; echo 'Terminal=false'
+  } > "$apps/jcodepgm-desktop.desktop"
+  have update-desktop-database && update-desktop-database "$apps" >/dev/null 2>&1 || true
+}
+
+install_desktop() {
+  if [ -n "$ASSET" ] && have apt-get && have sudo && [ "${VR_NO_SUDO:-}" != 1 ]; then
+    fetch "$ASSET" "$TMP/$ASSET"
+    verify "$TMP/$ASSET" "$ASSET"
+    chmod 755 "$TMP"; chmod 644 "$TMP/$ASSET"
+    say "Installing $ASSET with apt (sudo may ask for your password) ..."
+    if sudo apt-get install -y "$TMP/$ASSET"; then
+      say "Installed $LABEL $TAG (apt). Open it from your applications menu."
+      return 0
+    fi
+    say "apt did not install it: putting it in your home folder instead."
+  fi
+  [ -n "$ASSET2" ] || die "this release has no Linux .tar.gz to install without apt."
+  fetch "$ASSET2" "$TMP/$ASSET2"
+  verify "$TMP/$ASSET2" "$ASSET2"
+  unpack "$ASSET2" "$TMP/$ASSET2" "$TMP/x"
+  dest="$HOME/.local/share/JcodePGM"
+  mkdir -p "$(dirname "$dest")"
+  rm -rf "$dest.old"
+  [ -e "$dest" ] && mv "$dest" "$dest.old"
+  cp -R "$UNPACKED" "$dest" || { [ -e "$dest.old" ] && mv "$dest.old" "$dest"; die "could not write $dest."; }
+  rm -rf "$dest.old"
+  exe=$(find "$dest" -maxdepth 2 -type f -perm -u+x -iname '*desktop*' ! -name '*.so*' 2>/dev/null | head -n 1)
+  [ -n "$exe" ] || exe=$(find "$dest" -maxdepth 2 -type f -perm -u+x -iname '*jcode*' ! -name '*.so*' 2>/dev/null | head -n 1)
+  icon=$(find "$dest" -maxdepth 4 -type f -iname '*.png' 2>/dev/null | head -n 1)
+  [ -n "$exe" ] || die "installed to $dest, but found no program in it to start."
+  desktop_entry "Jcode PGM Desktop" "$exe" "$icon"
+  say "Installed $LABEL $TAG to $dest (start it from your applications menu, or run: $exe)"
+}
+
+install_host() {
+  fetch "$ASSET" "$TMP/$ASSET"
+  verify "$TMP/$ASSET" "$ASSET"
+  unpack "$ASSET" "$TMP/$ASSET" "$TMP/x"
+  bin="$UNPACKED/vr-host"
+  [ -f "$bin" ] || die "the package has no vr-host."
+  chmod 755 "$bin" "$UNPACKED/vr-hostw" 2>/dev/null || true
+  say "Running vr-host install (it installs the AI host or updates the one you have, keeping its ai-node.json) ..."
+  # (its questions, if it asks any, from the terminal: the script's own input is not a terminal under `curl | sh`)
+  if (exec </dev/tty) 2>/dev/null; then "$bin" install </dev/tty || die "vr-host install failed."; else "$bin" install || die "vr-host install failed."; fi
+  say "Installed $LABEL $TAG. A new host needs its own config: VibeRoller → AI Admin → My AI hosts."
+}
+
+main() {
+  case "$(uname -s)" in Linux) ;; *) die "this is the Linux install; on Windows use the Windows command from the Download panel." ;; esac
+  case "$(uname -m)" in x86_64|amd64) ;; *) die "$LABEL is built for x86_64 only (this computer is $(uname -m))." ;; esac
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/vr-install.XXXXXX")
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 130' INT TERM
+  say "VibeRoller: installing $LABEL $TAG from $HUB"
+  case "$PRODUCT" in
+    jcode-pgm) install_jcode ;;
+    jcode-pgm-desktop) install_desktop ;;
+    ai-host) install_host ;;
+    *) die "unknown product $PRODUCT." ;;
+  esac
+  done_report
+  say "Done."
+}
+main "$@" </dev/null

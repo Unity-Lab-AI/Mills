@@ -64,6 +64,9 @@ pub trait AiHub: Send + Sync {
     fn rules_prompt(&self, _user: &str, _project: &str) -> (Option<String>, String) { (None, String::new()) }
     /// A knowledge tool (T-398: `knowledge_search` / `knowledge_read`) of this account's run in `project`.
     fn knowledge_tool(&self, _name: &str, _args: &Value, _a: &Account, _project: &str) -> Value { serde_json::json!({ "ok": false, "error": "The knowledge lookup is not available on this hub." }) }
+    /// A docs wiki tool (T-423: `docs_list` / `docs_read` / `docs_write` / `docs_delete` / `docs_history` / `docs_restore` /
+    /// `docs_search`) of this account's run in `project`, as "<person> · Claude". A program without the wiki says so.
+    fn docs_tool<'a>(&'a self, _name: &'a str, _args: &'a Value, _a: &'a Account, _project: &'a str) -> Fut<'a, Value> { Box::pin(async { serde_json::json!({ "ok": false, "error": "The docs wiki is not available on this hub." }) }) }
     /// What a Work turn of `user` in `project` is given with `message` (T-398): the best matches of the team's
     /// knowledge, the vault and the team notes; empty when nothing is relevant (or the program has no lookup).
     fn knowledge_for_turn(&self, _user: &str, _project: &str, _message: &str) -> String { String::new() }

@@ -109,6 +109,16 @@ pub fn check_scope(scope: &Scope, owner: &str, label: &str, use_: &str, model: &
     Ok(())
 }
 fn job_id() -> String { use base64::Engine; base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pgm_core_internal::crypto::random_bytes(9)) }
+/// The configured model list (config `models`: [{id, label, ...}]) followed by the discovered models it lacks, as
+/// {id, label} with Claude's display name (the id when it has none).
+pub fn merge_claude_models(configured: &Value, discovered: &[(String, String)]) -> Value {
+    let mut out: Vec<Value> = configured.as_array().cloned().unwrap_or_default().into_iter().filter(|m| m["id"].as_str().map(|i| !i.is_empty()).unwrap_or(false)).collect();
+    for (id, name) in discovered {
+        if out.iter().any(|m| m["id"] == json!(id)) { continue; }
+        out.push(json!({ "id": id, "label": if name.is_empty() { id } else { name } }));
+    }
+    Value::Array(out)
+}
 /// Does a host's hello list this model among any of its providers' models? ("unity-brain" = "unity-brain:latest".)
 pub fn hello_has_model(hello: &Value, model: &str) -> bool {
     let want = model.trim_end_matches(":latest");
@@ -952,6 +962,30 @@ impl AiHosts {
         }
         out.sort(); out
     }
+    /// The Claude models the AI hosts that said hello learned of Claude itself (5.87.0: a Claude login's provider whose
+    /// models came with display names, `modelNames`), each once with its name, the hosts in a steady order. Only the
+    /// models with a name count: those are the ones Anthropic listed, not a host's own settings.
+    pub fn discovered_claude(&self) -> Vec<(String, String)> {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<&String> = live.iter().filter(|(_, n)| n.hello.is_some()).map(|(id, _)| id).collect();
+        ids.sort();
+        let mut out: Vec<(String, String)> = vec![];
+        for id in ids {
+            let Some(hello) = live.get(id).and_then(|n| n.hello.as_ref()) else { continue };
+            for p in hello["providers"].as_array().into_iter().flatten().filter(|p| matches!(p["kind"].as_str(), Some("claude-relay") | Some("claude-cli"))) {
+                for m in p["models"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Some(name) = p["modelNames"][m].as_str().filter(|n| !n.is_empty()) { if !out.iter().any(|(x, _)| x == m) { out.push((m.to_string(), name.to_string())); } }
+                }
+            }
+        }
+        out
+    }
+    /// The hub's Claude models ({id, label, ...}): the configured list (config `models`), then every model an AI host
+    /// discovered that it lacks, under Claude's own name. What /api/check's `models`, the hub's own Claude and an
+    /// Anthropic key without a list of its own offer.
+    pub fn claude_models(&self) -> Value { merge_claude_models(self.cfg.get("models").unwrap_or(&Value::Null), &self.discovered_claude()) }
+    /// The ids of [`AiHosts::claude_models`].
+    pub fn claude_model_ids(&self) -> Vec<String> { self.claude_models().as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect() }
     pub fn status_for(&self, user: &str) -> Vec<Value> {
         let recs: Vec<Value> = self.db.lock().unwrap_or_else(|e| e.into_inner())["hosts"].as_object().map(|m| m.values().filter(|r| r["user"] == json!(user) && !user.is_empty()).cloned().collect()).unwrap_or_default();
         let pend = self.in_use();
@@ -1057,6 +1091,18 @@ mod tests {
         assert!(!super::hello_has_model(&serde_json::json!({ "engines": ["ollama"] }), "unity-brain"), "an older host's hello: no models known");
     }
     use super::*;
+    #[test]
+    fn the_hub_offers_its_configured_models_and_then_what_hosts_discovered() {
+        let cfg = json!([{ "id": "claude-opus-5-5", "label": "Opus 5.5 (team)" }, { "id": "claude-haiku-5-5", "label": "Haiku 5.5" }]);
+        let found = vec![("claude-fable-5-2".to_string(), "Claude Fable 5.2".to_string()), ("claude-opus-5-5".to_string(), "Claude Opus 5.5".to_string()), ("claude-x".to_string(), String::new())];
+        let v = merge_claude_models(&cfg, &found);
+        let ids: Vec<&str> = v.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-x"]);
+        assert_eq!(v[0]["label"], "Opus 5.5 (team)", "a configured label stays");
+        assert_eq!(v[2]["label"], "Claude Fable 5.2", "a discovered model under Claude's own name");
+        assert_eq!(v[3]["label"], "claude-x");
+        assert_eq!(merge_claude_models(&Value::Null, &[]), json!([]));
+    }
     #[test]
     fn a_scope_limits_models_and_uses_and_defaults_to_everything() {
         let scopes = json!({ "t-user": { "models": ["m1"], "uses": ["api"] }, "@group": { "models": ["m1", "m2"], "uses": "*" }, "partial": { "uses": ["work"] } });

@@ -56,6 +56,21 @@ if (process.platform !== 'win32') { try { if (fs.statSync(CFG_FILE).mode & 0o077
 if (WORK.hubRepo) process.env.VIBEROLLER_HUB_REPO = path.resolve(String(WORK.hubRepo));
 const headers = { 'X-VR-Host': ID, 'X-VR-Host-Token': TOKEN, 'X-VR-Node': ID, 'X-VR-Node-Token': TOKEN, 'X-VR-Host-Version': VERSION };
 const UPDATE_NOW = path.join(__dirname, '.update-now'); // "node ai-node.js --update": the running host updates at its next quiet moment
+// The program a live pid runs (lower case), or '' when that cannot be read (then the pid counts as a host, as before).
+// After a power-off Windows hands the old pids to other programs at boot, so "the pid in the lock is alive" has to be
+// "it is still node" (the native host's fix of 5.87.0): Windows asks tasklist (no window), Linux reads /proc/<pid>/exe.
+function pidImage(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      if (r.status !== 0 || !r.stdout) return '';
+      const m = /^"([^"]+)","(\d+)"/m.exec(r.stdout); // "node.exe","1234",... (no such process: an INFO line, no match)
+      return m && Number(m[2]) === pid ? m[1].toLowerCase() : '-gone-';
+    }
+    if (process.platform === 'linux') return path.basename(fs.readlinkSync(`/proc/${pid}/exe`)).toLowerCase();
+  } catch {}
+  return '';
+}
 // one host per machine: a lock file with the running pid (exit code 2 = already running, like the hub's run.js)
 (function singleInstance() {
   if (SELFTEST) return;
@@ -63,10 +78,12 @@ const UPDATE_NOW = path.join(__dirname, '.update-now'); // "node ai-node.js --up
     const pid = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim());
     if (pid && pid !== process.pid) {
       process.kill(pid, 0);
+      const img = pidImage(pid);
+      if (img && !img.includes('node')) throw new Error(`the lock's pid ${pid} is ${img}, not a host`); // a stale lock: take it over
       if (process.argv.includes('--update')) { fs.writeFileSync(UPDATE_NOW, new Date().toISOString()); console.log(`[ai-host] asked the running host (pid ${pid}) to update from the hub now; it does so as soon as nothing is in flight.`); process.exit(0); }
       console.log(`[ai-host] already running (pid ${pid}); nothing to do.`); process.exit(2);
     }
-  } catch {} // no lock, unreadable, or that pid is gone
+  } catch {} // no lock, unreadable, that pid is gone, or it is another program now
   fs.writeFileSync(LOCK_FILE, String(process.pid));
   const bye = () => { try { if (Number(fs.readFileSync(LOCK_FILE, 'utf8').trim()) === process.pid) fs.unlinkSync(LOCK_FILE); } catch {} };
   process.on('exit', bye); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(0));
@@ -306,7 +323,7 @@ async function workJob(job) {
   const command = String(WORK.claudeCommand || 'claude'), pre = Array.isArray(WORK.claudeArgs) ? WORK.claudeArgs : [];
   log(`run ${jobId} for ${payload.account}: ${payload.sandbox ? 'API answer' : payload.project + ' in ' + wd.dir} (${p.label}${payload.model ? ', ' + payload.model : ''})`);
   let child;
-  try { child = spawn(command, [...pre, ...args], { cwd: wd.dir, windowsHide: true, env }); }
+  try { const r = resolveCommand(command, env); child = spawn(r.file, [...r.pre, ...pre, ...args], { cwd: wd.dir, windowsHide: true, env, shell: r.shell }); }
   catch (e) { emit({ type: 'bridge_error', text: `${nickname} could not start claude: ${e.message}` }); try { fs.unlinkSync(mcpFile); } catch {} return flush({ done: true, code: 1 }); }
   const run = { child, stopped: false };
   runs.set(jobId, run);
@@ -329,6 +346,28 @@ async function workJob(job) {
     log(`run ${jobId} ended (code ${code})`);
   });
   child.stdin.end(String(payload.message || ''));
+}
+// How to start a command such as `claude` (Linux / macOS: as it is). On Windows Node starts no .cmd / .bat without a
+// shell, and npm installs Claude Code as the shim claude.cmd, so: the name's .exe on the PATH; else its npm shim's script
+// run by this node (the shim names it: "%dp0%\node_modules\...\cli.js"), so the long arguments (a system prompt with
+// quotes and line breaks) pass untouched; else, last, through the shell.
+function resolveCommand(command, env = process.env) {
+  const plain = { file: command, pre: [], shell: false };
+  if (process.platform !== 'win32') return plain;
+  const ext = path.extname(command).toLowerCase();
+  const dirs = path.isAbsolute(command) || command.includes('\\') || command.includes('/') ? [''] : String(env.PATH || env.Path || '').split(';').filter(Boolean);
+  const find = (exts) => { for (const d of dirs) for (const e of exts) { const f = d ? path.join(d, command + e) : command + e; try { if (fs.statSync(f).isFile()) return f; } catch {} } return ''; };
+  if (ext === '.exe' || ext === '.com') return plain;
+  const exe = ext ? '' : find(['.exe']);
+  if (exe) return { file: exe, pre: [], shell: false };
+  const shim = ext === '.cmd' || ext === '.bat' ? find(['']) : find(['.cmd', '.bat']);
+  if (!shim) return plain; // not found: let spawn say so
+  try {
+    const m = /"%~?dp0%?\\?([^"%]+\.(?:c|m)?js)"/i.exec(fs.readFileSync(shim, 'utf8'));
+    const js = m && path.join(path.dirname(shim), ...m[1].split(/[\\/]+/));
+    if (js && fs.existsSync(js)) return { file: process.execPath, pre: [js], shell: false };
+  } catch {}
+  return { file: shim, pre: [], shell: true };
 }
 function kill(child) { try { if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); else child.kill('SIGTERM'); } catch {} }
 

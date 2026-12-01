@@ -61,6 +61,15 @@ impl Downloads {
         (z, version)
     }
 }
+/// The native AI host's package for "Linux" or "Windows" (the Download panel's, with no personal config inside) for the
+/// one-command install: (file name, the zip, its version), or None when it is not built on this hub
+pub(crate) fn host_package(hub: &Hub, os: &str) -> Option<(String, Arc<Vec<u8>>, String)> {
+    let id = if os == "Windows" { "host-windows" } else { "host-linux" };
+    let d = &hub.mods.downloads;
+    if !d.available(id) { return None; }
+    let (z, v) = d.built(&hub_version(hub), id, &hub_url(hub), None);
+    Some((pkg(id)?.file.to_string(), z, v))
+}
 fn hub_version(hub: &Hub) -> String { super::ai_hosts::release_now(&hub.root).0 }
 fn hub_url(hub: &Hub) -> String { hub.mods.public_url(&hub.cfg) }
 fn zip_answer(z: &[u8], file: &str) -> Routed { Routed::Answer(hyper::Response::builder().status(200).header("content-type", "application/zip").header("content-length", z.len()).header("content-disposition", format!("attachment; filename=\"{file}\"")).header("cache-control", "no-store").body(crate::front::full(z.to_vec())).expect("response")) }

@@ -334,6 +334,21 @@
   #ntPreview { flex: 1; overflow: auto; padding: 1rem 1.3rem; }
   #ntEmpty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); }
   @media (max-width: 700px) { #ntMain { flex-direction: column; } #ntSide { width: auto; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--line); } }
+  /* ── the docs wiki (web/docs.js, T-423): the notes layout ── */
+  #dcMain { flex: 1; min-height: 0; display: flex; }
+  #dcSide { flex: none; width: min(320px, 38%); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: .4rem; padding: .5rem; overflow: hidden; }
+  #dcSide input[type=search] { font-size: .85rem; } .dcAllBox { display: flex; gap: .4rem; align-items: center; font-size: .78rem; color: var(--muted); } .dcAllBox input { width: auto; }
+  #dcTree { flex: 1; min-height: 0; overflow: auto; font-size: .85rem; } #dcTree .ntRow { flex-wrap: wrap; }
+  #dcProject { width: auto; max-width: 14rem; font-size: .85rem; padding: .25rem .4rem; }
+  #dcDoc { flex: 1; min-width: 0; display: flex; flex-direction: column; } #dcDoc .bar { flex-wrap: wrap; } #dcDoc .bar #dcTitle { flex: 1; color: var(--text); font-weight: 600; } #dcDoc .bar small { color: var(--muted); font-size: .72rem; margin-right: .4rem; }
+  #dcEditor { flex: 1; border: 0; border-radius: 0; resize: none; font-family: ui-monospace, Consolas, monospace; font-size: .9rem; line-height: 1.5; padding: 1rem; }
+  #dcView { flex: 1; overflow: auto; padding: 1rem 1.3rem; } #dcBack { padding: .4rem 1.3rem; font-size: .8rem; color: var(--muted); border-top: 1px solid var(--line); } #dcBack:empty { display: none; }
+  #dcHist { max-height: 40%; overflow: auto; padding: .4rem 1rem; border-bottom: 1px solid var(--line); font-size: .8rem; } .dcHistRow { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .2rem 0; } .dcHistRow small { color: var(--muted); flex: 1; }
+  .dcBadges { display: inline-flex; gap: .25rem; flex-wrap: wrap; } .dcBadge { font-size: .66rem; padding: .05rem .4rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .dc-generated, .dc-partly-generated { border-color: #3498db; color: #3498db; } .dc-mirrored { border-color: #9b59b6; color: #9b59b6; } .dc-stub { border-color: #e67e22; color: #e67e22; } .dc-needs-review { border-color: #e74c3c; color: #e74c3c; } .dc-hand-written { border-color: #2ecc71; color: #2ecc71; }
+  .dcLink { cursor: pointer; }
+  #dcEmpty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  @media (max-width: 700px) { #dcMain { flex-direction: column; } #dcSide { width: auto; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--line); } }
   /* ── rules and knowledge (web/rules.js, T-396): the notes layout, a list of groups on the left ── */
   #ruMain { flex: 1; min-height: 0; display: flex; }
   #ruSide { flex: none; width: min(320px, 38%); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: .4rem; padding: .5rem; overflow: hidden; }
@@ -1176,6 +1191,7 @@
         <button id="goWorkflows" class="tile"><svg class="ic lead"><use href="#i-flow"/></svg>Workflows<small>Design and test Hyper Workflows: boxes and wires, with an AI beside you</small></button>
         <button id="goFiles" class="tile"><svg class="ic lead"><use href="#i-folder"/></svg>Files<small>Everything you uploaded: open, download, delete</small></button>
         <button id="goNotes" class="tile"><svg class="ic lead"><use href="#i-file"/></svg>Notes<small>Shared markdown notes in folders</small></button>
+        <button id="goDocs" class="tile"><svg class="ic lead"><use href="#i-file"/></svg>Docs<small>Every project's documentation: a wiki in the vault, with history</small></button>
         <button id="goTools" class="tile" hidden><svg class="ic lead"><use href="#i-plug"/></svg>Tools<small>This computer: your projects, a terminal, builds, git, the AI host</small></button>
       </div>
     </section>
@@ -1344,6 +1360,9 @@
        <label class="chk"><input type="checkbox" id="setAskActivity"><span>Any activity on the page makes it wait for me again<small>While a question is open: a click, a key, coming back to the window.</small></span></label>
        <label class="chk"><input type="checkbox" id="setAskTts"><span>Say "User action required" and the question aloud<small>Needs the text to speech master switch under Read aloud; Do not disturb mutes it.</small></span></label>
       </section>
+      <!-- read-only: what VibeRoller has learned of your breaks (GET /api/activity/forecast, T-450), awayWords() below -->
+      <section class="setGroup" id="sgAway"><h3>When you're away</h3><p class="setHint">VibeRoller learns from your active minutes (this page, the Desktop app, Jcode PGM; only when, never what) how long your breaks usually last, and uses it to decide whether keeping your AI's prompt cache warm while you are away is worth it, so the first answer after a short break is quicker and cheaper. Only you see this; nobody else, not even an admin.</p>
+        <div id="awayBox" class="apiBox"></div></section>
      </div>
      <div data-setpane="sound" data-saves hidden>
       <section class="setGroup" id="sgSounds"><h3>Sounds</h3><p class="setHint">A short sound for each kind of news, each with its own volume; ▷ plays it in the style picked below.</p>
@@ -1485,6 +1504,37 @@
       <div id="ntPreview" class="md" hidden></div>
     </section>
     <div id="ntEmpty">Pick a note on the left, or make one with <b>Note</b>.</div>
+  </div>
+</div>
+
+<!-- the docs wiki (T-423): web/docs.js; a project's pages on the left, the page on the right -->
+<div id="docs" class="screen" hidden>
+  <header>
+    <button class="ghost back" data-back><svg class="ic lead"><use href="#i-back"/></svg>Menu</button>
+    <b>Docs</b>
+    <select id="dcProject" title="Project"></select>
+    <span class="folder">Every project's wiki, in the PsyGraphMedia-Vault: each change is a commit, so anything can be restored</span>
+    <button class="ghost" id="dcNew" title="New page"><svg class="ic lead"><use href="#i-plus"/></svg>Page</button>
+    <span id="dcMsg" class="status"></span>
+  </header>
+  <div id="dcMain">
+    <aside id="dcSide">
+      <input id="dcSearch" type="search" placeholder="Search the docs…" spellcheck="false" autocomplete="off">
+      <label class="dcAllBox"><input id="dcAll" type="checkbox"> every project</label>
+      <div id="dcTree"></div>
+    </aside>
+    <section id="dcDoc" hidden>
+      <div class="bar"><span id="dcTitle"></span><span id="dcBadgeBox"></span><small id="dcMeta"></small>
+        <button class="ghost" id="dcEdit"><svg class="ic lead"><use href="#i-edit"/></svg>Edit</button>
+        <button id="dcSave" title="Save (Ctrl+S)" hidden>Save</button>
+        <button class="ghost" id="dcHistory">History</button>
+        <button class="ghost" id="dcDelete"><svg class="ic lead"><use href="#i-trash"/></svg>Delete</button></div>
+      <div id="dcHist" hidden></div>
+      <textarea id="dcEditor" spellcheck="true" hidden></textarea>
+      <div id="dcView" class="md"></div>
+      <div id="dcBack"></div>
+    </section>
+    <div id="dcEmpty">Pick a page on the left.</div>
   </div>
 </div>
 
@@ -1895,7 +1945,7 @@ let USER_NAME = 'you';       // display name of whoever is signed in
 if (PRODUCT) { // a product's page: its name, only its screens on the menu, no Downloads / AI / Connections (those are the hub's)
   document.title = PRODUCT.name; $('title').textContent = PRODUCT.name;
   $('loginHint').textContent = 'Sign in with your VibeRoller username and password. The first time, your ' + PRODUCT.name + ' account is made from it; after that it is its own.';
-  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', rules: 'goRules', mcp: 'goMcp', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
+  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', docs: 'goDocs', rules: 'goRules', mcp: 'goMcp', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
   $('goDownloads').hidden = true; $('goAiAdmin').hidden = true; // the AI is the hub's (T-379)
   for (const t of ['ai', 'connections']) { const b = document.querySelector(`[data-settab="${t}"]`); if (b) b.hidden = true; }
 } else if ('__MILLS_SERVED__' === 'hub') $('menuProducts').hidden = false; // the hub's own page (the hub fills this in; SERVED_BY_HUB is defined further down): the products it serves
@@ -2108,7 +2158,7 @@ function pageUpdateAvailable(build, path) {
   pageUpdate = { build, told: false };
   const go = () => {
     const wait = [busy && 'the Work reply has finished', assistBusy && 'Unity has answered', (typeof call !== 'undefined' && call.conv) && 'your call has ended',
-      editorDirty && 'the open file is saved', (typeof NOTES !== 'undefined' && NOTES.dirty && NOTES.dirty()) && 'the open note is saved', (typeof RULES !== 'undefined' && RULES.dirty()) && 'the rule you are editing is saved'].filter(Boolean);
+      editorDirty && 'the open file is saved', (typeof NOTES !== 'undefined' && NOTES.dirty && NOTES.dirty()) && 'the open note is saved', (typeof DOCS !== 'undefined' && DOCS.dirty()) && 'the docs page you are editing is saved', (typeof RULES !== 'undefined' && RULES.dirty()) && 'the rule you are editing is saved'].filter(Boolean);
     if (wait.length) { if (!pageUpdate.told) { pageUpdate.told = true; sys(`VibeRoller ${pageUpdate.build} is ready. This page switches to it by itself as soon as ${wait.join(' and ')}.`); } return; }
     // never reloaded in front of you: while this tab is in view it offers the update; it takes it by itself once the
     // tab is in the background (switched away from, minimised)
@@ -2133,7 +2183,7 @@ function updateBar(build) {
 }
 async function hardReload(build) {
   if (workStarted) { try { saveCurrent(); saveQueue(); } catch {} } // (only once Work was opened here: never overwrite the hub's copy with an empty one)
-  const screen = ['shell', 'room', 'admin', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp'].find((id) => $(id) && !$(id).hidden) || '';
+  const screen = ['shell', 'room', 'admin', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp'].find((id) => $(id) && !$(id).hidden) || '';
   const drafts = {}; for (const id of ['input', 'roomInput', 'assistInput']) if ($(id) && $(id).value) drafts[id] = $(id).value;
   try { sessionStorage.setItem(UPDATE_STATE, JSON.stringify({ screen, drafts, from: me && (me.build || me.version), at: Date.now() })); } catch {}
   try { sessionStorage.setItem(UPDATE_LAST, JSON.stringify({ build, at: Date.now() })); } catch {}
@@ -2460,10 +2510,11 @@ async function enter() {
 let workStarted = false;
 function showScreen(name) {
   if (PRODUCT && !['menu', 'admin', 'settingsPage', ...PRODUCT.screens].includes(name)) name = 'menu'; // a product has only its own screens
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
   $(name).hidden = false;
   if (name === 'board' || name === 'cal') BOARD.show(name); // web/board.js
   if (name === 'notes') NOTES.show(); // web/notes.js
+  if (name === 'docs' && typeof DOCS !== 'undefined') DOCS.show(); // web/docs.js (T-423)
   if (name === 'rules') RULES.show(); // web/rules.js (T-396)
   if (name === 'mcp') MCP.show(); // web/mcp.js (T-412)
   if (name === 'library') LIBRARY.show(); // web/library.js
@@ -2482,6 +2533,7 @@ $('goChat').onclick = () => showScreen('room');
 $('goBoard').onclick = () => showScreen('board');
 $('goCal').onclick = () => showScreen('cal');
 $('goNotes').onclick = () => showScreen('notes');
+$('goDocs').onclick = () => showScreen('docs');
 $('goRules').onclick = () => showScreen('rules');
 $('goMcp').onclick = () => showScreen('mcp');
 $('goFiles').onclick = () => showScreen('library');
@@ -2497,8 +2549,8 @@ function signOut() {
   if (NATIVE && token) NATIVE.call('set_session', { token: '' }).catch(() => {});
   token = null; me = null; sessionStorage.removeItem(TOKEN_KEY); appForget(); sentIdle = null; sentScreen = ''; presenceMap = {};
   stopRoomPolling(); chatPriv = null; chatPubJwk = null; resetRoomData(); ttsStop(); stopClip(true); leaveCall(true); callInit = false; call.state = {};
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
-  BOARD.stop(); NOTES.stop(); if (typeof RULES !== 'undefined') RULES.stop(); if (typeof MCP !== 'undefined') MCP.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
+  BOARD.stop(); NOTES.stop(); if (typeof DOCS !== 'undefined') DOCS.stop(); if (typeof RULES !== 'undefined') RULES.stop(); if (typeof MCP !== 'undefined') MCP.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
   clearInterval(assistTimer); assistTimer = null; assistLoaded = false; $('assistLog').textContent = '';
   for (const o of [...watching.keys()]) closeWatch(o);
   myShare = ''; sharesList = []; sharesInit = false;
@@ -3510,7 +3562,8 @@ const SLASH = [
   { cmd: '/new', desc: 'Same as /clear: a fresh conversation in this session', confirm: CLEAR_ASK, local: () => askCommand({ cmd: '/new', confirm: CLEAR_ASK }).then((ok) => { if (ok) newChatNow(); }) },
   { cmd: '/stop', desc: 'Stop the current reply', local: () => $('stop').click() },
   { cmd: '/onserver', desc: 'A PGM session (OpenRouter through the Jcode PGM Server) that jcode on your computer has: continue it on the server with this message (jcode hands its unfinished work over first)', args: '<message>', local: (a) => { if (!String(a || '').trim()) { sys('Say what the server should do: /onserver <message>', true); return; } if (busy) { sys('Wait for the reply going now, then try again.', true); return; } pgmTarget = 'server'; send(String(a).trim()); } },
-  { cmd: '/model', desc: 'Pick the model: /model opus · sonnet · haiku · fable · default', args: '<name>', choices: ['opus', 'sonnet', 'haiku', 'fable', 'default'], local: (a) => slashModel(a) },
+  // the choices are the model menu's own (the hub's models, those an AI host found, every provider's): never a fixed list
+  { cmd: '/model', desc: 'Pick the model (any the model menu offers): /model <name>, e.g. opus, fable 5.2, or default', args: '<name>', get choices() { return modelChoices(); }, local: (a) => slashModel(a) },
   { cmd: '/hyperwork', desc: 'Send a prompt through a Hyper Workflow (it runs on the hub; type a name to see the list)', args: '<name> <prompt>', local: (a) => hyperwork(a) },
   { cmd: '/hw', desc: 'Short for /hyperwork', args: '<name> <prompt>', local: (a) => hyperwork(a) },
   { cmd: '/workflows', desc: 'Open the Workflows screen: the list, then the visual editor (/workflows <name> opens that one)', args: '[name]', local: (a) => openWorkflows(a) },
@@ -3558,7 +3611,7 @@ function askCommand(s) {
     $('cmdText').textContent = n.confirm || s.desc || '';
     field.hidden = !n.input; sel.hidden = !n.choices; field.value = s.prefill || '';
     field.placeholder = n.input ? (n.input.hint || (n.input.required ? 'What it needs' : 'Optional')) : '';
-    if (n.choices) { sel.textContent = ''; for (const c of n.choices) { const o = document.createElement('option'); o.value = o.textContent = c; sel.append(o); } }
+    if (n.choices) { sel.textContent = ''; for (const c of n.choices) { const o = document.createElement('option'); if (c && typeof c === 'object') { o.value = c.value; o.textContent = c.label; } else o.value = o.textContent = c; sel.append(o); } }
     $('cmdGo').textContent = s.go || (n.confirm ? 'Yes, ' + s.cmd.slice(1) : 'Run');
     const done = (v) => { box.hidden = true; $('cmdGo').onclick = $('cmdCancel').onclick = $('cmdCancelX').onclick = null; field.onkeydown = null; resolve(v); };
     $('cmdGo').onclick = () => {
@@ -3624,9 +3677,23 @@ function pickSlash(s) { // a VibeRoller command without arguments runs now; anyt
   if (s.local && !s.args) { box.value = ''; $('slashMenu').hidden = true; updateStopButton(); s.local(''); return; }
   box.value = s.cmd + ' '; $('slashMenu').hidden = true; box.focus(); box.setSelectionRange(box.value.length, box.value.length); updateStopButton();
 }
+// What /model offers: the model menu's options that can be picked ({ value, label }; "default" for the default), a
+// provider's under its group's name.
+function modelChoices() {
+  const out = [];
+  for (const o of $('model').options) {
+    if (o.disabled) continue;
+    const g = o.parentElement && o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label + ' · ' : '';
+    out.push({ value: o.value === '' ? 'default' : o.value, label: g + o.textContent });
+  }
+  return out.length ? out : ['default'];
+}
 function slashModel(arg) {
-  const want = String(arg || '').trim().toLowerCase(), sel = $('model');
-  const opt = [...sel.options].find((o) => (want === 'default' && o.value === '') || (want && !o.value.includes('|') && (o.value.toLowerCase().includes(want) || o.textContent.toLowerCase().includes(want))));
+  const raw = String(arg || '').trim(), want = raw.toLowerCase(), sel = $('model'), opts = [...sel.options].filter((o) => !o.disabled);
+  const has = (o) => o.value.toLowerCase().includes(want) || o.textContent.toLowerCase().includes(want);
+  // an exact pick (from the command's list), else the hub's own models first, then any provider's
+  const opt = (want === 'default' && opts.find((o) => o.value === '')) || (raw && opts.find((o) => o.value === raw))
+    || (want && opts.find((o) => !o.value.includes('|') && o.value && has(o))) || (want && opts.find((o) => o.value && has(o)));
   if (!opt) return sys('Model: say which one — ' + [...sel.options].map((o) => o.textContent).join(', '), true);
   sel.value = opt.value; sel.dispatchEvent(new Event('change'));
 }
@@ -4477,6 +4544,7 @@ async function applyRoom(d) {
   if (d.keysVer && d.keysVer !== roomKeysVer) { const first = !roomKeysVer; roomKeysVer = d.keysVer; if (!first) await refreshMembers(); }
   if (d.guildsVer && d.guildsVer !== GUILDS.state.ver) await GUILDS.refresh(); // a server / channel / group changed somewhere
   NOTES.onVersion(d.notesVer); // someone saved a note: the open Notes screen refreshes its tree
+  if (typeof DOCS !== 'undefined') DOCS.onVersion(d.docsVer); // the docs wiki changed (T-423): the open Docs screen refreshes
   seenMap = d.seen || {};
   onShares(d.shares || []);
   presenceMap = Object.fromEntries((d.presence || []).map((p) => [p.user, p]));
@@ -5273,12 +5341,12 @@ const DEVICE = (() => { try { let d = sessionStorage.getItem(NS + 'vr.device'); 
 const dndOn = () => { const s = me && statusMap[me.username]; return !!(s && s.dnd && (!s.dndUntil || Date.now() < s.dndUntil)); };
 window.vrDnd = dndOn;
 let lastInput = Date.now(), sentIdle = null, sentScreen = '', inputSince = false, sentActive = 0;
-const SCREEN_NAMES = { menu: 'the menu', shell: 'Work', room: 'Chat', board: 'the Board', cal: 'the Calendar', admin: 'Admin', notes: 'Notes', rules: 'Rules', assist: 'Unity', workflows: 'Workflows' };
+const SCREEN_NAMES = { menu: 'the menu', shell: 'Work', room: 'Chat', board: 'the Board', cal: 'the Calendar', admin: 'Admin', notes: 'Notes', docs: 'Docs', rules: 'Rules', assist: 'Unity', workflows: 'Workflows' };
 function postPresence(body) { if (me && token && base) json('/api/presence', { method: 'POST', body: JSON.stringify({ ...body, device: DEVICE }) }).catch(() => {}); }
 function presenceTick() {
   if (!me) return;
   const idle = document.visibilityState === 'hidden' || Date.now() - lastInput > IDLE_MS;
-  const screen = ['menu', 'shell', 'room', 'board', 'cal', 'admin', 'notes', 'rules', 'assist', 'workflows'].find((id) => !$(id).hidden) || '';
+  const screen = ['menu', 'shell', 'room', 'board', 'cal', 'admin', 'notes', 'docs', 'rules', 'assist', 'workflows'].find((id) => !$(id).hidden) || '';
   const active = inputSince && Date.now() - sentActive >= 60000; // time accounting (plans/presence.md § 6): input since the last report, at most once a minute
   if (idle !== sentIdle || screen !== sentScreen || active) { sentIdle = idle; sentScreen = screen; const body = { screen, idle }; if (active) { body.active = true; inputSince = false; sentActive = Date.now(); } postPresence(body); }
 }
@@ -5541,7 +5609,7 @@ function openSettings(asPage) {
   for (const n of Object.keys(THEMES)) opt(n, n.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
   th.value = store.get('mills.theme') || '';
   $('setMsg').textContent = ''; $('settings').hidden = false; $('setNick').focus();
-  renderDevices(); if (typeof MACHINES !== 'undefined') MACHINES.render(); renderApiAccess(); renderAppCard(); renderForgejo(); renderMyProjects(); // the AI groups: AI Admin (web/aiadmin.js, T-379)
+  renderDevices(); if (typeof MACHINES !== 'undefined') MACHINES.render(); renderApiAccess(); renderAppCard(); renderForgejo(); renderMyProjects(); renderAway(); // the AI groups: AI Admin (web/aiadmin.js, T-379)
   PROFILE.open(); // the Profile tab (web/profile.js) opens first
   renderAbout();
 }
@@ -5580,6 +5648,26 @@ async function renderMyProjects(forgejo) {
   else if (d.forgejo) { const t = document.createElement('small'); t.textContent = d.forgejo.error || d.forgejo.note || ''; fr.append(t); for (const g of d.forgejo.repos || []) { const s = document.createElement('small'); s.textContent = g.name + (g.private ? ' (private)' : '') + (g.inArea ? ' (already in the area)' : ''); s.title = g.url; fr.append(s); } }
   box.append(fr, note);
   if (d.admin) { const t = document.createElement('small'); t.textContent = 'Deleted projects are moved to ' + d.trash + ' (nothing is erased).'; box.append(t); }
+}
+// ── Settings → Work → When you're away: the person's own away forecast (GET /api/activity/forecast), read-only ──
+// awayWords turns the answer { awayMs, absencesKnown, back: [{ horizonMin, p }] } into three lines (the check R713 runs it
+// in node on the hub's own answer): now, the chances (p null = not enough breaks that long yet), how much is learned.
+function awayWords(f) {
+  if (!f || typeof f.awayMs !== 'number') return { now: 'Nothing learned yet: no active minutes of yours so far.', odds: '', learned: '' };
+  const m = Math.floor(f.awayMs / 60000), n = f.absencesKnown || 0;
+  const dur = m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  const here = m < 2;
+  const now = here ? 'You are here now (active within the last 2 minutes).' : 'Away now for ' + dur + '.';
+  const parts = (f.back || []).map((b) => 'within ' + b.horizonMin + ' min: ' + (typeof b.p === 'number' ? Math.round(b.p * 100) + ' %' : 'not known yet'));
+  const odds = !n || !parts.length ? '' : (here ? 'If you stepped away now, the chance you are back ' : 'The chance you are back ') + parts.join(' · ');
+  const learned = n ? n + (n === 1 ? ' break' : ' breaks') + ' of 2 minutes or more learned (the last 90 days).' : 'No breaks learned yet: the chances fill in as you come and go.';
+  return { now, odds, learned };
+}
+async function renderAway() {
+  const box = $('awayBox'); if (!box) return;
+  let f; try { f = await json('/api/activity/forecast?horizonsMin=5,15,60'); } catch (e) { box.textContent = /not found|unknown endpoint|no such route/i.test(e.message) ? 'This hub does not learn your breaks yet.' : e.message; return; }
+  const w = awayWords(f); box.textContent = '';
+  for (const [t, tag] of [[w.now, 'div'], [w.odds, 'div'], [w.learned, 'small']]) if (t) { const d = document.createElement(tag); d.textContent = t; box.append(d); }
 }
 // ── Settings → My Forgejo: this person's own Forgejo token (the hub checks it and never sends it back) ──
 async function renderForgejo() {
@@ -6174,6 +6262,7 @@ async function renderDownloads() {
     for (const it of mine) row.append(mk(it));
     if (!mine.length && os !== 'your computer') { const n = document.createElement('div'); n.className = 'status'; n.textContent = 'No ' + os + ' build of this on the hub' + (os === 'macOS' || os === 'Android' ? ' (builds are for Windows and Linux)' : ' yet') + '.'; row.append(n); }
     if (mine.length || os !== 'your computer') sec.append(row);
+    if (group === 'native-host') sec.append(installCmdBox('ai-host', os));
     if (others.length) {
       const det = document.createElement('details'); det.open = !mine.length;
       const sm = document.createElement('summary'); sm.textContent = mine.length ? 'Other platforms' : 'Platforms available'; det.append(sm);
@@ -6200,6 +6289,41 @@ function dlReleasePlan(c, mine) {
       mine: files.filter((a) => a.platform === mine), others: files.filter((a) => a.platform !== mine), older: rel.slice(1) });
   }
   return out;
+}
+// One-command install / update: the hub makes a single-use install code for this person and product (10 minutes,
+// used up when the script finishes) and answers both commands; the one for this platform goes to the clipboard.
+function installCmdBox(product, os) {
+  const wrap = document.createElement('div'); wrap.className = 'dlInstall';
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost';
+  b.append(ic('copy', 'lead'), document.createTextNode('Copy install / update command'));
+  b.title = 'One command that installs this, or updates the one you have, with your VibeRoller sign-in: no files to download by hand';
+  const out = document.createElement('div'); out.className = 'status'; out.hidden = true;
+  const copy = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await json('/api/install/code', { method: 'POST', body: JSON.stringify({ product }) });
+      const c = (r && r.commands) || {};
+      out.textContent = ''; out.hidden = false;
+      const mineKey = os === 'Windows' ? 'windows' : 'linux';
+      for (const [k, name, where] of [['linux', 'Linux', 'a terminal'], ['windows', 'Windows', 'PowerShell or a Command Prompt']]) {
+        if (!c[k]) continue;
+        const row = document.createElement('div'); row.className = 'row';
+        const lab = document.createElement('span'); lab.textContent = name + ' (paste into ' + where + '):';
+        const code = document.createElement('code'); code.textContent = c[k]; code.style.userSelect = 'all'; code.style.wordBreak = 'break-all';
+        const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'ghost'; cb.textContent = 'Copy';
+        cb.onclick = async () => { cb.textContent = (await copy(c[k])) ? 'Copied' : 'Select it and copy'; };
+        row.append(lab, code, cb); out.append(row);
+      }
+      const copied = c[mineKey] ? await copy(c[mineKey]) : false;
+      const n = document.createElement('div');
+      n.textContent = (copied ? 'The ' + (mineKey === 'windows' ? 'Windows' : 'Linux') + ' command is on your clipboard. ' : '') + 'It works once, for ' + Math.round((r.expiresIn || 600) / 60) + ' minutes, and only on your own computer: do not share it.';
+      out.append(n);
+    } catch (e) { out.hidden = false; out.textContent = e.message; }
+    b.disabled = false;
+  };
+  wrap.append(b, out);
+  return wrap;
 }
 // Products (T-250): every product and version the team has released, through the hub (the hub holds the Forgejo token).
 // This person's platform first; kept apart from the app's own platform detection.
@@ -6260,6 +6384,7 @@ async function renderProducts(box, note) {
     for (const a of j.mine) row.append(fileBtn(j.product, j.latest, a));
     if (!j.mine.length) { const n = document.createElement('div'); n.className = 'status'; n.textContent = 'No ' + (mine || 'build for this platform') + (mine ? ' build of this version' : '') + (mine === 'macOS' || mine === 'Android' ? ' (builds are for Windows and Linux)' : '') + '.'; row.append(n); }
     card.append(row);
+    if (j.product.product === 'jcode-pgm' || j.product.product === 'jcode-pgm-desktop') card.append(installCmdBox(j.product.product, mine));
     if (j.others.length) {
       const det = document.createElement('details'); det.open = !j.mine.length;
       const sm = document.createElement('summary'); sm.textContent = j.mine.length ? 'Other platforms' : 'Platforms available'; det.append(sm);
@@ -6566,7 +6691,7 @@ $('adminClearChat').replaceWith(confirmButton('Clear chat history', () => adminC
 // (api() signs out then); any other failure keeps it and shows the sign-in page with what went wrong.
 // Never a black page: when no screen at all is showing and something failed (or opening takes over 20 s), the sign-in
 // form comes back and says what went wrong (the session is kept; it is also in the browser console).
-const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'rules', 'mcp', 'library', 'workflows'];
+const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows'];
 function nothingShown() { return SCREENS.every((id) => !$(id) || $(id).hidden); }
 function bootTrouble(msg) {
   if (!nothingShown()) return;
@@ -6602,6 +6727,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 <script src="siteadmin.js"></script>
 <script src="aiadmin.js"></script>
 <script src="notes.js"></script>
+<script src="docs.js"></script>
 <script src="rules.js"></script>
 <script src="mcp.js"></script>
 <script src="library.js"></script>

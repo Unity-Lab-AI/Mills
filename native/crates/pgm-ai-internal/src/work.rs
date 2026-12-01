@@ -280,6 +280,8 @@ impl Work {
     /// The session (not the first one) whose run is this host job, for the tools its MCP relay calls ("" = none / the first).
     pub fn session_of_job(&self, job: &str) -> String { if job.is_empty() { return String::new(); } self.runs.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, r)| r.remote == job).and_then(|(k, _)| k.split_once('#').map(|x| x.1.to_string())).unwrap_or_default() }
     pub fn any_busy(&self) -> bool { !self.runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() }
+    /// How many Work runs are going now and when the oldest started (ms): what a pending restart waits for.
+    pub fn runs_summary(&self) -> (usize, Option<u64>) { let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner()); (runs.len(), runs.values().map(|r| r.started).min()) }
     pub fn default_model_of(&self, a: &Account) -> String { self.default_model(a) }
     fn default_model(&self, a: &Account) -> String {
         let c = if a.dir == self.root { Value::Object(self.cfg.raw.clone()) } else { read_json(&a.dir.join("config.json")).unwrap_or(Value::Null) };
@@ -324,11 +326,27 @@ impl Work {
         c.1.clone()
     }
     pub fn projects_changed(&self) { self.projects.lock().unwrap_or_else(|e| e.into_inner()).0 = 0; }
-    fn model_ids(&self) -> Vec<String> { self.cfg.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default() }
+    /// The hub's Claude models: the configured ones and those an AI host discovered (ai_hosts::claude_models).
+    fn model_ids(&self, ai: &crate::ai_hosts::AiHosts) -> Vec<String> { ai.claude_model_ids() }
+    /// An Anthropic key's models as offered: one without a list of its own offers the hub's whole list, the discovered
+    /// models too; a list someone wrote stays as written. `defaultModels` (set when it is added or its list changed) says
+    /// which; a record from before it counts as having none when it holds only the hub's configured models (what it was
+    /// given then) or nothing.
+    fn live_models(&self, ai: &crate::ai_hosts::AiHosts, mut p: Value) -> Value {
+        if p["kind"] != json!("anthropic") { return p; }
+        let own: Vec<String> = p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let cfg: Vec<String> = self.cfg.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+        if p["defaultModels"].as_bool().unwrap_or_else(|| own.iter().all(|m| cfg.contains(m))) {
+            let mut all = ai.claude_model_ids();
+            for m in own { if !all.contains(&m) { all.push(m); } }
+            p["models"] = json!(all);
+        }
+        p
+    }
 
     // ---------- providers (bridge/providers.js, read here) ----------
     fn hub_claude(&self) -> bool { self.cfg.get("hubClaude") != Some(&json!(false)) }
-    fn host_entry(&self) -> Value { json!({ "id": "host", "kind": "host", "label": "Host Claude (default)", "owner": "", "shared": true, "models": self.model_ids() }) }
+    fn host_entry(&self, ai: &crate::ai_hosts::AiHosts) -> Value { json!({ "id": "host", "kind": "host", "label": "Host Claude (default)", "owner": "", "shared": true, "models": self.model_ids(ai) }) }
     /// bridge/providers.json; a custom endpoint (openai) or a Claude config folder on this machine (claude-cli) counts
     /// only while its owner is an admin (only admins with an AI host of their own may make one: openai.rs); an OpenRouter
     /// key always (anyone may add one, T-383: its address is fixed)
@@ -346,9 +364,9 @@ impl Work {
     /// An OpenRouter key the person may use: a team key, or one of their own (T-383: their keys are records like any).
     pub fn any_openrouter_key(&self, user: &str) -> Option<Value> { self.own_providers().into_iter().find(|p| p["kind"] == json!(crate::openrouter::KIND) && !s(p, "apiKey").is_empty() && (p["shared"] == json!(true) || p["owner"] == json!(user))) }
     pub fn provider_get(&self, ai: &crate::ai_hosts::AiHosts, id: &str, user: &str) -> Option<Value> {
-        if id.is_empty() || id == "host" { return if self.hub_claude() { Some(self.host_entry()) } else { None }; }
+        if id.is_empty() || id == "host" { return if self.hub_claude() { Some(self.host_entry(ai)) } else { None }; }
         if id.starts_with("h:") { return ai.provider(id, user); }
-        self.own_providers().into_iter().find(|p| p["id"] == json!(id)).filter(|p| user.is_empty() || p["shared"] == json!(true) || p["owner"] == json!(user))
+        self.own_providers().into_iter().find(|p| p["id"] == json!(id)).filter(|p| user.is_empty() || p["shared"] == json!(true) || p["owner"] == json!(user)).map(|p| self.live_models(ai, p))
     }
     /// Config defaultProvider "host:<user>" → that person's online Claude host, else this hub's own Claude, else the
     /// first Claude a host offers them.
@@ -358,7 +376,7 @@ impl Work {
         if let Some(w) = self.default_setting().strip_prefix("host:") {
             if let Some(p) = claudes.iter().filter(|x| x["owner"] == json!(w)).find(usable).or_else(|| claudes.iter().find(|x| x["owner"] == json!(w))) { return Some(p.clone()); }
         }
-        if self.hub_claude() { return Some(self.host_entry()); }
+        if self.hub_claude() { return Some(self.host_entry(ai)); }
         claudes.iter().find(usable).or(claudes.first()).cloned()
     }
     /// The default AI as set ("" = the built-in order, "host:<owner>").
@@ -505,6 +523,7 @@ impl Work {
         if self.forgejo_rec(u).map(|r| !s(&r, "token").is_empty()).unwrap_or(false) { parts.push(format!("Forgejo ({}): {name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).", self.forgejo_url())); }
         parts.push("Reverse engineering: re_start gives you a throw-away container with REA and the RE tools; its answer says what to call next. Stop it with re_stop when done.".into());
         parts.push("Team notes (markdown files in folders, shared by everyone): notes_list (with a search), notes_read, notes_write (path like \"plans/next-week.md\"; whole text), notes_delete (only when asked). Good for plans, meeting notes, decisions, how-tos.".into());
+        parts.push("The docs wiki (every project's documentation, in the PsyGraphMedia-Vault under Projects/<P>/docs/; the Docs tile on the homepage): docs_list (the wikis, a project's pages, or changes since a version), docs_read (gives the page's rev), docs_search, docs_write (whole text; pass the rev you read as base, none for a new page; a stale base is refused with the current text), docs_delete, docs_history, docs_restore. Each change is a vault commit by you; mirrored and generated pages are read-only. Document what you change.".into());
         parts.push(format!("Rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): the team laws, this project's rules and {name}'s own rules in this prompt come from there, each with its id ([R-…]). rules_list / rules_read show them (with their history), and the open proposals. When {name} asks you to remember something, sets a rule, corrects how you work, or you learn something the team should keep (a fact, a how-to), propose it with rules_propose (action add / change / remove; kind rule or knowledge; scope team, project or person; a one-line title, the text, why). {name} gets an approve pop-up and may switch its scope; it applies only once a person approves it. Never keep rules in a private memory or a file of your own: nobody else would see them. The rules are in this prompt whole; knowledge is listed by id and title (an index), and the pieces that matter for a message come with it, looked up by VibeRoller (\"[Knowledge looked up for this message …]\": the team's knowledge, the PsyGraphMedia-Vault, the team notes). knowledge_search looks for more in all three, knowledge_read gives a whole document by its id; look things up before you guess."));
         parts.push(format!("The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as \"{name} · Claude\", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about."));
         parts.push(agents_rules(name));
@@ -538,6 +557,8 @@ impl Work {
         let mut env = json!({ "MILLS_BRIDGE": format!("http://127.0.0.1:{}", self.cfg.port), "MILLS_INTERNAL": run_secret, "MILLS_USER": a.display, "MILLS_ACCOUNT": a.username });
         let planner = sessions::is_planner(a, &sx.sid);
         if !sx.primary || planner { env["MILLS_SESSION"] = json!(sx.sid); } // its PC tools reach the page of THIS session's run (and the relay knows a planner session)
+        // item 11: with tool output shaped on the relay, the team tool context_fetch brings a stashed output back
+        if crate::relay_shape::enabled(self.cfg.get("work"), self.cfg.get("instance")) { env["MILLS_CONTEXT_FETCH"] = json!("1"); }
         let srv = |js: &str| json!({ "command": node, "args": [std::path::absolute(self.root.join(js)).unwrap_or_default().display().to_string()], "env": env });
         // a planner session (T-275) has no PC tools at all: it plans, it does not build
         if planner { return json!({ "mcpServers": { "board": srv("board-mcp.js"), "team": srv("team-mcp.js") } }); }
@@ -1271,6 +1292,10 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
             let project = sessions::resolve(&a, &s(b, "session")).and_then(|sx| w.session_wt(&a, &sx).ok()).map(|wd| wd.project).unwrap_or_default();
             return hub.knowledge_tool(&name, &args, &a, &project);
         }
+        if name.starts_with("docs_") { // T-423: the docs wiki in the vault, as "<person> · Claude"
+            let project = sessions::resolve(&a, &s(b, "session")).and_then(|sx| w.session_wt(&a, &sx).ok()).map(|wd| wd.project).unwrap_or_default();
+            return hub.docs_tool(&name, &args, &a, &project).await;
+        }
         match name.as_str() {
             "ask_user" => return w.ask(&a, b, &args).await, // T-245: a question series for the person of the run
             "plan_draft" => return w.plan_draft(&a, b, &args).await, // T-279: the planner's draft; the hub writes it once the person approved
@@ -1295,6 +1320,15 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
                 if let Some(e) = r["error"].as_str() { return json!({ "ok": false, "error": e }); }
                 let mut r = r; r["project"] = json!(project); r["worktree"] = json!(wd.dir.display().to_string());
                 return json!({ "ok": true, "result": r });
+            }
+            // item 11 (5.87.0 review): lines of a tool output the relay shaped and stashed (relay_shape), by its handle
+            "context_fetch" => {
+                let id = s(&args, "id");
+                let n = |k: &str, alt: &str| args[k].as_u64().or(args[alt].as_u64()).map(|x| x as usize);
+                let from = n("from_line", "from").unwrap_or(1);
+                let to = n("to_line", "to").unwrap_or(from + 199);
+                let dir = a.dir.join("context-stash");
+                return match crate::relay_shape::fetch(&dir, &id, from, to) { Some(v) => json!({ "ok": true, "result": v }), None => json!({ "ok": false, "error": format!("No stashed output {id}.") }) };
             }
             "my_providers" => {
                 let st = w.state(&a);
@@ -1370,8 +1404,9 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
 /// Everything a person may pick (bridge/providers.js list): this hub's Claude, the own / shared ones, the hosts'.
 pub fn providers_list(hub: &dyn AiHub, user: &str) -> Vec<Value> {
     let w = hub.work();
-    let mut out = vec![]; if w.hub_claude() { out.push(w.host_entry()); }
+    let mut out = vec![]; if w.hub_claude() { out.push(w.host_entry(hub.ai())); }
     for p in w.own_providers() { if p["shared"] == json!(true) || p["owner"] == json!(user) {
+        let p = w.live_models(hub.ai(), p);
         let mut v = json!({ "id": p["id"], "kind": p["kind"], "label": p["label"], "owner": p["owner"], "shared": p["shared"] == json!(true), "models": if p["models"].is_array() { p["models"].clone() } else { json!([]) }, "hasKey": !s(&p, "apiKey").is_empty(), "createdAt": p["createdAt"] });
         for k in ["baseUrl", "configDir"] { if !s(&p, k).is_empty() { v[k] = p[k].clone(); } }
         if p["kind"] == json!(crate::openrouter::KIND) {
@@ -1550,7 +1585,7 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let Some(prov) = prov else { return Some(answer(400, json!({ "error": "Unknown provider." }))) };
             if Work::harness_of(&prov).is_none() { return Some(answer(400, json!({ "error": "That provider cannot run Work: it is neither Claude Code nor Jcode PGM. Use it for the API or the Unity section instead." }))); }
             if let Some(why) = crate::openrouter::work_off(&**hub, &prov) { return Some(answer(400, json!({ "error": why, "workOff": true }))); } // OpenRouter without Jcode PGM on this server
-            let ids: Vec<String> = if prov["kind"] == json!("host") { w.model_ids() } else { prov["models"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+            let ids: Vec<String> = if prov["kind"] == json!("host") { w.model_ids(ai) } else { prov["models"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
             let Some(model) = b["model"].as_str().map(String::from) else { return Some(answer(400, json!({ "error": "Unknown model." }))) };
             // a jcode provider without a model list takes any model id (jcode resolves it; empty = jcode's default)
             let open = prov["kind"] == json!(crate::jcode::KIND) && ids.is_empty();
@@ -1840,11 +1875,28 @@ async fn llm_via(hub: &Arc<dyn AiHub>, r: &Req, tok: &str, sub: &str) -> Resp {
     let Some((account, host, prov, exp)) = ent.filter(|e| e.3 > now_ms() && r.peer.ip().is_loopback() && !outside) else { return answer(401, json!({ "type": "error", "error": { "type": "authentication_error", "message": "Unknown relay." } })) };
     let _ = exp;
     let path = if r.query.is_empty() { sub.to_string() } else { format!("{sub}?{}", r.query) };
-    let headers: Vec<(String, String)> = r.headers.iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
+    let mut headers: Vec<(String, String)> = r.headers.iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
     let t0 = std::time::Instant::now();
     let via = if r.header(RELAY_HEADER).is_some() { "headroom" } else { "direct" };
+    // item 11 (5.87.0 review): the newest tool results shaped on the way out, as Jcode PGM shapes them (relay_shape: once,
+    // the first time a block is seen, the same bytes on every resend; config work.shapeToolOutput, on for dev by default).
+    // The path is not touched: the host relay's allow-list decides what may pass, as before.
+    let mut body = r.body.to_vec();
+    if r.method.as_str() == "POST" && (sub == "/v1/messages" || sub == "/v1/messages/count_tokens") && crate::relay_shape::enabled(hub.cfg().get("work"), hub.cfg().get("instance")) {
+        if let Some(acct) = hub.account(&account) {
+            let dir = acct.dir.join("context-stash");
+            let raw = std::mem::take(&mut body);
+            let (shaped, st) = tokio::task::spawn_blocking({ let raw = raw.clone(); move || crate::relay_shape::apply(&dir, &raw) }).await.unwrap_or_default();
+            if st.blocks > 0 {
+                let model = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v["model"].as_str().map(String::from)).unwrap_or_default();
+                if sub == "/v1/messages" { hub.ai().usage.note_shaping(&account, &model, &st); }
+                pgm_core_internal::obs::count("vr_relay_shaped_blocks", &[("via", via)]);
+            }
+            body = match shaped { Some(b) => { headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length")); b } None => raw };
+        }
+    }
     // a host live lends (the dev hub, T-335) is reached through live, for the run's own account
-    let out = hub.ai().login_fetch_for(&account, "work", &host, &prov, &path, r.method.as_str(), headers, r.body.to_vec()).await;
+    let out = hub.ai().login_fetch_for(&account, "work", &host, &prov, &path, r.method.as_str(), headers, body).await;
     let st = match &out { Ok(rel) => rel.status, Err(e) => if e.status == 0 { 503 } else { e.status } };
     pgm_core_internal::obs::count("vr_relay_calls", &[("status", &st.to_string()), ("via", via)]);
     pgm_core_internal::obs::observe_ms("vr_relay", &[("via", via)], t0.elapsed().as_secs_f64() * 1000.0);
@@ -1943,6 +1995,8 @@ pub fn planner_refusal(which: &str, name: &str, args: &Value) -> String {
     match (which, name) {
         ("pc", _) => format!("Planner mode: PC tools are not available (this session only plans; {name} refused)."),
         ("team", "notes_delete" | "team_channel_create" | "team_group_create") => format!("Planner mode: {name} is not available to a planner session."),
+        // T-423: a planner reads the docs wiki (docs_list, docs_read, docs_history, docs_search) and changes none of it
+        ("team", "docs_write" | "docs_delete" | "docs_restore") => format!("Planner mode: {name} is not available to a planner session (it reads the docs, it does not change them)."),
         // T-297: a planner may ask other agents, but hands off nothing (the hub writes the approved plan's tasks)
         ("team", "agent_handoff") => "Planner mode: agent_handoff is not available to a planner session (owners come from the approved plan).".into(),
         ("team", "re_start" | "re_exec" | "re_put" | "re_stop" | "re_call" | "re_tools" | "re_skill") => format!("Planner mode: {name} is not available to a planner session (RE containers run code; a planner only plans)."),
@@ -2236,6 +2290,8 @@ mod tests {
         for bad in ["x.md", "notes/plans/x.md", "plans/../x.md", "plans/", "../plans/x.md", "/etc/x", "plans\\..\\x.md"] { assert!(!w(bad).is_empty(), "{bad}"); }
         assert!(!planner_refusal("pc", "write", &json!({})).is_empty());
         assert!(!planner_refusal("team", "notes_delete", &json!({})).is_empty());
+        for t in ["docs_write", "docs_delete", "docs_restore"] { assert!(!planner_refusal("team", t, &json!({})).is_empty(), "{t}"); }
+        for t in ["docs_list", "docs_read", "docs_history", "docs_search"] { assert!(planner_refusal("team", t, &json!({})).is_empty(), "{t}"); }
         assert!(planner_refusal("board", "task_create", &json!({})).contains("Use plan_draft: the person approves the plan first") && planner_refusal("board", "task_move", &json!({})).contains("plan_draft") && planner_refusal("board", "task_get", &json!({})).is_empty() && planner_refusal("board", "board_list", &json!({})).is_empty() && planner_refusal("team", "plan_draft", &json!({})).is_empty() && planner_refusal("team", "ask_user", &json!({})).is_empty() && planner_refusal("team", "team_say", &json!({})).is_empty());
         let t = planner_allowed_tools(&["Edit".into(), "Write".into(), "Bash(node x:*)".into(), "WebFetch".into(), "mcp__pc__write".into()]);
         assert!(t.contains(&"Read".into()) && t.contains(&"WebFetch".into()) && t.contains(&"Bash(git log:*)".into()));

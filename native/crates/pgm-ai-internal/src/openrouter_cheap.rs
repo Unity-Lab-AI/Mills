@@ -174,6 +174,53 @@ pub fn note_failure(model: &str, status: u16, body: &[u8]) -> Vec<String> {
     routes
 }
 
+/// An auto-cheap answer of `model` came: `first` is the endpoint the request named first (its `provider.order[0]` as
+/// sent), `served` the provider OpenRouter says answered it (`provider` in the answer). Served by the first one: it
+/// answered (its skips are forgotten). Served by another: the first was skipped (OpenRouter passed over it: throttled
+/// or down for us), and three skips within 10 minutes back it off like a failure (`costroute::Breaker::skipped`, as
+/// the Jcode PGM Server's backoff.rs does). Returns until when the first one backs off when this made it a strike.
+pub fn note_served(model: &str, first: &str, served: &str) -> Option<u64> {
+    let served_key = costroute::provider_key(served);
+    if first.is_empty() || served_key.is_empty() { return None; }
+    let picks: Vec<(String, String)> = held().get(model).map(|h| h.picks.iter().map(|p| (p.route.clone(), costroute::provider_key(&p.provider))).collect()).unwrap_or_default();
+    // the first endpoint's provider: as chosen (its display name), else its route's own first part
+    let first_key = picks.iter().find(|(r, _)| r == first).map(|(_, k)| k.clone()).unwrap_or_else(|| costroute::provider_key(first));
+    let now = pgm_core_internal::now_ms();
+    let mut b = breaker();
+    for (r, _) in picks.iter().filter(|(_, k)| *k == served_key) { b.answered(r); }
+    if first_key == served_key { b.answered(first); return None; }
+    let until = b.skipped(first, now);
+    if let Some(u) = until { eprintln!("[vr-auto-cheap] {model}: {first} was passed over 3 times in 10 min ({served} answered); it goes last for {} min", u.saturating_sub(now) / 60_000); }
+    until
+}
+
+/// The watch on one auto-cheap answer (T-449): the answer's bytes go through [`Served::push`] as they are read (a
+/// `chat.completion` or its stream's chunks, each of which names the `provider`), and the first provider named is noted
+/// once ([`note_served`]). A whole JSON answer is read at the end ([`Served::finish`], or when the watch is dropped).
+pub struct Served { model: String, first: String, sse: crate::xlate::SseData, whole: Vec<u8>, done: bool }
+impl Served {
+    pub fn new(model: &str, first: &str) -> Served { Served { model: model.into(), first: first.into(), sse: Default::default(), whole: Vec::new(), done: false } }
+    /// The endpoint the request named first.
+    pub fn first(&self) -> &str { &self.first }
+    pub fn push(&mut self, c: &[u8]) {
+        if self.done { return; }
+        for d in self.sse.push(c) { if let Ok(j) = serde_json::from_str::<Value>(&d) { if self.take(&j) { return; } } }
+        if self.whole.len() + c.len() <= 4 << 20 { self.whole.extend_from_slice(c); } else { self.whole.clear(); }
+    }
+    pub fn finish(&mut self) {
+        if self.done { return; }
+        if let Ok(j) = serde_json::from_slice::<Value>(&self.whole) { self.take(&j); }
+        self.done = true; self.whole = Vec::new();
+    }
+    fn take(&mut self, j: &Value) -> bool {
+        let Some(p) = j["provider"].as_str().filter(|p| !p.trim().is_empty()) else { return false };
+        note_served(&self.model, &self.first, p);
+        self.done = true; self.whole = Vec::new();
+        true
+    }
+}
+impl Drop for Served { fn drop(&mut self) { self.finish(); } }
+
 /// Make sure a model has a choice no older than [`REFRESH`] before a request goes: works it out on the first use (and waits
 /// for it), and again on the first use after it went stale (one refresh at a time; the rest use the last choice). Err = the
 /// plain reason nothing can be sent (no green endpoint, or OpenRouter unreadable and no earlier choice).
@@ -324,5 +371,62 @@ mod tests {
         assert_eq!(note_failure("m/throttle", 429, br#"{"error":{"code":429,"metadata":{"provider_name":"tenstorrent"}}}"#), vec!["t/a".to_string()]);
         assert_eq!(order_for("m/throttle").unwrap(), vec!["p/b", "t/a"]);
         assert!(!keep_session("m/throttle", "t/a", &json!({ "messages": [] })), "a session on a throttling endpoint does not stay");
+    }
+
+    /// T-449: an answer that came from another provider than the one the request named first is a skip of that one;
+    /// three within 10 minutes and it goes last, as a failure would make it. Served by the first one: nothing changes,
+    /// and its earlier skips are forgotten.
+    #[test]
+    fn an_endpoint_passed_over_three_times_goes_last() {
+        hold_for_test("m/skip", vec![Pick::plain("sk-a/fp8", "Skip A", 1.0, 1.0), Pick::plain("sk-b/fp4", "Skip B", 1.1, 1.1), Pick::plain("sk-c", "Skip C", 1.2, 1.2)], Duration::ZERO);
+        assert_eq!(note_served("m/skip", "sk-a/fp8", "Skip A"), None, "served by the first: an answer");
+        assert_eq!(note_served("m/skip", "sk-a/fp8", "Skip B"), None);
+        assert_eq!(note_served("m/skip", "sk-a/fp8", "skip-b"), None, "two skips are not a strike");
+        assert_eq!(order_for("m/skip").unwrap(), vec!["sk-a/fp8", "sk-b/fp4", "sk-c"]);
+        assert!(note_served("m/skip", "sk-a/fp8", "Skip C").is_some(), "the third within 10 minutes is");
+        assert_eq!(order_for("m/skip").unwrap(), vec!["sk-b/fp4", "sk-c", "sk-a/fp8"]);
+        // an answer forgets the skips: two more and one answer, then two more, never three in a row
+        for _ in 0..2 { assert_eq!(note_served("m/skip", "sk-b/fp4", "Skip C"), None); }
+        assert_eq!(note_served("m/skip", "sk-b/fp4", "Skip B"), None);
+        for _ in 0..2 { assert_eq!(note_served("m/skip", "sk-b/fp4", "Skip C"), None); }
+        assert_eq!(order_for("m/skip").unwrap()[0], "sk-b/fp4");
+        assert_eq!(note_served("m/skip", "", "Skip C"), None, "no first known: nothing counted");
+        assert_eq!(note_served("m/skip", "sk-b/fp4", ""), None, "no provider named: nothing counted");
+    }
+
+    /// The watch reads who served an answer from a stream's chunks (however they are cut) or a whole chat.completion
+    /// (when it ends or is dropped), and counts it once.
+    #[test]
+    fn the_watch_reads_the_provider_from_a_stream_or_a_whole_answer() {
+        hold_for_test("m/watch", vec![Pick::plain("wa-a/fp8", "Watch A", 1.0, 1.0), Pick::plain("wa-b", "Watch B", 1.1, 1.1)], Duration::ZERO);
+        let chunk = |p: &str| format!("data: {}\n\n", json!({ "id": "gen-1", "provider": p, "model": "m/watch", "choices": [{ "delta": { "content": "hi" } }] }));
+        for _ in 0..3 {
+            let mut w = Served::new("m/watch", "wa-a/fp8");
+            let s = format!(": OPENROUTER PROCESSING\n\n{}{}data: [DONE]\n\n", chunk("Watch B"), chunk("Watch A"));
+            let (x, y) = s.as_bytes().split_at(40);
+            w.push(x); w.push(y); w.finish();
+        }
+        assert_eq!(order_for("m/watch").unwrap(), vec!["wa-b", "wa-a/fp8"], "three streams served by B: A, first each time, goes last (each counted once, by its first chunk)");
+        hold_for_test("m/watch2", vec![Pick::plain("wb-a", "WB A", 1.0, 1.0), Pick::plain("wb-b", "WB B", 1.1, 1.1)], Duration::ZERO);
+        let whole = serde_json::to_vec(&json!({ "id": "gen-2", "provider": "WB B", "object": "chat.completion", "choices": [{ "message": { "content": "ok" } }] })).unwrap();
+        for _ in 0..3 { let mut w = Served::new("m/watch2", "wb-a"); let (x, y) = whole.split_at(10); w.push(x); w.push(y); drop(w); }
+        assert_eq!(order_for("m/watch2").unwrap(), vec!["wb-b", "wb-a"], "a whole answer is read when the watch is dropped");
+    }
+
+    /// The watch is only for an auto-cheap request whose order sent has a first endpoint, and that is the order really
+    /// sent: a session pinned to another green endpoint names that one first.
+    #[test]
+    fn the_watch_uses_the_order_actually_sent() {
+        let mut was = Pick::plain("ws-was", "WS Was", 1.1, 1.1);
+        was.prices = Prices { input: 1.1, output: 1.1, read: Some(0.1), write: None, caches: true };
+        hold_for_test("m/sent", vec![Pick { prices: Prices { input: 1.0, output: 1.0, read: Some(0.09), write: None, caches: true }, ..Pick::plain("ws-now", "WS Now", 1.0, 1.0) }, was], Duration::ZERO);
+        let p = json!({ "kind": "openrouter", "pairs": [{ "id": "or/auto", "model": "m/sent", "route": "vr-auto-cheap" }] });
+        let long = json!([{ "role": "user", "content": "x".repeat(400_000) }, { "role": "assistant", "content": "ok" }, { "role": "user", "content": "go on" }]);
+        let pinned = crate::openrouter::shaped(&p, &serde_json::to_vec(&json!({ "model": "or/auto", "messages": long, "provider": { "order": ["ws-was"] } })).unwrap());
+        assert_eq!(crate::openrouter::served_watch(Some("m/sent"), &pinned).map(|w| w.first().to_string()), Some("ws-was".into()), "the session's pin went first");
+        let fresh = crate::openrouter::shaped(&p, &serde_json::to_vec(&json!({ "model": "or/auto", "messages": [{ "role": "user", "content": "hi" }] })).unwrap());
+        assert_eq!(crate::openrouter::served_watch(Some("m/sent"), &fresh).map(|w| w.first().to_string()), Some("ws-now".into()));
+        assert!(crate::openrouter::served_watch(None, &fresh).is_none(), "not an auto-cheap entry");
+        assert!(crate::openrouter::served_watch(Some("m/sent"), &json!({ "provider": { "zdr": true, "sort": "price" } })).is_none(), "no order sent: nothing guessed");
     }
 }
