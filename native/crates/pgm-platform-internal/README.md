@@ -9,6 +9,9 @@ The machine, the same on Windows and Linux. Names, texts and paths come in as pa
   `set_boot("service" | "sign-in" | "user" | "off")`, `start`, `stop`, `remove_windows_service`
   (Windows service with restart-on-failure and start / stop for signed-in users; Windows Run key; systemd system or
   user unit)
+- `launcher`: `answers(port, path, timeout)` (a local `GET` answered 200, std only), `wait_answers`, `port_in(files)`
+  (the first `"port": n`), `PidFile` (`write_mine`, `running`: only while that pid still runs the same program,
+  `remove_mine`), `stop(pid, within)` (SIGTERM / taskkill of its tree, then waits), `exe_dir`
 - `winsvc` (Windows): `dispatch(name, body, fallback)`: run inside the Service Control Manager
 
 ## Use it in another project

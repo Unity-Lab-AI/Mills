@@ -4,8 +4,11 @@
 //! - [`update`]: a program updating itself: verify a signed manifest, swap its own binary in (the old one kept), a
 //!   self-test of the new one, roll back
 //! - [`zip`]: a small zip writer for download packages
+//! - [`datamove`]: a program's data moved to another machine as one .tar.gz (pack, check: data only, unpack, group
+//!   rights), the same on Windows and Linux without a tar program
 //! - [`version`]: what a checkout runs (version + commit) and a build name read once at start
 
+pub mod datamove;
 pub mod releases;
 pub mod update;
 pub mod version;

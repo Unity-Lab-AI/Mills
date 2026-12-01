@@ -8,6 +8,10 @@ Shipping programs.
   `.old`), `selftest`, `roll_back`, `self_paths`, `newer`, `ed25519_sign` / `ed25519_ok` / `ed25519_new`,
   `RELEASE_PUBKEY` (built in with VR_RELEASE_PUBKEY)
 - `zip`: `zip(&[Entry])`, `e`, `crlf`
+- `datamove`: `DataSet::new(paths, skip_endings)` (`holds`), `pack(root, set, out)` → `Packed` (paths, files, links
+  left out), `list(archive)`, `foreign(entries, set)` (every entry that is not data, with why), `unpack(archive, dest,
+  set)` (checks first, writes nothing when it refuses; nothing readable by others on Unix), `clean(name)`,
+  `share_with_group(path)` (Unix `chmod -R u+rwX,g+rwX,o-rwx`)
 - `version`: `release_of(checkout)` → (version, commit); `Build` (read once at start: `get` → (build name, modules),
   `commit`)
 
