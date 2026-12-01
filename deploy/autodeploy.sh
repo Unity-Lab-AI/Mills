@@ -62,7 +62,15 @@ if [ -f "$ST/pending" ]; then
   fi
   answers && FAILS=0 || FAILS=$((FAILS + 1))
   if [ -f bridge/.restart ] && [ "$FAILS" -lt 3 ]; then # the hub has not restarted yet: it waits for replies in progress
-    [ $((NOW - SINCE)) -gt 21600 ] && say "still waiting for the hub to restart onto $(short "$NEW") (a reply has been in progress for hours?)"
+    # every 10 minutes of waiting the log says how long and for how many runs (the hub's /api/status restartPending).
+    # It is never forced: a Work run's Claude Code and the page's stream live in the hub's process, and a run cut between
+    # turns could not be resumed safely (see restart_pending in native/crates/vr-hub/src/modules/site.rs).
+    SAID=$(cat "$ST/restart-wait-said" 2>/dev/null || echo 0)
+    if [ $((NOW - SINCE)) -ge 600 ] && [ $((NOW - SAID)) -ge 600 ]; then
+      WAITN=$(curl -fsS -m 5 "http://127.0.0.1:$PORT/api/status" 2>/dev/null | sed -n 's/.*"restartPending":{[^}]*"waitingFor":\([0-9]*\).*/\1/p')
+      say "still waiting for the hub to restart onto $(short "$NEW"): restart pending for $(( (NOW - SINCE) / 60 )) min, waiting for ${WAITN:-?} run(s) in progress (it restarts as soon as none is)"
+      echo "$NOW" > "$ST/restart-wait-said"
+    fi
     echo "$NEW $OLD $SINCE 0 $FAILS" > "$ST/pending"; exit 0
   fi
   [ "$RESTARTED" = 0 ] && RESTARTED=$NOW

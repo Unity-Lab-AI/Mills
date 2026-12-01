@@ -5432,6 +5432,24 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.run && seen.liveCount > 2 && seen.restarted && seen.back.run && seen.back.busy === false && seen.back.journal && seen.sameEvents && seen.fromMid && seen.otherCannot && seen.userLine && seen.noPcTool && seen.ownJournal && seen.del === 200 && seen.goneWithIt,
       JSON.stringify(seen));
   } else skip('R501', 'Work runs journalled, shown again after a restart', 'the Rust hub\'s: --rust-hub runs it');
+  if (RUST_HUB) { // R712: a restart asked for while a Work run goes says what it waits for in /api/status, then happens
+    const s712 = {};
+    const idle = (await call('/api/status')).data; s712.idleNone = idle.restartPending === undefined;
+    const slow712 = chat(U, 'SLOW r712 hold the restart', { fresh: true }); await sleep(900);
+    const pid0 = (await call('/api/status')).data.pid;
+    fs.writeFileSync(path.join(SB, '.restart'), new Date().toISOString() + '\n');
+    await sleep(700);
+    const mid = (await call('/api/status')).data; s712.mid = mid.restartPending; s712.samePid = mid.pid === pid0;
+    const done712 = await slow712; s712.answered = /r712/.test(texts(done712.events));
+    let pid1 = pid0; for (let i = 0; i < 80 && (pid1 === pid0 || !pid1); i++) { await sleep(250); pid1 = (await call('/api/status')).data.pid; }
+    s712.restarted = !!pid1 && pid1 !== pid0;
+    s712.after = (await call('/api/status')).data.restartPending;
+    const p = s712.mid || {};
+    check('R712', 'a graceful restart that waits for a Work run in progress says so in /api/status (restartPending: since when, waiting for how many runs, since when the oldest runs), never cuts the run (it answers in full), restarts once it is done, and the field is gone again afterwards (and absent when no restart is asked for)',
+      s712.idleNone && s712.samePid && p.waitingFor >= 1 && p.runs >= 1 && typeof p.oldestRunSince === 'number' && p.oldestRunSince <= Date.now() && /^\d{4}-\d\d-\d\dT/.test(p.since || '') && Array.isArray(p.others)
+      && s712.answered && s712.restarted && s712.after === undefined,
+      JSON.stringify(s712).slice(0, 500));
+  } else skip('R712', 'a pending restart says what it waits for', 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R502 (5.38.0, T-331 § 4): logs, metrics, traces, driven over HTTP
     const seen = {};
     const st = await fetch(H + '/api/status'); seen.requestId = /^[0-9a-f]{16}$/.test(st.headers.get('x-request-id') || '');
@@ -7487,6 +7505,39 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       (!runnable || (out.deployed && out.snapshot && out.verified && out.waited && out.rolledBack && out.dataKept && out.notRetried && out.fixDeployed && out.parseRefused))
       && /VR_AUTODEPLOY_COPY=1 exec sh/.test(ad) && /commit: RUNNING_COMMIT/.test(srv151) && /\.rolled-back/.test(srv151) && /process\.on\('uncaughtException'/.test(srv151),
       runnable ? JSON.stringify(out) : 'sh / curl not available: source checks only');
+  }
+
+  // R711: a deploy whose restart waits for long runs says so in the auto-deploy log every 10 minutes, with how long and
+  // for how many runs (the hub's /api/status restartPending); the restart itself is never forced
+  {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-restartwait-')), app = path.join(tmp, 'app'), st = path.join(tmp, 'deploy-state');
+    const runnable = !WIN && !spawnSync('sh', ['-c', 'true']).error && !spawnSync('curl', ['--version']).error;
+    const port = await freePort(47720), out = {};
+    const fake = spawn(process.execPath, ['-e', `require('http').createServer((q, s) => s.end(JSON.stringify({ ok: true, hub: true, commit: 'aaaaaaa', busy: true, restartPending: { since: '2026-12-01T10:00:00Z', sinceMs: 1, waitingFor: 2, runs: 2, oldestRunSince: 5, others: [] } }))).listen(${port}, '127.0.0.1')`], { stdio: 'ignore' });
+    try {
+      if (!runnable) throw new Error('skip');
+      for (const d of ['bridge', 'deploy']) fs.mkdirSync(path.join(app, d), { recursive: true });
+      fs.mkdirSync(st);
+      fs.copyFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), path.join(app, 'deploy', 'autodeploy.sh'));
+      fs.writeFileSync(path.join(app, 'bridge', 'config.json'), JSON.stringify({ port }) + '\n'); fs.writeFileSync(path.join(app, 'versions.json'), '{ "project": "1.0.0" }\n');
+      fs.writeFileSync(path.join(app, 'bridge', '.restart'), '2026-12-01T10:00:00Z\n');
+      const now = () => Math.floor(Date.now() / 1000);
+      const run = () => spawnSync('sh', [path.join(app, 'deploy', 'autodeploy.sh'), app], { encoding: 'utf8' }).stdout || '';
+      await sleep(400); // the stand-in is listening
+      fs.writeFileSync(path.join(st, 'pending'), `bbbbbbbbbb aaaaaaa ${now() - 120} 0 0\n`);
+      out.early = run(); // 2 minutes: nothing said yet
+      fs.writeFileSync(path.join(st, 'pending'), `bbbbbbbbbb aaaaaaa ${now() - 25 * 60} 0 0\n`);
+      out.first = run(); out.again = run(); // 25 minutes: said once, not again on the next minute's run
+      fs.writeFileSync(path.join(st, 'restart-wait-said'), String(now() - 11 * 60));
+      out.later = run(); // 10 more minutes: said again
+      out.stillPending = fs.readFileSync(path.join(st, 'pending'), 'utf8').startsWith('bbbbbbbbbb') && fs.existsSync(path.join(app, 'bridge', '.restart'));
+    } catch (e) { if (e.message !== 'skip') out.error = e.message; }
+    finally { fake.kill(); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
+    const said = (t) => /still waiting for the hub to restart onto bbbbbbb: restart pending for \d+ min, waiting for 2 run\(s\) in progress/.test(t || '');
+    if (runnable) check('R711', 'a deploy whose graceful restart waits for replies in progress says so in the auto-deploy log every 10 minutes: how long the restart has been pending and for how many runs (from the hub\'s /api/status restartPending), not in the first 10 minutes and not on every minute\'s run; the restart is never forced (the deploy stays pending, bridge/.restart stays)',
+      !said(out.early) && said(out.first) && /restart pending for 2[45] min/.test(out.first) && !said(out.again) && said(out.later) && out.stillPending === true,
+      JSON.stringify(out).slice(0, 600));
+    else skip('R711', 'the auto-deploy log says what a pending restart waits for', 'needs sh and curl (not on Windows)');
   }
 
   // Host-set owners + co-owners (bridge/server-owners.json), applied once at start; the Mills server's named owner.

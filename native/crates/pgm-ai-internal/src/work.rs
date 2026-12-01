@@ -280,6 +280,8 @@ impl Work {
     /// The session (not the first one) whose run is this host job, for the tools its MCP relay calls ("" = none / the first).
     pub fn session_of_job(&self, job: &str) -> String { if job.is_empty() { return String::new(); } self.runs.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, r)| r.remote == job).and_then(|(k, _)| k.split_once('#').map(|x| x.1.to_string())).unwrap_or_default() }
     pub fn any_busy(&self) -> bool { !self.runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() }
+    /// How many Work runs are going now and when the oldest started (ms): what a pending restart waits for.
+    pub fn runs_summary(&self) -> (usize, Option<u64>) { let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner()); (runs.len(), runs.values().map(|r| r.started).min()) }
     pub fn default_model_of(&self, a: &Account) -> String { self.default_model(a) }
     fn default_model(&self, a: &Account) -> String {
         let c = if a.dir == self.root { Value::Object(self.cfg.raw.clone()) } else { read_json(&a.dir.join("config.json")).unwrap_or(Value::Null) };
