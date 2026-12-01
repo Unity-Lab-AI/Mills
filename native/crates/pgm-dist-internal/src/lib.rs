@@ -5,8 +5,11 @@
 //!   self-test of the new one, roll back
 //! - [`zip`]: a small zip writer for download packages
 //! - [`version`]: what a checkout runs (version + commit) and a build name read once at start
+//! - [`setup`]: PGM Setup's logic: installing, updating and uninstalling the team's products per system, the stamp a
+//!   hub appends to the setup program, the hub's install routes and device sign-in
 
 pub mod releases;
+pub mod setup;
 pub mod update;
 pub mod version;
 pub mod zip;
