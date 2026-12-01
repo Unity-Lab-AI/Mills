@@ -11,7 +11,8 @@ The machine, the same on Windows and Linux. Names, texts and paths come in as pa
   user unit)
 - `launcher`: `answers(port, path, timeout)` (a local `GET` answered 200, std only), `wait_answers`, `port_in(files)`
   (the first `"port": n`), `PidFile` (`write_mine`, `running`: only while that pid still runs the same program,
-  `remove_mine`), `stop(pid, within)` (SIGTERM / taskkill of its tree, then waits), `exe_dir`
+  `remove_mine`), `stop(pid, within)` (SIGTERM / taskkill of its tree, then waits), `checkout_of(dir, marker)` (a build kept in
+  `<checkout>/native/dist/<target>/` finds its checkout), `exe_dir`
 - `winsvc` (Windows): `dispatch(name, body, fallback)`: run inside the Service Control Manager
 
 ## Use it in another project

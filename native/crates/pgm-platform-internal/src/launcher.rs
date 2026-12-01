@@ -90,6 +90,9 @@ pub fn stop(pid: u32, within: Duration) -> bool {
     !crate::proc::pid_alive(pid)
 }
 
+/// The checkout a program file is kept in: the folder itself or one of its 3 parents (a build kept at
+/// `<checkout>/native/dist/<target>/`), the first that holds `marker` (e.g. `bridge`). None when none does.
+pub fn checkout_of(dir: &Path, marker: &str) -> Option<PathBuf> { dir.ancestors().take(4).find(|d| d.join(marker).is_dir()).map(Path::to_path_buf) }
 /// The folder this program's file is in (None when it cannot be told).
 pub fn exe_dir() -> Option<PathBuf> { std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e)).and_then(|e| e.parent().map(Path::to_path_buf)) }
 
@@ -106,6 +109,16 @@ mod tests {
         std::fs::write(d.join("b.json"), "{\"port\": 9001}").unwrap();
         assert_eq!(port_in(&[d.join("missing.json"), d.join("b.json")]), Some(9001), "a missing file is skipped");
         assert_eq!(port_in(&[d.join("missing.json")]), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_kept_build_finds_its_checkout() {
+        let d = std::env::temp_dir().join(format!("pgm-launcher-co-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d);
+        let dist = d.join("native").join("dist").join("x86_64-unknown-linux-gnu"); std::fs::create_dir_all(&dist).unwrap();
+        assert_eq!(checkout_of(&dist, "bridge"), None, "no bridge anywhere");
+        std::fs::create_dir_all(d.join("bridge")).unwrap();
+        assert_eq!(checkout_of(&dist, "bridge"), Some(d.clone()));
+        assert_eq!(checkout_of(&d, "bridge"), Some(d.clone()), "the checkout itself");
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

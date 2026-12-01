@@ -82,7 +82,9 @@ pub fn pid_alive(pid: u32) -> bool {
     {
         // kill(pid, 0): 0 = it exists; EPERM = it exists but belongs to someone else
         let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        let there = r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        // a process that has ended but whose parent has not collected it yet (a zombie, state Z) is not running
+        there && !zombie(pid)
     }
     #[cfg(windows)]
     {
@@ -97,6 +99,14 @@ pub fn pid_alive(pid: u32) -> bool {
             ok && code == STILL_ACTIVE as u32
         }
     }
+}
+/// Linux: has the process ended, waiting only to be collected by its parent (state Z in /proc/<pid>/stat)?
+#[cfg(unix)]
+fn zombie(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    { if let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) { return st.rsplit_once(')').map(|(_, rest)| rest.trim_start().starts_with('Z')).unwrap_or(false); } }
+    let _ = pid;
+    false
 }
 /// Asks a process to stop (Unix: SIGTERM; Windows: taskkill of it and its children).
 #[cfg(unix)]
@@ -137,5 +147,12 @@ mod tests {
     fn finds_and_runs() {
         assert!(super::pid_alive(std::process::id()));
         if cfg!(unix) { assert!(super::which("sh").is_some()); let (ok, out) = super::run("sh", &["-c", "echo hi"]); assert!(ok && out.trim() == "hi"); }
+        #[cfg(target_os = "linux")]
+        { // an ended child its parent has not collected yet (a zombie) is not alive
+          let mut c = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+          let pid = c.id();
+          for _ in 0..50 { if !super::pid_alive(pid) { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+          assert!(!super::pid_alive(pid), "a zombie counts as gone");
+          let _ = c.wait(); }
     }
 }
