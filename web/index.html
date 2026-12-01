@@ -1344,6 +1344,9 @@
        <label class="chk"><input type="checkbox" id="setAskActivity"><span>Any activity on the page makes it wait for me again<small>While a question is open: a click, a key, coming back to the window.</small></span></label>
        <label class="chk"><input type="checkbox" id="setAskTts"><span>Say "User action required" and the question aloud<small>Needs the text to speech master switch under Read aloud; Do not disturb mutes it.</small></span></label>
       </section>
+      <!-- read-only: what VibeRoller has learned of your breaks (GET /api/activity/forecast, T-450), awayWords() below -->
+      <section class="setGroup" id="sgAway"><h3>When you're away</h3><p class="setHint">VibeRoller learns from your active minutes (this page, the Desktop app, Jcode PGM; only when, never what) how long your breaks usually last, and uses it to decide whether keeping your AI's prompt cache warm while you are away is worth it, so the first answer after a short break is quicker and cheaper. Only you see this; nobody else, not even an admin.</p>
+        <div id="awayBox" class="apiBox"></div></section>
      </div>
      <div data-setpane="sound" data-saves hidden>
       <section class="setGroup" id="sgSounds"><h3>Sounds</h3><p class="setHint">A short sound for each kind of news, each with its own volume; ▷ plays it in the style picked below.</p>
@@ -5556,7 +5559,7 @@ function openSettings(asPage) {
   for (const n of Object.keys(THEMES)) opt(n, n.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
   th.value = store.get('mills.theme') || '';
   $('setMsg').textContent = ''; $('settings').hidden = false; $('setNick').focus();
-  renderDevices(); if (typeof MACHINES !== 'undefined') MACHINES.render(); renderApiAccess(); renderAppCard(); renderForgejo(); renderMyProjects(); // the AI groups: AI Admin (web/aiadmin.js, T-379)
+  renderDevices(); if (typeof MACHINES !== 'undefined') MACHINES.render(); renderApiAccess(); renderAppCard(); renderForgejo(); renderMyProjects(); renderAway(); // the AI groups: AI Admin (web/aiadmin.js, T-379)
   PROFILE.open(); // the Profile tab (web/profile.js) opens first
   renderAbout();
 }
@@ -5595,6 +5598,26 @@ async function renderMyProjects(forgejo) {
   else if (d.forgejo) { const t = document.createElement('small'); t.textContent = d.forgejo.error || d.forgejo.note || ''; fr.append(t); for (const g of d.forgejo.repos || []) { const s = document.createElement('small'); s.textContent = g.name + (g.private ? ' (private)' : '') + (g.inArea ? ' (already in the area)' : ''); s.title = g.url; fr.append(s); } }
   box.append(fr, note);
   if (d.admin) { const t = document.createElement('small'); t.textContent = 'Deleted projects are moved to ' + d.trash + ' (nothing is erased).'; box.append(t); }
+}
+// ── Settings → Work → When you're away: the person's own away forecast (GET /api/activity/forecast), read-only ──
+// awayWords turns the answer { awayMs, absencesKnown, back: [{ horizonMin, p }] } into three lines (the check R713 runs it
+// in node on the hub's own answer): now, the chances (p null = not enough breaks that long yet), how much is learned.
+function awayWords(f) {
+  if (!f || typeof f.awayMs !== 'number') return { now: 'Nothing learned yet: no active minutes of yours so far.', odds: '', learned: '' };
+  const m = Math.floor(f.awayMs / 60000), n = f.absencesKnown || 0;
+  const dur = m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  const here = m < 2;
+  const now = here ? 'You are here now (active within the last 2 minutes).' : 'Away now for ' + dur + '.';
+  const parts = (f.back || []).map((b) => 'within ' + b.horizonMin + ' min: ' + (typeof b.p === 'number' ? Math.round(b.p * 100) + ' %' : 'not known yet'));
+  const odds = !n || !parts.length ? '' : (here ? 'If you stepped away now, the chance you are back ' : 'The chance you are back ') + parts.join(' · ');
+  const learned = n ? n + (n === 1 ? ' break' : ' breaks') + ' of 2 minutes or more learned (the last 90 days).' : 'No breaks learned yet: the chances fill in as you come and go.';
+  return { now, odds, learned };
+}
+async function renderAway() {
+  const box = $('awayBox'); if (!box) return;
+  let f; try { f = await json('/api/activity/forecast?horizonsMin=5,15,60'); } catch (e) { box.textContent = /not found|unknown endpoint|no such route/i.test(e.message) ? 'This hub does not learn your breaks yet.' : e.message; return; }
+  const w = awayWords(f); box.textContent = '';
+  for (const [t, tag] of [[w.now, 'div'], [w.odds, 'div'], [w.learned, 'small']]) if (t) { const d = document.createElement(tag); d.textContent = t; box.append(d); }
 }
 // ── Settings → My Forgejo: this person's own Forgejo token (the hub checks it and never sends it back) ──
 async function renderForgejo() {

@@ -10170,6 +10170,30 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
           && fc.back && fc.back.length === 2 && fc.back[0].horizonMin === 5 && typeof fc.awayMs === 'number'
           && srvAway.status === 200 && (srvAway.json.absences || []).length === abs.length && srvNone.status === 404 && noSecret.status === 403,
           JSON.stringify({ post: [post.status, post.data && post.data.kept], now: now1.status, bad: bad.status, abs: abs.length, first: abs[0], last: mine.last, theirs: (theirs.absences || []).length, fc, srv: [srvAway.status, (srvAway.json.absences || []).length, srvNone.status, noSecret.status] }).slice(0, 900));
+        // R713: Settings → Work → When you're away shows that forecast to the person: the page's awayWords run on the
+        // hub's own answer (the horizons the page asks for) and on an away person with and without learned breaks
+        const page713 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), s713 = {};
+        const src713 = (page713.match(/\nfunction awayWords\(f\) \{[\s\S]*?\n\}\n/) || [''])[0];
+        let W713 = null; try { W713 = require('vm').runInNewContext(src713 + '; awayWords', {}); } catch (e) { s713.load = e.message; }
+        const fc713 = (await call('/api/activity/forecast?horizonsMin=5,15,60', U)).data || {}, other713 = (await call('/api/activity/forecast?horizonsMin=5,15,60', A)).data || {};
+        if (W713) {
+          s713.live = W713(fc713); // t-user was active a moment ago (the desktop minute above) with 11+ breaks learned
+          s713.away = W713({ awayMs: 7 * 60000 + 5000, absencesKnown: 23, back: [{ horizonMin: 5, p: 0.4 }, { horizonMin: 15, p: 0.716 }, { horizonMin: 60, p: null }] });
+          s713.long = W713({ awayMs: 125 * 60000, absencesKnown: 1, back: [{ horizonMin: 5, p: 0.5 }] });
+          s713.fresh = W713({ awayMs: null, back: [] });
+          s713.none = W713({ awayMs: 9 * 60000, absencesKnown: 0, back: [{ horizonMin: 5, p: null }] });
+        }
+        s713.section = /<section class="setGroup" id="sgAway"><h3>When you're away<\/h3><p class="setHint">[^<]*Only you see this; nobody else, not even an admin\.<\/p>\s*<div id="awayBox" class="apiBox"><\/div><\/section>/.test(page713)
+          && /renderMyProjects\(\); renderAway\(\);/.test(page713) && /json\('\/api\/activity\/forecast\?horizonsMin=5,15,60'\)/.test(page713);
+        const L = s713.live || {}, Aw = s713.away || {};
+        check('R713', 'Settings → Work has a read-only "When you\'re away" box for the activity forecast: the person reads whether they are here or away now and for how long, their chance of being back within 5 / 15 / 60 minutes (a horizon without enough breaks that long says not known yet), how many breaks are learned, and a sentence on what it is used for (keeping the prompt cache warm) and that only they see it; the words come from the hub\'s own answer (the page asks for 5, 15 and 60 minutes; another person\'s answer is their own)',
+          !!W713 && s713.section && fc713.back && fc713.back.length === 3 && fc713.back.map((b) => b.horizonMin).join() === '5,15,60'
+          && /^You are here now/.test(L.now || '') && /^If you stepped away now, the chance you are back within 5 min: (\d+ %|not known yet) · within 15 min: .* · within 60 min: /.test(L.odds || '') && new RegExp('^' + fc713.absencesKnown + ' breaks of 2 minutes or more learned').test(L.learned || '')
+          && Aw.now === 'Away now for 7 min.' && Aw.odds === 'The chance you are back within 5 min: 40 % · within 15 min: 72 % · within 60 min: not known yet' && /^23 breaks/.test(Aw.learned)
+          && s713.long.now === 'Away now for 2 h 5 min.' && /^1 break of/.test(s713.long.learned) && /^Nothing learned yet/.test(s713.fresh.now) && s713.fresh.odds === ''
+          && s713.none.odds === '' && /^No breaks learned yet/.test(s713.none.learned)
+          && (other713.absencesKnown || 0) !== fc713.absencesKnown,
+          JSON.stringify({ s713, fc713, other: other713.absencesKnown }).slice(0, 900));
       }
 
       // R624: charge = a hub OpenRouter call of theirs; the sessions report; the security log
