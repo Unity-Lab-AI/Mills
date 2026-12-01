@@ -53,6 +53,7 @@ fanning out to get it done"*. The items from the 5.87.0 review are listed below.
   - how many breaks have been learned.
 
   Read-only, and only you see it. R713.
+- docs/: hub architecture, modules, protocol, data files, deploy and runbooks (T-440)
 - **A pending graceful restart says what it waits for.** `/api/status` (this machine only) gains `restartPending`:
   since when, how many runs, the oldest. The hub log and the auto-deploy log say so every 10 minutes, replacing the
   6-hour line. Runs are still never cut off ("Going live never cuts anyone off"). R711, R712.
