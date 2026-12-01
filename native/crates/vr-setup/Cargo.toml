@@ -1,0 +1,23 @@
+[package]
+name = "vr-setup"
+description = "PGM Setup: one native installer (a window, or the terminal) for Jcode PGM, Jcode PGM Desktop, the VibeRoller AI host and the VibeRoller app, on Windows and Linux (board T-454). Its logic is pgm-dist-internal's setup module; this crate is only the UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "pgm-setup"
+path = "src/main.rs"
+
+[dependencies]
+pgm-core-internal = { path = "../pgm-core-internal" }
+pgm-dist-internal = { path = "../pgm-dist-internal" }
+tokio = { version = "1.54.0", features = ["rt", "time"] }
+# the window: egui with its OpenGL (glow) backend, no wgpu; X11 and Wayland are loaded at run time, so the same binary
+# runs (in text mode) where there is no display at all
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

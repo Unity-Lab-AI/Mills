@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Kept builds (FR3, team note plans/full-rust-hub.md; R176):
 #   sh native/keep-builds.sh <dist/target> <current commit> [good list]
-# <dist/target>/<commit>/ holds one build each (the binaries, BUILD.json, SHA256SUMS; native/build.sh stages them there,
+# <dist/target>/<commit>/ holds one build each (the binaries, PGM Setup's pgm-setup[.exe] among them, BUILD.json, SHA256SUMS; native/build.sh stages them there,
 # native/use-build.sh puts one in service). Keeps the current build and the 2 newest good ones (the good list: one
 # commit per line, newest first, written by the auto-deploy when a version is verified; default <dist/target>/good),
 # deletes every other build folder, and writes <dist/target>/current (the current commit, a plain file: Windows too).

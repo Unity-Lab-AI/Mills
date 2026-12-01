@@ -10,6 +10,12 @@ One Cargo workspace for the Rust side of VibeRoller. Since 5.0.0 most of the cod
   and the scripts that film her looks on that PC (`companion-look.py`, `companion-do.py`, `companion-clips.py`, run
   hidden with the image engine's Python). `vr-desktop --companion <move> [--look <text>]` gives her an order from a
   terminal; Settings → App → Desktop Unity has On / Off, her look, "Tell her" and Reset.
+- `crates/vr-setup`: **PGM Setup** (`pgm-setup`, `pgm-setup.exe`): one native installer (an egui window, or the
+  terminal with no display or `--text`) for Jcode PGM, Jcode PGM Desktop, the AI host and the VibeRoller app: install,
+  update, uninstall, per user, no admin. Its logic is `pgm-dist-internal`'s `setup` module. The hub serves it from
+  `dist/<target>/` with a single-use install code stamped at its end (`GET /install/<code>/setup?os=`), so a
+  double-click just works; without one it asks for the hub and signs in with a device code. On Windows it adds an
+  Apps & features entry (HKCU) that runs `pgm-setup --uninstall <product>`.
 - Every program the native code starts on Windows is started without a console window (`CREATE_NO_WINDOW`), so no
   black boxes flash up.
 - `crates/vr-core`: re-exports only, so older `vr_core::…` paths keep working
