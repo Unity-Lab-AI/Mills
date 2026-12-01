@@ -1519,7 +1519,7 @@ async function r492Check() {
 // R493 (T-327): a second scratch Rust hub with config instance "dev" (the same accounts, its own data), next to the normal
 // scratch hub (live). Then the same dev hub again with devAllow naming the jobs, to show it is the gate that stopped them.
 const R495_LABEL = 'live and dev know the same devices: a device that signed in on live signs in on dev without being allowed again; a new device is refused on dev until an admin allows one more device on live, then it gets in on dev and signs in on live too; the allow is used up on both hubs (a third new device is refused on each); a reset on live and the claim after it reach dev (the new device signs in there, the old one is refused); every file the bridge writes is ignored by git (an untracked one stops the auto-deploy)';
-const R493_LABEL = 'the dev hub says so and acts once: with config instance "dev" /api/status says instance dev (and which jobs are off), every page has the DEV band with its build at the top and a title starting "DEV · ", and every answer has X-Robots-Tag noindex; there a timer trigger that is due does not fire, an event trigger starts nothing, @unity gets no answer (and nobody a sign-in greeting), a new board task is not mirrored to Forgejo and products get no gateway, and a done task past its archive age stays on the board (the archive sweep is live\'s); with devAllow naming them the same dev hub does all of those; the normal scratch hub says live and has no band, no DEV title and no noindex';
+const R493_LABEL = 'the dev hub says so and acts once: with config instance "dev" /api/status says instance dev (and which jobs are off), every page has the DEV band with its build at the top and a title starting "DEV · ", and every answer has X-Robots-Tag noindex; there a timer trigger that is due does not fire, an event trigger starts nothing, @unity gets no answer (and nobody a sign-in greeting), a new board task is not mirrored to Forgejo and products get no gateway, and a done task past its archive age stays on the board (the archive sweep is live\'s); with devAllow naming them the same dev hub does all of those; the docs wiki (T-423) is never written by a dev hub in the shared vault checkout live pushes from (503, it needs a vault checkout of its own); the normal scratch hub says live and has no band, no DEV title and no noindex';
 async function r493Check() {
   const seen = [], D = fs.mkdtempSync(path.join(SCRATCH, 'r493-dev-')), DB = path.join(D, 'bridge');
   let proc = null;
@@ -1587,6 +1587,7 @@ async function r493Check() {
     await dcall('/api/board/complete', U2, { id: done1.id });
     const gw1 = await dcall('/internal/gateway/status');
     const gwAdm1 = await dcall('/api/admin/gateway/products', A2, { id: 'r493-prod', name: 'R493' });
+    const docsW = await dcall('/api/docs/write', U2, { path: 'Projects/R493/docs/R493 - a.md', text: '# a\n' }); // T-423: the shared default vault checkout is live's
     await sleep(9000); // past the timer (due 2 s after it was made; the hub looks every 5 s), the agent, the mirror (a 3-second poll)
     const t1 = trig(timer.data.id) || {}, agent1 = await fromAgent(U2, seq1), iss1 = issue('r493 dev task');
     const swept1 = !!((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt;
@@ -1604,6 +1605,7 @@ async function r493Check() {
     const iss2 = await waitFor(async () => issue('r493 dev task allowed'), 12000);
     const gw2 = await dcall('/internal/gateway/status');
     const swept2 = !!(await waitFor(async () => ((await dcall('/api/board/task?id=' + done1.id, U2)).data.task || {}).archivedAt, 12000));
+    seen.push(`docs write on dev: ${docsW.status} ${docsW.data.error || ''}`);
     seen.push(`allowed: off [${st2.data.devOff}] timer runs ${(t2.runs || []).length} · event runs ${(ev2.data.runs || []).length} · agent ${agent2.length} · mirrored ${!!iss2} · gateway ${gw2.status} · done task archived ${swept2}`);
     const pass = st.status === 200 && st.data.instance === 'dev' && ['mirror', 'triggers', 'agents', 'gateway', 'hostUpdates', 'sweep'].every((j) => (st.data.devOff || []).includes(j)) && /noindex/.test(st.headers.get('x-robots-tag') || '')
       && stLive.data.instance === 'live' && stLive.data.devOff === undefined
@@ -1611,6 +1613,7 @@ async function r493Check() {
       && !pgLive.html.includes('id="devBand"') && !titleLive.startsWith('DEV') && !pgLive.robots && !!pgLive.html
       && !!A2 && !!U2 && keyUp.status === 200 && wf.status === 200 && timer.status === 200 && evT.status === 200
       && (t1.runs || []).length === 0 && t1.next === timer.data.next && ev1.status === 200 && Array.isArray(ev1.data.runs) && ev1.data.runs.length === 0
+      && docsW.status === 503 && /vault checkout of its own/.test(docsW.data.error || '')
       && agent1.length === 0 && !!done1.id && !swept1 && swept2 && task1.status === 200 && !iss1 && gw1.status === 503 && gwAdm1.status === 409
       && st2.data.instance === 'dev' && JSON.stringify(st2.data.devOff) === '["hostUpdates"]'
       && (t2.runs || []).length >= 1 && (ev2.data.runs || []).length === 1 && agent2.length >= 1 && task2.status === 200 && !!iss2 && gw2.status === 403;

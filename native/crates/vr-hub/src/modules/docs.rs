@@ -36,11 +36,15 @@ pub struct Docs {
     scaffolded: PathBuf,
     pub pickup_every: u64,
     pub pull_every: u64,
+    /// why this hub may not write the wiki ("" = it may): the dev hub on the shared default checkout (it would put its
+    /// local commits where live pushes from)
+    blocked: String,
 }
 fn err(status: u16, m: impl Into<String>) -> (u16, Value) { (status, json!({ "error": m.into() })) }
 
 impl Docs {
-    pub fn new(cfg: &super::Config, root: &Path, vault_dir: PathBuf, data: &Path, push: bool) -> Docs {
+    pub fn new(cfg: &super::Config, root: &Path, vault_dir: PathBuf, data: &Path, push: bool, dev: bool) -> Docs {
+        let own_dir = cfg.get("vaultDir").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
         let dc = cfg.get("docs").cloned().unwrap_or(Value::Null);
         let mut vault = Vault::new(vault_dir, push && dc["push"].as_bool() != Some(false));
         if let Some(b) = dc["branch"].as_str().filter(|b| !b.trim().is_empty()) { vault.branch = b.trim().to_string(); }
@@ -50,7 +54,7 @@ impl Docs {
         let (ver, _) = tokio::sync::watch::channel(1u64);
         Docs { vault, ver, changes: Mutex::new(VecDeque::new()), indexed: Mutex::new(0), mirrored: Mutex::new(HashMap::new()),
             names: dc["names"].as_object().cloned().unwrap_or_default(), extra: dc["mirror"].as_object().cloned().unwrap_or_default(),
-            scaffolded: data.join("Docs").join("scaffolded.json"), pickup_every: dc["pickupSeconds"].as_u64().unwrap_or(60).max(1), pull_every: dc["pullSeconds"].as_u64().unwrap_or(60).max(1) }
+            scaffolded: data.join("Docs").join("scaffolded.json"), pickup_every: dc["pickupSeconds"].as_u64().unwrap_or(60).max(1), pull_every: dc["pullSeconds"].as_u64().unwrap_or(60).max(1), blocked: if dev && !own_dir { "The dev hub writes the wiki only in a vault checkout of its own (config vaultDir), never in the shared one the live hub pushes from.".into() } else { String::new() } }
     }
     pub fn version(&self) -> u64 { *self.ver.borrow() }
     fn changed(&self, path: &str, action: &str, by: &str, rev: &str) {
@@ -152,6 +156,7 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
                 .take(limit).map(|h| { let mut v = super::knowledge::hit_json(h); v["path"] = json!(h.path); v }).collect();
             Ok(json!({ "hits": hits }))
         }
+        "write" | "delete" | "move" | "restore" if !d.blocked.is_empty() => Err(err(503, d.blocked.clone())),
         "write" => {
             let path = in_wiki_or_400(&resolve(hub, &s("path"), &project))?;
             let text = b["text"].as_str().ok_or_else(|| err(400, "Give the whole text (text)."))?;
@@ -275,6 +280,7 @@ pub fn start(hub: &Arc<Hub>) {
             let h2 = h.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let d = &h2.mods.docs;
+                if !d.blocked.is_empty() { return; } // the dev hub on the shared checkout: it reads it as it is
                 match d.vault.pull() { Ok(v) if v["moved"] == json!(true) => { d.changed("", "pull", "VibeRoller hub", v["to"].as_str().unwrap_or("")); reindex(&h2); } Ok(_) => {} Err(e) => eprintln!("[vr-hub] docs: the vault pull failed: {e}") }
             }).await;
         }
