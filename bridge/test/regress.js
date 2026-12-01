@@ -2298,6 +2298,29 @@ async function run() {
       && pickKey.status === 200 && pickHub.status === 200 && pickOwn.status === 400 && pickBad.status === 400 && (r700.before || !r700.after) /* another host still connected may have found it too */
       && /get choices\(\) \{ return modelChoices\(\); \}/.test(html700) && !/choices: \['opus', 'sonnet'/.test(html700), JSON.stringify(r700));
   } else for (const [id, what] of [['R696', 'a host after a power-off'], ['R697', 'Claude\'s own model list'], ['R700', 'the hub offers the models a host discovered']]) skip(id, what + ' (5.87.0)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+  // R701: the legacy JavaScript host (bridge/ai-node.js) after a power-off, and its Windows launch traps
+  if (RUST_HUB) {
+    const h701 = (await call('/api/hosts/new', A, {})).data.host || {}, c701 = (await call('/api/hosts/config', A, { id: h701.id })).data.config || {};
+    const dir701 = path.join(SCRATCH, 'r701-host'); fs.mkdirSync(dir701, { recursive: true });
+    for (const f of ['ai-node.js', 'host-relay.js']) fs.copyFileSync(path.join(SB, f), path.join(dir701, f));
+    const f701 = path.join(dir701, 'ai-node.json');
+    fs.writeFileSync(f701, JSON.stringify({ hub: H, id: h701.id, token: c701.token, user: 't-admin', autoUpdate: false, engines: {}, providers: [] }), { mode: 0o600 });
+    const other701 = spawn(process.platform === 'win32' ? 'ping' : 'sleep', process.platform === 'win32' ? ['-n', '120', '127.0.0.1'] : ['120'], { stdio: 'ignore', windowsHide: true });
+    fs.writeFileSync(path.join(dir701, 'ai-node.lock'), String(other701.pid)); // alive, but not a host: a lock left by a power-off
+    const go701 = () => { const out = fs.openSync(path.join(dir701, 'out.log'), 'a'); const p = spawn(process.execPath, [path.join(dir701, 'ai-node.js'), '--config', f701], { cwd: dir701, stdio: ['ignore', out, out], windowsHide: true }); p.code = null; p.on('exit', (c) => { p.code = c; }); return p; };
+    const p701 = go701();
+    let on701 = null; for (let i = 0; i < 80 && !on701; i++) { const hs = (((await call('/api/hosts/status', A)).data || {}).hosts || []); on701 = hs.find((x) => x.id === h701.id && x.online) || null; if (!on701) await sleep(250); }
+    const lockNow = (() => { try { return Number(fs.readFileSync(path.join(dir701, 'ai-node.lock'), 'utf8').trim()); } catch { return 0; } })();
+    const second701 = go701(); for (let i = 0; i < 40 && second701.code === null; i++) await sleep(250); // a real host there: still exit 2
+    const r701 = { online: !!on701, firstRunning: p701.code === null, lockIsFirst: lockNow === p701.pid, secondExit: second701.code };
+    killTree(p701); try { other701.kill(); } catch {} killTree(second701);
+    await call('/api/hosts/remove', A, { id: h701.id });
+    const node701 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), bat701 = fs.readFileSync(path.join(BRIDGE, 'start-node.bat'), 'utf8'), sh701 = fs.readFileSync(path.join(BRIDGE, 'start-node.sh'), 'utf8');
+    const stat701 = { resolve: /function resolveCommand\(/.test(node701) && /resolveCommand\(command, env\)/.test(node701) && /shell: r\.shell/.test(node701), tasklist: /'tasklist', \['\/FI', `PID eq \$\{pid\}`/.test(node701) && /\/proc\/\$\{pid\}\/exe/.test(node701),
+      bat: /if errorlevel 2 goto running/.test(bat701) && /timeout \/t 30 \/nobreak/.test(bat701) && !/if errorlevel 2 exit/.test(bat701), sh: /2\) echo .*sleep 30 ;;/.test(sh701) };
+    check('R701', 'the legacy JavaScript host (bridge/ai-node.js) starts and connects when its lock file names a pid that is alive but is not node (after a power-off Windows hands the old pid to another program; Windows asks tasklist, Linux /proc/<pid>/exe), and a real second host in the same folder is still refused (exit 2); [static] on Windows it starts claude.exe, or the npm shim claude.cmd\'s script with node, else through the shell (Node starts no .cmd without one), and its launchers look again in 30 seconds on exit 2 instead of ending for good',
+      r701.online && r701.firstRunning && r701.lockIsFirst && r701.secondExit === 2 && Object.values(stat701).every(Boolean), JSON.stringify({ ...r701, ...stat701 }));
+  } else skip('R701', 'the JavaScript host after a power-off', 'the Rust hub\'s host status: --rust-hub runs it');
   // Hosting controls on the hub page (R191, 5.12.0; T-160): the person who runs a host monitors it (status the host reports),
   // controls it (pause / resume / restart / update / log) and sees who is using it, from Settings → My AI hosts. The cap `control`.
   if (RUST_HUB && NATIVE_BIN.host) {
