@@ -82,6 +82,16 @@ fanning out to get it done"*. The items from the 5.87.0 review are listed below.
 
   R701.
 - `host-relay.js` 1.0.1: a comment had swallowed the Codex refresh's arguments.
+- **A data archive with `Rules` in it was refused by `deploy/restore-data.sh`**, although `pack-data` packs `Rules`, so
+  a move to a new server would have stopped at the restore. `Rules` is now on the allow-list and its permissions are
+  set like the others. Check R742 packs every path pack-data packs and runs restore-data's own refusal line on the
+  archive (red before the fix); an archive with code in it is still refused.
+- **A mirrored repo file that brings its own front-matter** (`docs/*.md`) is one wiki page with one front-matter
+  block, titled by the file (cargo test, red first).
+- **Two files of Work's shaping are now gitignored** (`bridge/shape-ledger.jsonl`, `bridge/context-stash/`), as R656
+  requires: an untracked file in the live checkout once stopped an auto-deploy.
+- **Checks updated for the deliberate changes:** R634 (the Docs tile in Utility), and R164 (a team tool pushed only
+  while its switch is on, `context_fetch`, is not in the host's fixed list).
 - The Rust hub's `/api/check` lost `model` and `defaultModel` when the model list change above put a `//` comment in
   the middle of its line. Caught by R12 before it shipped, and fixed. Also updated: R500's sandbox gets the page's own
   `modelChoices` with a stand-in menu, and R546 knows Settings → Work's new "When you're away" group.

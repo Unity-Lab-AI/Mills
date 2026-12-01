@@ -4163,6 +4163,23 @@ async function run() {
   const noGithub = !fs.existsSync(path.join(MILLS, '.github')) // Forgejo only (5.82.2): no GitHub workflow, and go-live never asks gh
     && !/'gh'|gists|gistId|GIST_FILE/.test(fs.readFileSync(path.join(BRIDGE, 'run.js'), 'utf8') + fs.readFileSync(path.join(BRIDGE, 'common.js'), 'utf8')); // 5.83.0: nor the launcher (no gist)
   const dataList = ['bridge/auth.json', 'bridge/profiles', 'Chat', 'Archive', 'Board', 'Notes', 'Avatars'];
+  if (!WIN) { // R742 (5.88.0): an archive pack-data.sh makes is one restore-data.sh takes. Every path pack-data packs is made in a
+    // scratch folder and tarred, and restore-data's own refusal line runs on that archive (the docs pass found Rules missing)
+    const packed = ((/for p in ([^;]+); do/.exec(packSh) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
+    const refuseLine = (restoreSh.split('\n').find((l) => l.startsWith('tar -tzf "$ARCHIVE" | grep -qv')) || '');
+    const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'r742-'));
+    for (const p of packed) { const f = path.join(tmp, 'app', p); if (/\.(json|key|secret)$/.test(p)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '{}'); } else { fs.mkdirSync(f, { recursive: true }); fs.writeFileSync(path.join(f, 'x.json'), '{}'); } }
+    const tarOk = spawnSync('tar', ['-czf', path.join(tmp, 'data.tar.gz'), '-C', path.join(tmp, 'app'), ...packed]).status === 0;
+    const run = (archive) => spawnSync('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: archive }, encoding: 'utf8' });
+    const good = run(path.join(tmp, 'data.tar.gz'));
+    fs.mkdirSync(path.join(tmp, 'app', 'web'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'app', 'web', 'index.html'), 'x');
+    spawnSync('tar', ['-czf', path.join(tmp, 'code.tar.gz'), '-C', path.join(tmp, 'app'), 'web']);
+    const bad = run(path.join(tmp, 'code.tar.gz'));
+    fs.rmSync(tmp, { recursive: true, force: true });
+    check('R742', 'an archive deploy/pack-data.sh makes is taken by deploy/restore-data.sh: every data path it packs (Rules too) passes the restore\'s refusal line, while an archive with code in it is still refused',
+      packed.length >= 20 && packed.includes('Rules') && !!refuseLine && tarOk && /accepted/.test(good.stdout) && /refusing/.test(bad.stdout) && !/accepted/.test(bad.stdout),
+      `packs ${packed.length} paths; data archive: ${(good.stdout || '').trim().split('\n').pop()}; code archive: ${(bad.stdout || '').trim().slice(0, 60)}`);
+  }
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), hostTool = fs.readFileSync(path.join(BRIDGE, 'host-tools', 'HostTool.cs'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
   check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart and the heart start the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
@@ -5967,7 +5984,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const secs = [...menu.matchAll(/<section class="menuSec" data-menusec="(\w+)" aria-label="([^"]+)">\s*<h2>([^<]+)<\/h2>\s*<div class="choices">([\s\S]*?)<\/div>\s*<\/section>/g)]
       .map((m) => ({ key: m[1], title: m[3], tiles: [...m[4].matchAll(/<button (?:id="(\w+)" class="tile"|class="tile" id="(\w+)")/g)].map((t) => t[1] || t[2]) }));
     seen.sections = secs.map((x) => x.title + ':' + x.tiles.join('+')).join(' | ');
-    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goTools | AI:goAgents+goAssist+goRules+goMcp | Administration:goAdmin+goAiAdmin+goPgmMenu';
+    seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goDocs+goTools | AI:goAgents+goAssist+goRules+goMcp | Administration:goAdmin+goAiAdmin+goPgmMenu';
     seen.settingsTile = /id="goSettings" class="ghost psBtn" data-settings/.test(menu) && /id="goDownloads" class="ghost psBtn" data-downloads/.test(menu); // T-379: under My status / Team now
     const foot = menu.slice(menu.lastIndexOf('<div class="menuFoot">'));
     seen.footOnlySignOut = /id="menuLogout"/.test(foot) && !/goSettings|goDownloads|data-settings|data-downloads/.test(foot) && !/menuDl/.test(page);
@@ -5982,7 +5999,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     try { require('vm').runInNewContext(fn + '\nmenuSections(); menuSections();', { document: { querySelectorAll: () => [a, b, c] } }); } catch (e) { seen.err = e.message; }
     seen.logic = a.hidden === false && b.hidden === true && c.hidden === true && a.writes === 0 && b.writes === 1 && c.writes === 1;
     seen.observed = /new MutationObserver\(menuSections\)\.observe\(\$\('menu'\), \{ subtree: true, attributes: true, attributeFilter: \['hidden'\] \}\);/.test(page);
-    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
+    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Docs, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
       Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
   }
@@ -8617,7 +8634,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const cfgAfter = JSON.parse(fs.readFileSync(rcfg, 'utf8')), cfgMode = WIN ? 0o600 : fs.statSync(rcfg).mode & 0o777;
       const listed = vh('settings').stdout;
       const tools = (() => { try { return JSON.parse(vh('tools').stdout); } catch { return {}; } })();
-      const jsTools = (f) => (fs.readFileSync(path.join(BRIDGE, f), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1)).sort().join(',');
+      // a tool pushed only when its switch is on (TOOLS.push under a condition, e.g. context_fetch with shaping on) is not in the host's fixed list
+      const jsTools = (f) => { const src = fs.readFileSync(path.join(BRIDGE, f), 'utf8'); return [...src.matchAll(/\{ name: '([a-z_]+)'/g)].filter((m) => !src.slice(Math.max(0, m.index - 11), m.index).endsWith('TOOLS.push(')).map((m) => m[1]).sort().join(','); };
       const toolsSame = [['pc', 'pc-tools-mcp.js'], ['board', 'board-mcp.js'], ['team', 'team-mcp.js']].every(([k, f]) => (tools[k] || []).slice().sort().join(',') === jsTools(f));
       // a newer build in the scratch hub's native/dist: the same program with bytes appended (ELF / PE ignore trailing data)
       // the release targets the hub publishes; a local MSVC build (x86_64-pc-windows-msvc) asks for its own, which no release has,

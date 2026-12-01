@@ -241,9 +241,16 @@ pub fn mirror_path(folder: &str, repo_path: &str) -> String {
 }
 /// A mirrored page's whole text.
 pub fn mirror_page(folder: &str, project: &str, repo_path: &str, branch: &str, commit: &str, blob: &str, text: &str) -> String {
-    let (body, _) = crate::vault::scrub(&text.replace("\r\n", "\n"), MIRROR_NOTE);
+    let text = text.replace("\r\n", "\n");
+    // a file that brings its own front-matter (docs/*.md): the page has one block, the mirror's, titled by the file
+    let (own_title, text) = match text.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n")) {
+        Some((fm, rest)) => (fm.lines().find_map(|l| l.strip_prefix("title:")).map(|t| t.trim().trim_matches('"').replace('"', "'")), rest.to_string()),
+        None => (None, text),
+    };
+    let (body, _) = crate::vault::scrub(&text, MIRROR_NOTE);
     let short: String = commit.chars().take(10).collect();
-    format!("---\ntype: doc\nkind: mirror\ntitle: \"{folder} - {}\"\nproject: \"{project}\"\nstatus: reviewed\ngenerated: true\nmirror: true\nsource: \"{repo_path}\"\nsource_branch: \"{branch}\"\nsource_blob: \"{blob}\"\ncommit: \"{short}\"\ntags:\n  - type/doc\n  - project/{}\n  - kind/mirror\n---\n\n> Mirrored from `{repo_path}` on {branch} ({short}). Edit it in the repository; this page follows it.\n\n{body}", repo_path.trim_end_matches(".md"), slug(project))
+    let title = own_title.filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{folder} - {}", repo_path.trim_end_matches(".md")));
+    format!("---\ntype: doc\nkind: mirror\ntitle: \"{title}\"\nproject: \"{project}\"\nstatus: reviewed\ngenerated: true\nmirror: true\nsource: \"{repo_path}\"\nsource_branch: \"{branch}\"\nsource_blob: \"{blob}\"\ncommit: \"{short}\"\ntags:\n  - type/doc\n  - project/{}\n  - kind/mirror\n---\n\n> Mirrored from `{repo_path}` on {branch} ({short}). Edit it in the repository; this page follows it.\n\n{body}", slug(project))
 }
 /// The changes that bring a project's mirrored pages up to its repo's `branch`: new and changed files written (an
 /// unchanged blob is never rewritten), pages of files that are gone removed. Only pages marked as mirrors are touched.
@@ -373,5 +380,15 @@ mod tests {
         let fm = front_matter(&page);
         assert!(is_mirror(&fm) && is_generated(&fm));
         assert!(page.contains(MIRROR_NOTE) && !page.contains("sk-ant-"), "secret-looking lines never reach the vault");
+    }
+
+    #[test]
+    fn a_repo_file_with_its_own_front_matter_is_one_page_with_one_front_matter_titled_by_the_file() {
+        let page = mirror_page("VibeRoller", "VibeRoller", "docs/architecture.md", "develop", "abcdef1234567", "b10b", "---\ntype: doc\ntitle: \"VibeRoller - Architecture\"\nstatus: draft\n---\n# VibeRoller - Architecture\n\nThe hub.\n");
+        assert_eq!(page.matches("\n---\n").count(), 1, "the file's own block is not left in the body: {page}");
+        assert!(page.starts_with("---\n") && page.contains("title: \"VibeRoller - Architecture\"") && page.contains("kind: mirror"), "{page}");
+        assert!(page.ends_with("# VibeRoller - Architecture\n\nThe hub.\n"), "the body after the block stays exactly: {page}");
+        let plain = mirror_page("P", "P", "README.md", "develop", "abcdef1234567", "b10b", "---\n\nA rule, not front-matter.\n");
+        assert!(plain.ends_with("---\n\nA rule, not front-matter.\n"), "a leading rule with no closing block is the file's own text: {plain}");
     }
 }
