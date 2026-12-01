@@ -3510,7 +3510,8 @@ const SLASH = [
   { cmd: '/new', desc: 'Same as /clear: a fresh conversation in this session', confirm: CLEAR_ASK, local: () => askCommand({ cmd: '/new', confirm: CLEAR_ASK }).then((ok) => { if (ok) newChatNow(); }) },
   { cmd: '/stop', desc: 'Stop the current reply', local: () => $('stop').click() },
   { cmd: '/onserver', desc: 'A PGM session (OpenRouter through the Jcode PGM Server) that jcode on your computer has: continue it on the server with this message (jcode hands its unfinished work over first)', args: '<message>', local: (a) => { if (!String(a || '').trim()) { sys('Say what the server should do: /onserver <message>', true); return; } if (busy) { sys('Wait for the reply going now, then try again.', true); return; } pgmTarget = 'server'; send(String(a).trim()); } },
-  { cmd: '/model', desc: 'Pick the model: /model opus · sonnet · haiku · fable · default', args: '<name>', choices: ['opus', 'sonnet', 'haiku', 'fable', 'default'], local: (a) => slashModel(a) },
+  // the choices are the model menu's own (the hub's models, those an AI host found, every provider's): never a fixed list
+  { cmd: '/model', desc: 'Pick the model (any the model menu offers): /model <name>, e.g. opus, fable 5.2, or default', args: '<name>', get choices() { return modelChoices(); }, local: (a) => slashModel(a) },
   { cmd: '/hyperwork', desc: 'Send a prompt through a Hyper Workflow (it runs on the hub; type a name to see the list)', args: '<name> <prompt>', local: (a) => hyperwork(a) },
   { cmd: '/hw', desc: 'Short for /hyperwork', args: '<name> <prompt>', local: (a) => hyperwork(a) },
   { cmd: '/workflows', desc: 'Open the Workflows screen: the list, then the visual editor (/workflows <name> opens that one)', args: '[name]', local: (a) => openWorkflows(a) },
@@ -3558,7 +3559,7 @@ function askCommand(s) {
     $('cmdText').textContent = n.confirm || s.desc || '';
     field.hidden = !n.input; sel.hidden = !n.choices; field.value = s.prefill || '';
     field.placeholder = n.input ? (n.input.hint || (n.input.required ? 'What it needs' : 'Optional')) : '';
-    if (n.choices) { sel.textContent = ''; for (const c of n.choices) { const o = document.createElement('option'); o.value = o.textContent = c; sel.append(o); } }
+    if (n.choices) { sel.textContent = ''; for (const c of n.choices) { const o = document.createElement('option'); if (c && typeof c === 'object') { o.value = c.value; o.textContent = c.label; } else o.value = o.textContent = c; sel.append(o); } }
     $('cmdGo').textContent = s.go || (n.confirm ? 'Yes, ' + s.cmd.slice(1) : 'Run');
     const done = (v) => { box.hidden = true; $('cmdGo').onclick = $('cmdCancel').onclick = $('cmdCancelX').onclick = null; field.onkeydown = null; resolve(v); };
     $('cmdGo').onclick = () => {
@@ -3624,9 +3625,23 @@ function pickSlash(s) { // a VibeRoller command without arguments runs now; anyt
   if (s.local && !s.args) { box.value = ''; $('slashMenu').hidden = true; updateStopButton(); s.local(''); return; }
   box.value = s.cmd + ' '; $('slashMenu').hidden = true; box.focus(); box.setSelectionRange(box.value.length, box.value.length); updateStopButton();
 }
+// What /model offers: the model menu's options that can be picked ({ value, label }; "default" for the default), a
+// provider's under its group's name.
+function modelChoices() {
+  const out = [];
+  for (const o of $('model').options) {
+    if (o.disabled) continue;
+    const g = o.parentElement && o.parentElement.tagName === 'OPTGROUP' ? o.parentElement.label + ' · ' : '';
+    out.push({ value: o.value === '' ? 'default' : o.value, label: g + o.textContent });
+  }
+  return out.length ? out : ['default'];
+}
 function slashModel(arg) {
-  const want = String(arg || '').trim().toLowerCase(), sel = $('model');
-  const opt = [...sel.options].find((o) => (want === 'default' && o.value === '') || (want && !o.value.includes('|') && (o.value.toLowerCase().includes(want) || o.textContent.toLowerCase().includes(want))));
+  const raw = String(arg || '').trim(), want = raw.toLowerCase(), sel = $('model'), opts = [...sel.options].filter((o) => !o.disabled);
+  const has = (o) => o.value.toLowerCase().includes(want) || o.textContent.toLowerCase().includes(want);
+  // an exact pick (from the command's list), else the hub's own models first, then any provider's
+  const opt = (want === 'default' && opts.find((o) => o.value === '')) || (raw && opts.find((o) => o.value === raw))
+    || (want && opts.find((o) => !o.value.includes('|') && o.value && has(o))) || (want && opts.find((o) => o.value && has(o)));
   if (!opt) return sys('Model: say which one — ' + [...sel.options].map((o) => o.textContent).join(', '), true);
   sel.value = opt.value; sel.dispatchEvent(new Event('change'));
 }

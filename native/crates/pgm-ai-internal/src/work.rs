@@ -324,11 +324,27 @@ impl Work {
         c.1.clone()
     }
     pub fn projects_changed(&self) { self.projects.lock().unwrap_or_else(|e| e.into_inner()).0 = 0; }
-    fn model_ids(&self) -> Vec<String> { self.cfg.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default() }
+    /// The hub's Claude models: the configured ones and those an AI host discovered (ai_hosts::claude_models).
+    fn model_ids(&self, ai: &crate::ai_hosts::AiHosts) -> Vec<String> { ai.claude_model_ids() }
+    /// An Anthropic key's models as offered: one without a list of its own offers the hub's whole list, the discovered
+    /// models too; a list someone wrote stays as written. `defaultModels` (set when it is added or its list changed) says
+    /// which; a record from before it counts as having none when it holds only the hub's configured models (what it was
+    /// given then) or nothing.
+    fn live_models(&self, ai: &crate::ai_hosts::AiHosts, mut p: Value) -> Value {
+        if p["kind"] != json!("anthropic") { return p; }
+        let own: Vec<String> = p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let cfg: Vec<String> = self.cfg.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+        if p["defaultModels"].as_bool().unwrap_or_else(|| own.iter().all(|m| cfg.contains(m))) {
+            let mut all = ai.claude_model_ids();
+            for m in own { if !all.contains(&m) { all.push(m); } }
+            p["models"] = json!(all);
+        }
+        p
+    }
 
     // ---------- providers (bridge/providers.js, read here) ----------
     fn hub_claude(&self) -> bool { self.cfg.get("hubClaude") != Some(&json!(false)) }
-    fn host_entry(&self) -> Value { json!({ "id": "host", "kind": "host", "label": "Host Claude (default)", "owner": "", "shared": true, "models": self.model_ids() }) }
+    fn host_entry(&self, ai: &crate::ai_hosts::AiHosts) -> Value { json!({ "id": "host", "kind": "host", "label": "Host Claude (default)", "owner": "", "shared": true, "models": self.model_ids(ai) }) }
     /// bridge/providers.json; a custom endpoint (openai) or a Claude config folder on this machine (claude-cli) counts
     /// only while its owner is an admin (only admins with an AI host of their own may make one: openai.rs); an OpenRouter
     /// key always (anyone may add one, T-383: its address is fixed)
@@ -346,9 +362,9 @@ impl Work {
     /// An OpenRouter key the person may use: a team key, or one of their own (T-383: their keys are records like any).
     pub fn any_openrouter_key(&self, user: &str) -> Option<Value> { self.own_providers().into_iter().find(|p| p["kind"] == json!(crate::openrouter::KIND) && !s(p, "apiKey").is_empty() && (p["shared"] == json!(true) || p["owner"] == json!(user))) }
     pub fn provider_get(&self, ai: &crate::ai_hosts::AiHosts, id: &str, user: &str) -> Option<Value> {
-        if id.is_empty() || id == "host" { return if self.hub_claude() { Some(self.host_entry()) } else { None }; }
+        if id.is_empty() || id == "host" { return if self.hub_claude() { Some(self.host_entry(ai)) } else { None }; }
         if id.starts_with("h:") { return ai.provider(id, user); }
-        self.own_providers().into_iter().find(|p| p["id"] == json!(id)).filter(|p| user.is_empty() || p["shared"] == json!(true) || p["owner"] == json!(user))
+        self.own_providers().into_iter().find(|p| p["id"] == json!(id)).filter(|p| user.is_empty() || p["shared"] == json!(true) || p["owner"] == json!(user)).map(|p| self.live_models(ai, p))
     }
     /// Config defaultProvider "host:<user>" → that person's online Claude host, else this hub's own Claude, else the
     /// first Claude a host offers them.
@@ -358,7 +374,7 @@ impl Work {
         if let Some(w) = self.default_setting().strip_prefix("host:") {
             if let Some(p) = claudes.iter().filter(|x| x["owner"] == json!(w)).find(usable).or_else(|| claudes.iter().find(|x| x["owner"] == json!(w))) { return Some(p.clone()); }
         }
-        if self.hub_claude() { return Some(self.host_entry()); }
+        if self.hub_claude() { return Some(self.host_entry(ai)); }
         claudes.iter().find(usable).or(claudes.first()).cloned()
     }
     /// The default AI as set ("" = the built-in order, "host:<owner>").
@@ -1370,8 +1386,9 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
 /// Everything a person may pick (bridge/providers.js list): this hub's Claude, the own / shared ones, the hosts'.
 pub fn providers_list(hub: &dyn AiHub, user: &str) -> Vec<Value> {
     let w = hub.work();
-    let mut out = vec![]; if w.hub_claude() { out.push(w.host_entry()); }
+    let mut out = vec![]; if w.hub_claude() { out.push(w.host_entry(hub.ai())); }
     for p in w.own_providers() { if p["shared"] == json!(true) || p["owner"] == json!(user) {
+        let p = w.live_models(hub.ai(), p);
         let mut v = json!({ "id": p["id"], "kind": p["kind"], "label": p["label"], "owner": p["owner"], "shared": p["shared"] == json!(true), "models": if p["models"].is_array() { p["models"].clone() } else { json!([]) }, "hasKey": !s(&p, "apiKey").is_empty(), "createdAt": p["createdAt"] });
         for k in ["baseUrl", "configDir"] { if !s(&p, k).is_empty() { v[k] = p[k].clone(); } }
         if p["kind"] == json!(crate::openrouter::KIND) {
@@ -1550,7 +1567,7 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let Some(prov) = prov else { return Some(answer(400, json!({ "error": "Unknown provider." }))) };
             if Work::harness_of(&prov).is_none() { return Some(answer(400, json!({ "error": "That provider cannot run Work: it is neither Claude Code nor Jcode PGM. Use it for the API or the Unity section instead." }))); }
             if let Some(why) = crate::openrouter::work_off(&**hub, &prov) { return Some(answer(400, json!({ "error": why, "workOff": true }))); } // OpenRouter without Jcode PGM on this server
-            let ids: Vec<String> = if prov["kind"] == json!("host") { w.model_ids() } else { prov["models"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+            let ids: Vec<String> = if prov["kind"] == json!("host") { w.model_ids(ai) } else { prov["models"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
             let Some(model) = b["model"].as_str().map(String::from) else { return Some(answer(400, json!({ "error": "Unknown model." }))) };
             // a jcode provider without a model list takes any model id (jcode resolves it; empty = jcode's default)
             let open = prov["kind"] == json!(crate::jcode::KIND) && ids.is_empty();

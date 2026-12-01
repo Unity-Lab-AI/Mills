@@ -145,7 +145,11 @@ pub fn put_provider(hub: &dyn AiHub, rec: Value) {
     match list.iter_mut().find(|x| x["id"] == rec["id"]) { Some(p) => *p = rec, None => list.push(rec) }
     save_providers(hub, list);
 }
-fn host_models(hub: &dyn AiHub) -> Vec<String> { hub.cfg().get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default() }
+/// The hub's Claude models: the configured ones and those an AI host discovered (ai_hosts::claude_models).
+fn host_models(hub: &dyn AiHub) -> Vec<String> { hub.ai().claude_model_ids() }
+/// Whether the request names no models of its own (then the provider takes the hub's list, and an Anthropic key keeps
+/// offering the hub's list as it grows: `defaultModels`, work.rs live_models).
+fn no_own_models(m: &Value) -> bool { clean_models(m, vec![]).is_empty() }
 fn clean_models(m: &Value, fallback: Vec<String>) -> Vec<String> {
     let list: Vec<String> = match m { Value::Array(a) => a.iter().map(|x| match x { Value::String(t) => t.trim().to_string(), Value::Null => String::new(), v => v.to_string() }).collect(), Value::String(t) => t.split(|c: char| c == ',' || c.is_whitespace()).map(|x| x.trim().to_string()).collect(), Value::Null => vec![], v => vec![v.to_string()] };
     let list: Vec<String> = list.into_iter().filter(|x| !x.is_empty()).take(20).collect();
@@ -191,6 +195,7 @@ fn add_provider(hub: &dyn AiHub, user: &str, b: &Value) -> Result<Value, String>
             let ok = k.strip_prefix("sk-ant-").map(|r| r.len() >= 20 && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')).unwrap_or(false);
             if !ok { return Err("That does not look like an Anthropic API key (sk-ant-…).".into()); }
             p["apiKey"] = json!(k); p["models"] = json!(clean_models(&b["models"], host_models(hub)));
+            p["defaultModels"] = json!(no_own_models(&b["models"]));
         }
         "claude-cli" => {
             let d = s(b, "configDir").trim().to_string();
@@ -254,7 +259,8 @@ fn update_provider(hub: &dyn AiHub, user: &str, id: &str, b: &Value) -> Result<V
     if p["kind"] == json!(crate::openrouter::KIND) {
         // the pairs are the models: only they are offered and routed
         if b.get("pairs").is_some() { let ps = crate::openrouter::clean_pairs(&b["pairs"])?; p["models"] = json!(ps.iter().map(|x| x["id"].clone()).collect::<Vec<_>>()); p["pairs"] = json!(ps); }
-    } else if b.get("models").is_some() { let fb = if p["kind"] == json!("openai") || p["kind"] == json!("jcode") { p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() } else { host_models(hub) }; p["models"] = json!(clean_models(&b["models"], fb)); }
+    } else if b.get("models").is_some() { let fb = if p["kind"] == json!("openai") || p["kind"] == json!("jcode") { p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() } else { host_models(hub) }; p["models"] = json!(clean_models(&b["models"], fb));
+        if p["kind"] == json!("anthropic") { p["defaultModels"] = json!(no_own_models(&b["models"])); } }
     if !s(b, "apiKey").is_empty() && p["kind"] != json!("claude-cli") && p["kind"] != json!("jcode") { p["apiKey"] = json!(s(b, "apiKey").trim()); }
     if p["kind"] == json!("openai") && b.get("responses").is_some() { if b["responses"] == json!(true) { p["responses"] = json!(true); } else if let Some(m) = p.as_object_mut() { m.remove("responses"); } }
     if p["kind"] == json!("jcode") {

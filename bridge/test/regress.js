@@ -2274,7 +2274,30 @@ async function run() {
     check('R697', 'a native host asks Claude itself which models its login can use (GET /v1/models with that login, the OAuth beta) and offers them: the hub lists the new one (claude-fable-5-2) with its display name for the dropdown, newest first, never a deprecated one, the settings\' own extra kept after them, and the host\'s settings file untouched',
       !!prov697 && JSON.stringify(r697.models) === JSON.stringify(['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-4-8']) && r697.names['claude-fable-5-2'] === 'Claude Fable 5.2'
       && r697.asked >= 1 && JSON.stringify(r697.saved) === JSON.stringify(['claude-haiku-5-5', 'claude-opus-4-8']), JSON.stringify(r697));
-  } else for (const [id, what] of [['R696', 'a host after a power-off'], ['R697', 'Claude\'s own model list']]) skip(id, what + ' (5.87.0)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+    // R700: what a host discovered is the hub's too: /api/check's models (the dropdown's labels), the hub's own Claude and
+    // an Anthropic key without a list of its own offer it, and /api/model takes it; an unknown model is still refused
+    const h700 = await mk('r700-host', 'r700', ['claude-haiku-5-5']);
+    const before700 = ((await call('/api/check', A)).data.models || []).map((m) => m.id);
+    const p700 = start(h700);
+    const seen700 = await until(async () => { const ms = (await call('/api/check', A)).data.models || []; return ms.find((m) => m.id === 'claude-fable-5-2') || null; });
+    const key700 = (await call('/api/providers/add', U, { kind: 'anthropic', label: 'R700 key', apiKey: 'sk-ant-r700' + 'x'.repeat(24) })).data.provider || {};
+    const own700 = (await call('/api/providers/add', U, { kind: 'anthropic', label: 'R700 own list', apiKey: 'sk-ant-r700' + 'y'.repeat(24), models: 'claude-opus-5-5' })).data.provider || {};
+    const chk700 = (await call('/api/check', U)).data || {}, provs700 = chk700.providers || [];
+    const keySees = (provs700.find((p) => p.id === key700.id) || {}).models || [], ownSees = (provs700.find((p) => p.id === own700.id) || {}).models || [], hubSees = (provs700.find((p) => p.id === 'host') || {}).models || [];
+    const pickKey = await call('/api/model', U, { provider: key700.id, model: 'claude-fable-5-2' }), pickHub = await call('/api/model', U, { provider: 'host', model: 'claude-fable-5-2' });
+    const pickOwn = await call('/api/model', U, { provider: own700.id, model: 'claude-fable-5-2' }), pickBad = await call('/api/model', U, { provider: 'host', model: 'claude-nope-1' });
+    killTree(p700);
+    await call('/api/model', U, { model: 'claude-opus-5-5', provider: 'host' });
+    for (const x of [key700, own700]) if (x.id) await call('/api/providers/remove', U, { id: x.id });
+    await call('/api/hosts/remove', A, { id: h700.id });
+    const after700 = ((await call('/api/check', A)).data.models || []).map((m) => m.id);
+    const html700 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const r700 = { before: before700.includes('claude-fable-5-2'), seen: seen700, key: keySees, own: ownSees, hub: hubSees.includes('claude-fable-5-2'), pick: [pickKey.status, pickHub.status, pickOwn.status, pickBad.status], after: after700.includes('claude-fable-5-2') };
+    check('R700', 'the Claude models an AI host discovered are the hub\'s too: /api/check\'s models lists claude-fable-5-2 labelled "Claude Fable 5.2" (the dropdown\'s names), the hub\'s own Claude and an Anthropic key added without a model list offer it and /api/model takes it there, a key with its own list keeps it and refuses fable, an unknown model is still refused, and when the host is removed the model goes (unless another connected host found it too); [static] the page\'s /model command offers the model menu\'s list, not a fixed one',
+      !!seen700 && seen700.label === 'Claude Fable 5.2' && keySees.includes('claude-fable-5-2') && keySees.includes('claude-opus-5-5') && JSON.stringify(ownSees) === JSON.stringify(['claude-opus-5-5']) && r700.hub
+      && pickKey.status === 200 && pickHub.status === 200 && pickOwn.status === 400 && pickBad.status === 400 && (r700.before || !r700.after) /* another host still connected may have found it too */
+      && /get choices\(\) \{ return modelChoices\(\); \}/.test(html700) && !/choices: \['opus', 'sonnet'/.test(html700), JSON.stringify(r700));
+  } else for (const [id, what] of [['R696', 'a host after a power-off'], ['R697', 'Claude\'s own model list'], ['R700', 'the hub offers the models a host discovered']]) skip(id, what + ' (5.87.0)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
   // Hosting controls on the hub page (R191, 5.12.0; T-160): the person who runs a host monitors it (status the host reports),
   // controls it (pause / resume / restart / update / log) and sees who is using it, from Settings → My AI hosts. The cap `control`.
   if (RUST_HUB && NATIVE_BIN.host) {

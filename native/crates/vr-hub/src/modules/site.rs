@@ -106,7 +106,7 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     let st = w.state(a); let prefs = std::fs::read_to_string(a.dir.join("state.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["prefs"].clone()).filter(Value::is_object).unwrap_or(json!({}));
     let (build, mods) = hub.mods.build.get(hub);
     let s = |k: &str| st[k].as_str().unwrap_or("").to_string();
-    let mut v = json!({ "ok": true, "username": a.username, "display": a.display, "admin": a.admin, "models": hub.cfg.get("models").cloned().unwrap_or(json!([])), "model": s("model"), "defaultModel": w.default_model_of(a),
+    let mut v = json!({ "ok": true, "username": a.username, "display": a.display, "admin": a.admin, "models": ai.claude_models(), // the configured ones and those an AI host discovered "model": s("model"), "defaultModel": w.default_model_of(a),
         "project": w.project_of(a), "projects": w.project_list(), "prefs": prefs, "share": w.share_of(&a.username),
         "provider": if s("provider").is_empty() { "host".to_string() } else { s("provider") }, "effectiveProvider": w.effective(ai, &a.username, &s("provider")).map(|p| p["id"].clone()).unwrap_or(json!("")),
         "defaultProvider": w.default_for(ai, &a.username).map(|p| p["id"].clone()).unwrap_or(json!("")), "hubClaude": hub.cfg.get("hubClaude") != Some(&json!(false)),
