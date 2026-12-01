@@ -94,7 +94,19 @@ pub fn stop(pid: u32, within: Duration) -> bool {
 /// `<checkout>/native/dist/<target>/`), the first that holds `marker` (e.g. `bridge`). None when none does.
 pub fn checkout_of(dir: &Path, marker: &str) -> Option<PathBuf> { dir.ancestors().take(4).find(|d| d.join(marker).is_dir()).map(Path::to_path_buf) }
 /// The folder this program's file is in (None when it cannot be told).
-pub fn exe_dir() -> Option<PathBuf> { std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e)).and_then(|e| e.parent().map(Path::to_path_buf)) }
+pub fn exe_dir() -> Option<PathBuf> { std::env::current_exe().ok().map(|e| real(&e)).and_then(|e| e.parent().map(Path::to_path_buf)) }
+/// A path made absolute with `.` and `..` worked out, for handing to other programs and to people: Linux resolves links
+/// too (canonicalize); Windows does it by the text only, because canonicalize gives `\\?\C:\…` paths that `cmd`, Node
+/// and the Run key do not take.
+pub fn real(p: &Path) -> PathBuf {
+    if !cfg!(windows) { if let Ok(c) = std::fs::canonicalize(p) { return c; } }
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c { std::path::Component::CurDir => {}, std::path::Component::ParentDir => { out.pop(); }, other => out.push(other.as_os_str()) }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -119,6 +131,14 @@ mod tests {
         std::fs::create_dir_all(d.join("bridge")).unwrap();
         assert_eq!(checkout_of(&dist, "bridge"), Some(d.clone()));
         assert_eq!(checkout_of(&d, "bridge"), Some(d.clone()), "the checkout itself");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn real_paths_have_no_dots() {
+        let d = std::env::temp_dir().join(format!("pgm-launcher-real-{}", std::process::id())); std::fs::create_dir_all(d.join("a").join("b")).unwrap();
+        let r = real(&d.join("a").join("b").join("..").join("."));
+        assert_eq!(r, real(&d.join("a")));
+        assert!(!r.display().to_string().starts_with(r"\\?\"), "no verbatim prefix");
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

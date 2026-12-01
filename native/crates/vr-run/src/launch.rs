@@ -27,9 +27,9 @@ fn has(args: &[String], k: &str) -> bool { args.iter().any(|a| a == k) }
 
 /// The bridge folder this launcher works on.
 pub fn find_bridge(args: &[String]) -> Result<PathBuf, String> {
-    if let Some(r) = arg(args, "--root") { let p = PathBuf::from(&r); return Ok(std::fs::canonicalize(&p).unwrap_or(p)); }
+    if let Some(r) = arg(args, "--root") { return Ok(launcher::real(Path::new(&r))); }
     if let Some(c) = launcher::exe_dir().and_then(|d| launcher::checkout_of(&d, "bridge")) { return Ok(c.join("bridge")); }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cwd = launcher::real(&std::env::current_dir().map_err(|e| e.to_string())?);
     bridge_from(&cwd).ok_or_else(|| format!("Cannot tell which VibeRoller folder to run ({}): run it from the VibeRoller folder or its bridge folder, or give --root <bridge folder>.", cwd.display()))
 }
 fn bridge_from(cwd: &Path) -> Option<PathBuf> {
@@ -130,7 +130,7 @@ fn run_js(bridge: &Path, node: &Path) -> i32 {
 }
 
 fn background(args: &[String], bridge: &Path, port: u16) -> i32 {
-    let exe = std::env::current_exe().map(|e| std::fs::canonicalize(&e).unwrap_or(e)).unwrap_or_else(|_| "vr-run".into());
+    let exe = std::env::current_exe().map(|e| launcher::real(&e)).unwrap_or_else(|_| "vr-run".into());
     let log = bridge.join("vr-run.log");
     let mut a: Vec<String> = vec!["start".into(), "--root".into(), bridge.display().to_string(), "--port".into(), port.to_string()];
     if let Some(p) = arg(args, "--path") { a.extend(["--path".into(), p]); }
@@ -210,7 +210,7 @@ fn autostart(args: &[String]) -> i32 {
         println!("This checkout runs an AI node (bridge/ai-node.json), not the hub: the AI host starts itself with `vr-host boot sign-in` (Windows) or `vr-host boot user` (Linux), or `vr-host boot service` from boot. Nothing changed.");
         return 1;
     }
-    let exe = std::env::current_exe().map(|e| std::fs::canonicalize(&e).unwrap_or(e)).map(|e| e.display().to_string()).unwrap_or_default();
+    let exe = std::env::current_exe().map(|e| launcher::real(&e)).map(|e| e.display().to_string()).unwrap_or_default();
     let spec = autostart_spec(&exe, &bridge, cfg!(windows), &std::env::var("PATH").unwrap_or_default());
     let svc = pgm_platform_internal::service::status(&spec.name);
     if !cfg!(windows) && svc.exists {

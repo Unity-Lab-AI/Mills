@@ -49,9 +49,9 @@ fn words(args: &[String]) -> Vec<String> {
 
 /// The VibeRoller checkout to work on (see the top of this file).
 fn find_root(args: &[String]) -> Result<PathBuf, String> {
-    if let Some(r) = arg(args, "--root") { return Ok(std::path::absolute(&r).unwrap_or_else(|_| PathBuf::from(r))); }
+    if let Some(r) = arg(args, "--root") { return Ok(launcher::real(Path::new(&r))); }
     if let Some(d) = launcher::exe_dir().and_then(|d| launcher::checkout_of(&d, "bridge")) { return Ok(d); }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cwd = launcher::real(&std::env::current_dir().map_err(|e| e.to_string())?);
     root_from_cwd(&cwd).ok_or_else(|| format!("Cannot tell which VibeRoller folder this is ({}): run it from the VibeRoller folder, or give --root <folder>.", cwd.display()))
 }
 fn root_from_cwd(cwd: &Path) -> Option<PathBuf> {
