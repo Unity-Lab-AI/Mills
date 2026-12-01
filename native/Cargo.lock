@@ -6179,6 +6179,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vr-data"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "pgm-dist-internal",
+ "pgm-platform-internal",
+]
+
+[[package]]
 name = "vr-desktop"
 version = "0.1.0"
 dependencies = [
@@ -6270,7 +6280,9 @@ dependencies = [
 name = "vr-run"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pgm-core-internal",
+ "pgm-platform-internal",
  "serde_json",
  "tokio",
 ]
