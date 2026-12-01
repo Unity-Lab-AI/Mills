@@ -118,7 +118,7 @@ fn worker(model: Shared, ctx: egui::Context, rx: mpsc::Receiver<Cmd>, stamp: Opt
         let row = &mut m.rows[idx(p)];
         match r {
             Ok(o) => { row.apt_possible = flow::apt_possible(&env, &sys, &o); row.offer = Some(o); row.code = Some(code); row.note.clear(); }
-            Err(e) => { row.offer = None; row.code = None; row.note = if matches!(e.code(), 404 | 410) { format!("{e} (Signing in, above, gets a new one.)") } else { e.to_string() }; }
+            Err(e) => { row.offer = None; row.code = None; row.note = if matches!(e.code(), 404 | 410) { format!("{} (signing in, above, gets a new one).", e.to_string().trim_end_matches('.')) } else { e.to_string() }; }
         }
         drop(m); repaint();
     };

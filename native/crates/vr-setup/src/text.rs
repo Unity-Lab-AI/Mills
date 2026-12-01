@@ -105,7 +105,7 @@ async fn install_inner(args: &Args, stamp: Option<Stamp>, env: &Env, sys: &Real,
         Some(s) => match hub.offer(&s.code, Os::current()).await {
             Ok(o) => (stamp_product.unwrap_or(Product::JcodePgm), s.code.clone(), o),
             Err(e) if matches!(e.code(), 404 | 410) => {
-                println!("This download's install code cannot be used any more ({e}). Sign in instead:");
+                println!("This download's install code cannot be used any more ({}). Sign in instead:", e.to_string().trim_end_matches('.'));
                 signed(&hub, args, stamp_product, t, keep).await?
             }
             Err(e) => return Err(e),
