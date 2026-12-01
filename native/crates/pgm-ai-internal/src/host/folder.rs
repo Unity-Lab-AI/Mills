@@ -4,6 +4,8 @@
 //!   ai-node.json         the settings (holds the token: private)
 //!   ai-node.status.json  the running host's live status, rewritten within a second of every change
 //!   ai-node.lock         the running host's pid (one host per folder)
+//!   ai-node.instance     held locked (an OS file lock) by the running host: the OS lets go of it when that process ends,
+//!                        a crash or a power-off too, so a leftover pid can never keep a host from starting (5.87.0)
 //!   ai-node.log          what it did (the service and the background start write it)
 //!   ai-host.off          paused (the knife)
 //!   .stop-now / .restart-now   "now" or "quiet": requests from the control app, picked up within 2 s
@@ -37,14 +39,36 @@ impl Folder {
     pub fn read_json(&self, p: &Path) -> Option<Value> { std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()) }
     pub fn status_json(&self) -> Value { self.read_json(&self.status()).unwrap_or_else(|| json!({})) }
     /// The pid in the lock file, if that process is alive.
+    pub fn instance(&self) -> PathBuf { self.f("ai-node.instance") }
+    /// Whether a process holds this folder's instance lock right now (an OS lock: a host that ended, however it ended,
+    /// holds none).
+    pub fn instance_held(&self) -> bool {
+        let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.instance()) else { return false };
+        match f.try_lock() { Ok(()) => { let _ = f.unlock(); false } Err(_) => true }
+    }
+    /// The running host's pid, when a host runs in this folder. A host holds the instance lock (5.87.0); one older than
+    /// that holds none, so its pid counts only while that pid is still a host program. VibeRoller 5.87.0: a pid alone was
+    /// trusted, and after a power-off Windows had often given the old pid to another program at boot, so the host waited
+    /// for that program "to end" for ever and never connected until it was restarted by hand.
     pub fn host_pid(&self) -> Option<u32> {
-        let pid: u32 = std::fs::read_to_string(self.lock()).ok()?.trim().parse().ok()?;
-        if pid != 0 && pid_alive(pid) { Some(pid) } else { None }
+        let pid: Option<u32> = std::fs::read_to_string(self.lock()).ok().and_then(|t| t.trim().parse().ok());
+        if self.instance_held() { return Some(pid.unwrap_or(0)); }
+        let pid = pid.filter(|p| *p != 0)?;
+        (pid_alive(pid) && is_host_program(pid)).then_some(pid)
     }
 }
 
 /// Is that process still there? (pgm-platform-internal since 5.0.0)
 pub use pgm_platform_internal::proc::pid_alive;
+
+/// Whether a live pid runs a host program (the native vr-host / vr-hostw, or node for the JavaScript host). When the
+/// program cannot be told (macOS), a live pid counts, as it always did.
+pub fn is_host_program(pid: u32) -> bool {
+    match pgm_platform_internal::proc::pid_image(pid) {
+        Some(n) => n.starts_with("vr-host") || n.starts_with("node"),
+        None => cfg!(target_os = "macos"),
+    }
+}
 
 /// One line in the log: "HH:MM:SS [ai-host] …" to stdout (the service / background start send stdout to ai-node.log).
 pub fn log(msg: impl AsRef<str>) {

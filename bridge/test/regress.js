@@ -250,6 +250,7 @@ function fakeResponses(req, res, body, via) {
 // a stream with the usage (and `cost`, only when `usage: {include: true}` was asked for) in the last chunk; `COST=<usd>` in the
 // request sets the cost, `OR-ERR` makes it a 429.
 const fakeOr = { calls: [] };
+const fakeAnthropicModels = { hits: 0 }; // R697
 // R647-R650 (T-381): the catalogue the fake serves, and the management key it gives the credits to
 const R647_MGMT = 'sk-or-v1-r647-management-0123456789';
 const R647_MODELS = [{ id: 'deepseek/deepseek-chat-v3.1', name: 'DeepSeek: V3.1', created: 20, context_length: 163840, supported_parameters: ['tools', 'reasoning'], pricing: { prompt: '0.00000025', completion: '0.00000095' }, architecture: { input_modalities: ['text'] } },
@@ -422,6 +423,15 @@ function startFakeOllama() {
       // fake Anthropic + ChatGPT backends behind an AI host's login relays: they only answer to the HOST's tokens (never
       // the hub's placeholder), and report usage like Anthropic does (CAPTEST in the body = 95 % used, resets in 3 s)
       if (req.url.startsWith('/aapi/v1/messages')) return fakeAnthropic(req, res, body, 'api'); // R575: an Anthropic API-key provider's endpoint (config api.anthropicBase)
+      // R697 (5.87.0): Anthropic's model list, as the host's Claude login sees it (the HOST's token only, with the OAuth beta)
+      if (req.url.startsWith('/anthropic/v1/models')) {
+        fakeAnthropicModels.hits++;
+        const ok = req.headers.authorization === 'Bearer fake-oauth-token' && /oauth-2025-04-20/.test(req.headers['anthropic-beta'] || '');
+        if (!ok) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'bad models auth' } })); }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ data: [{ id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2', lifecycle: 'active', type: 'model' }, { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', lifecycle: 'active', type: 'model' },
+          { id: 'claude-fable-5-1', display_name: 'Claude Fable 5.1', lifecycle: 'deprecated', type: 'model' }], has_more: false }));
+      }
       if (req.url.startsWith('/anthropic/v1/messages')) {
         const ok = req.headers.authorization === 'Bearer fake-oauth-token' && /oauth-2025-04-20/.test(req.headers['anthropic-beta'] || '');
         if (!ok) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'bad relay auth: ' + String(req.headers.authorization || '').slice(0, 30) } })); }
@@ -2224,6 +2234,47 @@ async function run() {
       && /\/api\/hosts\/scope/.test(html189) && /hostScopes/.test(html189) && /What each person may use/.test(html189),
       `unscoped ${unscopedB.status}; refused ${[notOwner, badModel, badUse, forOwner, badWho].map((r) => r.status).join('/')}; t-user sees local ${locU && locU.models.join()} claude ${claU && claU.models.join()} owner ${ownerSees && ownerSees.models.join()}; api ${okA.status}/${noB.status} "${String(noBBody.error && noBBody.error.message).slice(0, 120)}"; work "${wNoText.slice(0, 140)}" then "${wYesText.slice(0, 80)}"; no api ${noApi.status}; group ${viaGroup && viaGroup.models.join()} ${groupAsk.status}/${groupNoA.status}; own ${ownWins && ownWins.models.join()} ${ownAsk.status}/${ownNoB.status}; stored ${JSON.stringify(db189.scopes || {}).slice(0, 200)}`);
   } else skip('R189', 'sharing with scopes (per person: models and work / api / unity)', 'the Rust hub\'s: --rust-hub runs it');
+  // R696 / R697 (5.87.0): a native host after a power-off, and the Claude models it offers
+  if (RUST_HUB && NATIVE_BIN.host) {
+    const mk = async (dirName, provId, models) => {
+      const h = (await call('/api/hosts/new', A, {})).data.host || {}, c = (await call('/api/hosts/config', A, { id: h.id })).data.config || {};
+      const dir = path.join(SCRATCH, dirName); fs.mkdirSync(dir, { recursive: true });
+      const cfg = path.join(dir, 'ai-node.json');
+      fs.writeFileSync(cfg, JSON.stringify({ hub: H, id: h.id, token: c.token, user: 't-admin', autoUpdate: false, engines: {}, providers: [{ id: provId, kind: 'claude-relay', label: 'R697 Claude', models, allowedUsers: [], configDir: path.join(SCRATCH, 'host-claude-login'), baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/anthropic` }] }), { mode: 0o600 });
+      return { id: h.id, dir, cfg };
+    };
+    const start = (x) => { const out = fs.openSync(path.join(x.dir, 'out.log'), 'a'); const p = spawn(NATIVE_BIN.host, ['host', '--config', x.cfg], { cwd: x.dir, stdio: ['ignore', out, out], windowsHide: true }); p.code = null; p.on('exit', (c) => { p.code = c; }); return p; };
+    const hostOf = async (id) => (((await call('/api/hosts/status', A)).data || {}).hosts || []).find((x) => x.id === id) || null;
+    const until = async (pred, n = 80) => { let x = null; for (let i = 0; i < n; i++) { x = await pred(); if (x) return x; await sleep(250); } return x; };
+    // R696: the lock file names a pid that is alive but is not a host (after a reboot Windows gives old pids to other programs)
+    const h696 = await mk('r696-host', 'r696', ['claude-haiku-5-5']);
+    const other = spawn(process.platform === 'win32' ? 'ping' : 'sleep', process.platform === 'win32' ? ['-n', '120', '127.0.0.1'] : ['120'], { stdio: 'ignore', windowsHide: true });
+    fs.writeFileSync(path.join(h696.dir, 'ai-node.lock'), String(other.pid));
+    const p696 = start(h696);
+    const on696 = await until(async () => { const x = await hostOf(h696.id); return x && x.online ? x : null; });
+    // a real second host in the same folder is still refused (exit 2), the first one holding the folder
+    const second = start(h696);
+    await until(async () => (second.code !== null ? true : null), 40);
+    const r696 = { online: !!on696, firstRunning: p696.code === null, secondExit: second.code };
+    killTree(p696); try { other.kill(); } catch {}
+    check('R696', 'a native host starts and connects when its lock file names a pid that is alive but is not a host (after a power-off Windows hands the old pid to another program at boot, and the host used to wait for that program "to end" for ever); a real second host in the same folder is still refused (exit 2)',
+      r696.online && r696.firstRunning && r696.secondExit === 2, JSON.stringify(r696));
+    // R697: Claude's own list: what the login can use, by name, with no deprecated model, without touching the host's settings
+    const h697 = await mk('r697-host', 'r697', ['claude-haiku-5-5', 'claude-opus-4-8']); // claude-opus-4-8: an extra the settings name
+    const hits0 = fakeAnthropicModels.hits;
+    const p697 = start(h697);
+    const prov697 = await until(async () => {
+      const ps = ((await call('/api/providers', A)).data || {}).providers || [];
+      const p = ps.find((x) => x.id === 'h:' + h697.id + '/r697'); return p && (p.models || []).includes('claude-fable-5-2') ? p : null;
+    });
+    const saved697 = JSON.parse(fs.readFileSync(h697.cfg, 'utf8')).providers[0].models;
+    killTree(p697);
+    for (const x of [h696, h697]) await call('/api/hosts/remove', A, { id: x.id });
+    const r697 = { models: prov697 && prov697.models, names: prov697 && prov697.modelNames, asked: fakeAnthropicModels.hits - hits0, saved: saved697 };
+    check('R697', 'a native host asks Claude itself which models its login can use (GET /v1/models with that login, the OAuth beta) and offers them: the hub lists the new one (claude-fable-5-2) with its display name for the dropdown, newest first, never a deprecated one, the settings\' own extra kept after them, and the host\'s settings file untouched',
+      !!prov697 && JSON.stringify(r697.models) === JSON.stringify(['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-4-8']) && r697.names['claude-fable-5-2'] === 'Claude Fable 5.2'
+      && r697.asked >= 1 && JSON.stringify(r697.saved) === JSON.stringify(['claude-haiku-5-5', 'claude-opus-4-8']), JSON.stringify(r697));
+  } else for (const [id, what] of [['R696', 'a host after a power-off'], ['R697', 'Claude\'s own model list']]) skip(id, what + ' (5.87.0)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
   // Hosting controls on the hub page (R191, 5.12.0; T-160): the person who runs a host monitors it (status the host reports),
   // controls it (pause / resume / restart / update / log) and sees who is using it, from Settings → My AI hosts. The cap `control`.
   if (RUST_HUB && NATIVE_BIN.host) {

@@ -7,6 +7,53 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.87.0 — 2026-11-30
+
+MINOR (AI hosts offer the models Claude lists for their login, not a fixed list): **new Claude models show up by
+themselves, and a host comes back after a reboot.** Sponge: *"if there are models accessible to gee, those should be
+accessible within viberoller's drop down … it can fetch the list of models from claude directly"*, and Gee's host
+often did not show up after a reboot until he restarted it by hand.
+
+### Changed
+- **A host asks Claude itself which models its login can use.**
+  - **How:** a native host asks Anthropic's `GET /v1/models` with each Claude provider's own login (the token never
+    leaves the machine) at start, every 6 hours, and at each hello.
+  - **What it offers:** the active models (never deprecated or retired), newest first, followed by any extra model its
+    settings name.
+  - **The names:** the display names go to the hub (`modelNames`, add-only), so the Work dropdown says "Claude Fable
+    5.2".
+  - **When it can't ask** (no login, offline): the settings' list, as before. The settings file itself is never
+    changed.
+  - **Before:** a host offered the list written into its settings when it was downloaded, and the hub refuses any model
+    not on it, so a new model never showed.
+- **A host no longer waits for ever after a power-off.**
+  - **The problem:** the "already running" check trusted the pid in `ai-node.lock`. After a power-off Windows had often
+    given that pid to another program at boot, so the host waited for that program "to end", for ever, and never
+    connected.
+  - **Now:** a host holds an OS file lock (`ai-node.instance`), which the OS frees when its process ends, however it
+    ends.
+  - **An older host** (holding no such lock) counts only while its pid is still a host program (`vr-host*` / `node`).
+- **A host in steady use updates, and announces changes, between runs.**
+  - **The problem:** an automatic update that had waited 30 minutes for a quiet moment still had to find "nothing in
+    flight" on a 5-minute tick. A host serving the team's Work runs back to back is free only for seconds between
+    them, so it practically never updated. Gee's host was still on 5.70.5.
+  - **Now:** the update, a requested `vr-host update`, and a fresh hello for a changed offer (new models) all wait in a
+    2-second loop and take the first free seconds.
+- **The sign-in launcher (`vr-hostw`) puts the program back** when an update cut off by a power-off left
+  `vr-host.exe` missing. It uses the downloaded `.new`, else the previous `.old`.
+
+### Note for a host older than 5.87.0 (Gee's 5.70.5)
+- It still has the old update timing, so it may not update by itself while it is in use.
+- Update it once by hand: install the new AI host from Download, or run `vr-host update` at a quiet moment.
+
+### Tests
+- R696 (new): a host starts and connects when its lock file names a live pid that is not a host; a real second host
+  in the same folder is still refused (exit 2).
+- R697 (new): a host asks the fake Claude for its models.
+  - The hub lists claude-fable-5-2 with its name, not the deprecated one, with the settings' extra after it.
+  - The host's settings are untouched.
+- Unit tests: the model list's parsing and merging, the idle actions, and the launcher's recovery.
+
 ## 5.86.1 — 2026-11-30
 
 PATCH: **the auto-deploy no longer calls a made data snapshot "failed".** GNU tar exits 1 when a file changed while it

@@ -2777,6 +2777,8 @@ function showModels(d) {
     // T-383: a key of one's own by its name
     g.label = orp ? (p.personal ? 'OpenRouter · ' + (p.label || 'my key') : 'This hub · OpenRouter' + (provs.filter((x) => x.kind === 'openrouter' && !x.personal).length > 1 ? ' · ' + p.label : '')) + (p.workOff ? ' · not set up on this server' : '') // T-381: the team's entries are hosted by this hub
       : (p.kind === 'host-claude' ? 'Claude (' + (p.nickname || p.label) + ')' + (p.owner && p.owner !== me.username ? ' (' + nickOf(p.owner) + ')' : '') : provName(p)) + (p.online === false ? ' · offline' : p.capped ? ' · at its usage cap' : '');
+    // 5.87.0: a host's Claude names the models Claude itself listed ("Claude Fable 5.2"): those names, here and wherever a model is named
+    for (const [id, nm] of Object.entries(p.modelNames || {})) if (nm && !modelLabels[id]) modelLabels[id] = nm;
     for (const m of p.models || []) { const o = document.createElement('option'); o.value = p.id + '|' + m; o.textContent = orp ? (pairLabel[m] || m) : modelName(m); o.disabled = p.online === false || !!p.workOff; if (p.workOff) o.title = p.workOff; g.append(o); }
     sel.append(g);
   }
