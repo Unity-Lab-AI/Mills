@@ -556,6 +556,8 @@ impl Work {
         let mut env = json!({ "MILLS_BRIDGE": format!("http://127.0.0.1:{}", self.cfg.port), "MILLS_INTERNAL": run_secret, "MILLS_USER": a.display, "MILLS_ACCOUNT": a.username });
         let planner = sessions::is_planner(a, &sx.sid);
         if !sx.primary || planner { env["MILLS_SESSION"] = json!(sx.sid); } // its PC tools reach the page of THIS session's run (and the relay knows a planner session)
+        // item 11: with tool output shaped on the relay, the team tool context_fetch brings a stashed output back
+        if crate::relay_shape::enabled(self.cfg.get("work"), self.cfg.get("instance")) { env["MILLS_CONTEXT_FETCH"] = json!("1"); }
         let srv = |js: &str| json!({ "command": node, "args": [std::path::absolute(self.root.join(js)).unwrap_or_default().display().to_string()], "env": env });
         // a planner session (T-275) has no PC tools at all: it plans, it does not build
         if planner { return json!({ "mcpServers": { "board": srv("board-mcp.js"), "team": srv("team-mcp.js") } }); }
@@ -1314,6 +1316,15 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
                 let mut r = r; r["project"] = json!(project); r["worktree"] = json!(wd.dir.display().to_string());
                 return json!({ "ok": true, "result": r });
             }
+            // item 11 (5.87.0 review): lines of a tool output the relay shaped and stashed (relay_shape), by its handle
+            "context_fetch" => {
+                let id = s(&args, "id");
+                let n = |k: &str, alt: &str| args[k].as_u64().or(args[alt].as_u64()).map(|x| x as usize);
+                let from = n("from_line", "from").unwrap_or(1);
+                let to = n("to_line", "to").unwrap_or(from + 199);
+                let dir = a.dir.join("context-stash");
+                return match crate::relay_shape::fetch(&dir, &id, from, to) { Some(v) => json!({ "ok": true, "result": v }), None => json!({ "ok": false, "error": format!("No stashed output {id}.") }) };
+            }
             "my_providers" => {
                 let st = w.state(&a);
                 let list: Vec<Value> = providers_list(&**hub, account).into_iter().map(|p| json!({ "id": p["id"], "label": p["label"], "kind": p["kind"], "owner": if s(&p, "owner").is_empty() { json!("host") } else { p["owner"].clone() }, "shared": p["shared"], "models": p["models"] })).collect();
@@ -1859,11 +1870,28 @@ async fn llm_via(hub: &Arc<dyn AiHub>, r: &Req, tok: &str, sub: &str) -> Resp {
     let Some((account, host, prov, exp)) = ent.filter(|e| e.3 > now_ms() && r.peer.ip().is_loopback() && !outside) else { return answer(401, json!({ "type": "error", "error": { "type": "authentication_error", "message": "Unknown relay." } })) };
     let _ = exp;
     let path = if r.query.is_empty() { sub.to_string() } else { format!("{sub}?{}", r.query) };
-    let headers: Vec<(String, String)> = r.headers.iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
+    let mut headers: Vec<(String, String)> = r.headers.iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
     let t0 = std::time::Instant::now();
     let via = if r.header(RELAY_HEADER).is_some() { "headroom" } else { "direct" };
+    // item 11 (5.87.0 review): the newest tool results shaped on the way out, as Jcode PGM shapes them (relay_shape: once,
+    // the first time a block is seen, the same bytes on every resend; config work.shapeToolOutput, on for dev by default).
+    // The path is not touched: the host relay's allow-list decides what may pass, as before.
+    let mut body = r.body.to_vec();
+    if r.method.as_str() == "POST" && (sub == "/v1/messages" || sub == "/v1/messages/count_tokens") && crate::relay_shape::enabled(hub.cfg().get("work"), hub.cfg().get("instance")) {
+        if let Some(acct) = hub.account(&account) {
+            let dir = acct.dir.join("context-stash");
+            let raw = std::mem::take(&mut body);
+            let (shaped, st) = tokio::task::spawn_blocking({ let raw = raw.clone(); move || crate::relay_shape::apply(&dir, &raw) }).await.unwrap_or_default();
+            if st.blocks > 0 {
+                let model = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v["model"].as_str().map(String::from)).unwrap_or_default();
+                if sub == "/v1/messages" { hub.ai().usage.note_shaping(&account, &model, &st); }
+                pgm_core_internal::obs::count("vr_relay_shaped_blocks", &[("via", via)]);
+            }
+            body = match shaped { Some(b) => { headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length")); b } None => raw };
+        }
+    }
     // a host live lends (the dev hub, T-335) is reached through live, for the run's own account
-    let out = hub.ai().login_fetch_for(&account, "work", &host, &prov, &path, r.method.as_str(), headers, r.body.to_vec()).await;
+    let out = hub.ai().login_fetch_for(&account, "work", &host, &prov, &path, r.method.as_str(), headers, body).await;
     let st = match &out { Ok(rel) => rel.status, Err(e) => if e.status == 0 { 503 } else { e.status } };
     pgm_core_internal::obs::count("vr_relay_calls", &[("status", &st.to_string()), ("via", via)]);
     pgm_core_internal::obs::observe_ms("vr_relay", &[("via", via)], t0.elapsed().as_secs_f64() * 1000.0);

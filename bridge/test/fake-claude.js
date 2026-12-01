@@ -372,6 +372,32 @@ process.stdin.on('end', async () => {
       if (u) out({ type: 'rate_limit_event', session_id: session, rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed', utilization: Number(u), resetsAt: Number(r.headers.get('anthropic-ratelimit-unified-5h-reset')) } });
     } catch (e) { relay = 'error:' + e.message; }
   }
+  // "SHAPETOOL" (R740, item 11 of the 5.87.0 review): a relayed run's model calls carry tool results, as the real Claude
+  // Code sends them: turn 1 ends with a big noisy build log, an error and a short output; turn 2 resends turn 1 whole and
+  // adds a big file read (in the text-block form, with a cache marker); turn 2 is then sent again (a retry). The fake
+  // upstream answers with the stash handle it saw; the run fetches lines of it back with the team tool context_fetch.
+  if (input.includes('SHAPETOOL') && process.env.ANTHROPIC_BASE_URL) {
+    const custom = Object.fromEntries((process.env.ANTHROPIC_CUSTOM_HEADERS || '').split('\n').map((l) => l.split(/:\s*/)).filter((x) => x.length >= 2 && x[0].trim()).map(([k, ...v]) => [k.trim(), v.join(':').trim()]));
+    const send = (messages) => fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages?beta=true', { method: 'POST', headers: { ...custom, 'content-type': 'application/json', authorization: 'Bearer ' + (process.env.ANTHROPIC_AUTH_TOKEN || ''), 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: 50, system: [{ type: 'text', text: 'R740 system' }], messages }) }).then((r) => r.json()).then((j) => ((j.content || [])[0] || {}).text || JSON.stringify(j)).catch((e) => 'error:' + e.message);
+    let build = '\x1b[1m   Compiling\x1b[0m start v0.1.0\n';
+    for (let i = 0; i < 400; i++) build += `   Compiling crate${i} v1.${i}.0\n`;
+    for (let i = 0; i < 60; i++) build += 'warning: noisy repeated line   \n';
+    build += 'error[E0308]: mismatched types\n  --> src/main.rs:17:20\n   |\n17 |     let n: u32 = "five";\n   |                  ^^^^^^ expected `u32`, found `&str`\n\nerror: could not compile `app` (bin "app") due to 1 previous error\n';
+    const failed = 'Error: ENOENT: no such file or directory\n' + 'at step padding line\n'.repeat(300);
+    const read = Array.from({ length: 900 }, (_, i) => `${String(i + 1).padStart(6)}\tconst value_${i} = ${i}; // the same comment again and again`).join('\n') + '\n' + '    \n'.repeat(5) + 'x\n'.repeat(40);
+    const turn1 = [{ role: 'user', content: 'R740 SHAPETOOL build it' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_740a', name: 'Bash', input: { command: 'cargo build' } }, { type: 'tool_use', id: 'toolu_740b', name: 'Bash', input: { command: 'cat missing' } }, { type: 'tool_use', id: 'toolu_740c', name: 'Bash', input: { command: 'echo hi' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_740a', content: build }, { type: 'tool_result', tool_use_id: 'toolu_740b', content: failed, is_error: true }, { type: 'tool_result', tool_use_id: 'toolu_740c', content: 'hi\n' }] }];
+    const a1 = await send(turn1);
+    const turn2 = [...turn1, { role: 'assistant', content: [{ type: 'text', text: 'it failed; reading the file' }, { type: 'tool_use', id: 'toolu_740d', name: 'Read', input: { file_path: '/w/src/big.js' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_740d', content: [{ type: 'text', text: read, cache_control: { type: 'ephemeral' } }] }] }];
+    const a2 = await send(turn2);
+    const a3 = await send(turn2);
+    const handle = (a1.match(/stash-[a-z0-9-]+/) || [''])[0];
+    const fetched = handle ? await relayTool()('context_fetch', { id: handle, from_line: 3, to_line: 4 }) : { ok: false, error: 'no handle in "' + a1.slice(0, 80) + '"' };
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'SHAPE:' + JSON.stringify({ a1, a2, a3, handle, fetched, buildBytes: build.length, readBytes: read.length }) }] } });
+  }
   // "CAPTEST": the 5-hour window is 95 % used and resets in 3 s (an AI host's cap check must refuse the next run until then)
   if (input.includes('CAPTEST') && !process.env.ANTHROPIC_BASE_URL) out({ type: 'rate_limit_event', session_id: session, rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed', utilization: 0.95, resetsAt: Math.floor(Date.now() / 1000) + 3 } });
   const usage = input.includes('USAGE');

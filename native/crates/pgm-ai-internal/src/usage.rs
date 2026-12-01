@@ -29,7 +29,7 @@ const CACHE_LEDGER_DAYS: u64 = 40;
 /// every host window from here); this copy then keeps what it saw in memory, on top of the file as it was at start.
 /// The cache ledger (T-400, `cache-ledger.jsonl`, the Rust hub's alone) is one line per answered request with its time,
 /// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from.
-pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf }
+pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf, shape: PathBuf }
 
 /// The most turns one `POST /api/cache-ledger/client` may carry (T-446).
 pub const CLIENT_BATCH_MAX: usize = 500;
@@ -76,7 +76,9 @@ impl Usage {
         prune_ledger(&ledger, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
         let client = root.join("client-ledger.jsonl");
         prune_client(&client, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
-        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()), client }
+        let shape = root.join("shape-ledger.jsonl");
+        prune_shape(&shape, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
+        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()), client, shape }
     }
     /// T-400: the cache ledger from before it existed, once (a marker file says it was done): every Work request in the
     /// accounts' journals of the last 40 days (each session's `work-sessions/<id>.jsonl` and its `.old` generation, the
@@ -137,6 +139,22 @@ impl Usage {
         let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.client) else { return 0 };
         lines.iter().filter(|l| writeln!(f, "{l}").is_ok()).count()
+    }
+    /// Item 11 (5.87.0 review): one relayed request whose tool results the relay shaped (`relay_shape`): the bytes and
+    /// tokens before and after, into `shape-ledger.jsonl` (numbers only, never content). A request that shaped nothing new
+    /// is left out.
+    pub fn note_shaping(&self, person: &str, model: &str, st: &crate::relay_shape::Stats) {
+        if st.blocks == 0 { return; }
+        let row = ShapeRow { at_ms: now_ms(), person: person.to_string(), model: model.chars().take(200).collect(), stats: st.clone() };
+        let Ok(line) = serde_json::to_string(&row) else { return };
+        use std::io::Write;
+        let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.shape) { let _ = writeln!(f, "{line}"); }
+    }
+    /// The shaped requests since `since_ms`, of one person (None: everyone's).
+    pub fn shape_rows(&self, since_ms: u64, person: Option<&str>) -> Vec<ShapeRow> {
+        let text = std::fs::read_to_string(&self.shape).unwrap_or_default();
+        text.lines().filter_map(|l| serde_json::from_str::<ShapeRow>(l).ok()).filter(|r| r.at_ms >= since_ms && person.map(|p| r.person == p).unwrap_or(true)).collect()
     }
     /// T-446: the client turns since `since_ms`, of one person (None: everyone's).
     pub fn client_rows(&self, since_ms: u64, person: Option<&str>) -> Vec<ClientTurn> {
@@ -348,7 +366,8 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     // against a paid token, once 20 intervals of readings carry tokens (null until then)
     let windows = if team { let since = now_ms().saturating_sub(days * 86_400_000); window_weights_json(&rows, &u.window_samples(since), 20) } else { Value::Null };
     let client = client_summary(&u.client_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
-    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows, "client": client })
+    let shaping = shape_summary(&u.shape_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
+    json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows, "client": client, "shaping": shaping })
 }
 
 /// `windowWeights` of /api/cache-stats: each window fitted from its own readings (T-448), `windows: { five_hour,
@@ -383,6 +402,45 @@ pub fn client_summary(rows: &[ClientTurn]) -> Value {
         out
     };
     json!({ "all": sum(rows.iter()), "bySub": group(&|r: &ClientTurn| r.sub.clone()), "byModel": group(&|r: &ClientTurn| r.model.clone()) })
+}
+
+/// One line of `shape-ledger.jsonl`: a relayed request whose tool results were shaped (see [`Usage::note_shaping`]).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeRow {
+    pub at_ms: u64,
+    pub person: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(flatten)]
+    pub stats: crate::relay_shape::Stats,
+}
+
+/// `shaping` of /api/cache-stats: the relay's tool-output shaping summed (`all`) and per model: requests, blocks shaped,
+/// bytes and tokens before and after, the share of tokens saved, how many were stashed, and which passes ran.
+pub fn shape_summary(rows: &[ShapeRow]) -> Value {
+    fn sum<'a>(rows: impl Iterator<Item = &'a ShapeRow>) -> Value {
+        let mut t = crate::relay_shape::Stats::default(); let mut n = 0u64;
+        for r in rows {
+            n += 1; let s = &r.stats;
+            t.blocks += s.blocks; t.reused += s.reused; t.raw_bytes += s.raw_bytes; t.shaped_bytes += s.shaped_bytes; t.raw_tokens += s.raw_tokens; t.shaped_tokens += s.shaped_tokens; t.stashed += s.stashed;
+            for (k, v) in &s.passes { *t.passes.entry(k.clone()).or_default() += v; }
+        }
+        json!({ "requests": n, "blocks": t.blocks, "rawBytes": t.raw_bytes, "shapedBytes": t.shaped_bytes, "savedBytes": t.raw_bytes.saturating_sub(t.shaped_bytes),
+            "rawTokens": t.raw_tokens, "shapedTokens": t.shaped_tokens, "savedTokens": t.raw_tokens.saturating_sub(t.shaped_tokens),
+            "savedShare": if t.raw_tokens == 0 { 0.0 } else { t.raw_tokens.saturating_sub(t.shaped_tokens) as f64 / t.raw_tokens as f64 }, "stashed": t.stashed, "passes": t.passes })
+    }
+    let mut models: Vec<String> = rows.iter().map(|r| r.model.clone()).collect();
+    models.sort(); models.dedup();
+    let by: Vec<Value> = models.into_iter().take(50).map(|m| { let s = sum(rows.iter().filter(|r| r.model == m)); json!({ "key": m, "stats": s }) }).collect();
+    json!({ "all": sum(rows.iter()), "byModel": by })
+}
+fn prune_shape(file: &std::path::Path, since_ms: u64) {
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<ShapeRow>(l).map(|c| c.at_ms >= since_ms).unwrap_or(false)).collect();
+    if kept.len() == text.lines().count() { return; }
+    let tmp = file.with_extension("jsonl.tmp");
+    if std::fs::write(&tmp, kept.iter().map(|l| format!("{l}\n")).collect::<String>()).is_ok() { let _ = std::fs::rename(&tmp, file); }
 }
 
 /// Drop client turns older than the ledger's window (at start).

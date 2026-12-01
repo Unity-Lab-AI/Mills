@@ -323,7 +323,7 @@ function unzipAll(buf) {
 const fakeImagePrompts = [], fakeVoiceReqs = [], fakeEdits = [];
 const fakeForgejo = { issues: new Map(), n: 0, tick: 1, calls: [], relCalls: [] };
 const fakeOaiCalls = []; // R560-R565: which key (Authorization) and model the fake OpenAI endpoint was asked, in order
-const fakeAnt = { calls: [], hangClosed: 0, hangOpened: 0, stream: '', json: '' }; // R575-R579: what the fake Anthropic upstream was asked (the API-key one at /aapi, the host login relay's at /anthropic), and what it answered
+const fakeAnt = { calls: [], hangClosed: 0, hangOpened: 0, stream: '', json: '', r740: [] }; // R575-R579: what the fake Anthropic upstream was asked (the API-key one at /aapi, the host login relay's at /anthropic), and what it answered
 const R575_KEY = 'sk-ant-r575aaaaaaaaaaaaaaaaaaaaaaaa'; // the Anthropic API-key provider's own key: the upstream accepts nothing else
 const fakeOaiTools = [];// R346: the bodies the fake OpenAI endpoint got that carried tools or tool messages
 const FAKE_ASSET = Buffer.from(Array.from({ length: 300000 }, (_, i) => (i * 7 + 3) % 251)); // T-250: a release file of 300 KB
@@ -450,6 +450,10 @@ function startFakeOllama() {
         const ok = req.headers.authorization === 'Bearer fake-oauth-token' && /oauth-2025-04-20/.test(req.headers['anthropic-beta'] || '');
         if (!ok) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'bad relay auth: ' + String(req.headers.authorization || '').slice(0, 30) } })); }
         if (body.includes('R575')) return fakeAnthropic(req, res, body, 'relay'); // R575-R579: the host login's model call, recorded raw
+        if (body.includes('R740 system')) { // R740: a relayed run's turn with tool results, recorded as it arrived; the answer names the stash handle it carried
+          fakeAnt.r740.push(body); res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ id: 'msg_r740', type: 'message', role: 'assistant', model: JSON.parse(body).model, content: [{ type: 'text', text: 'r740 handle=' + ((body.match(/stash-[a-z0-9-]+/) || [''])[0]) }], stop_reason: 'end_turn', usage: { input_tokens: 30, cache_read_input_tokens: 9000, cache_creation_input_tokens: 400, output_tokens: 5 } }));
+        }
         const b = JSON.parse(body || '{}'), cap = body.includes('CAPTEST');
         const rl = { 'anthropic-ratelimit-unified-5h-utilization': cap ? '0.95' : '0.42', 'anthropic-ratelimit-unified-5h-reset': String(Math.floor(Date.now() / 1000) + (cap ? 3 : 7200)), 'anthropic-ratelimit-unified-5h-status': 'allowed',
           'anthropic-ratelimit-unified-7d-utilization': '0.37', 'anthropic-ratelimit-unified-7d-reset': String(Math.floor(Date.now() / 1000) + 4 * 86400), 'anthropic-ratelimit-unified-7d-status': 'allowed' }; // the 7d window reaches the hub only through these headers (fake-claude reports 5h alone)
@@ -603,7 +607,7 @@ async function setup() {
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
-    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
+    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, work: { shapeToolOutput: true } /* R740: tool output shaped on the relay (default: on for dev only) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
   // a stand-in for the server's Linux accounts (R159): t-user has one and linked it (its ~/uploaded_files exists and the
   // hub may write it); t-admin has none
@@ -1227,6 +1231,37 @@ async function releasesChecks(U, A) {
   } else for (const [id, what] of [['R270', 'releases catalogue'], ['R271', 'a release file streams'], ['R272', 'signed out refused'], ['R273', 'token never in an answer'], ['R274', 'Products section + cache'], ['R680', 'releases as the person'], ['R681', 'a release file as a browser download'], ['R687', 'Jcode PGM updates through the sign-in']]) skip(id, what, '--rust-hub only');
 }
 // R720 to R727: one-command installs and updates (a single-use install code, the scripts, the files through it)
+// R740 (item 11 of the 5.87.0 review): a Work run on a host's Claude reaches Anthropic through this hub's relay (/llm/<token>);
+// with config work.shapeToolOutput on, the relay shapes the newest tool results the way Jcode PGM does (pgm-context-internal's
+// shaper: noise off, repeats folded, a build log's compile lines folded, big output capped), stashes the whole output (the team
+// tool context_fetch brings any lines back), never touches an error or a short output, and sends every earlier block exactly as
+// it sent it the first time, so turn N's bytes are the start of turn N+1's (the prompt cache keeps hitting). The bytes and tokens
+// before and after are in /api/cache-stats (shaping).
+async function r740Check(A) {
+  await call('/api/model', A, { provider: 'h:test-node/claude', model: 'claude-haiku-5-5' });
+  fakeAnt.r740.length = 0;
+  const before = ((await call('/api/cache-stats', A)).data.shaping || {}).all || {};
+  const run = await chat(A, 'R740 SHAPETOOL shape it', { fresh: true });
+  const out = (texts(run.events).match(/SHAPE:(\{.*\})/) || [])[1];
+  const shape = out ? JSON.parse(out) : {};
+  const [b1, b2, b3] = fakeAnt.r740, j1 = JSON.parse(b1 || '{}'), j2 = JSON.parse(b2 || '{}');
+  const res = (j, id) => { for (const m of j.messages || []) for (const c of Array.isArray(m.content) ? m.content : []) if (c.tool_use_id === id) return c; return {}; };
+  const build = res(j1, 'toolu_740a').content || '', err = res(j1, 'toolu_740b'), short = res(j1, 'toolu_740c').content, read = res(j2, 'toolu_740d').content || [];
+  const failed = 'Error: ENOENT: no such file or directory\n' + 'at step padding line\n'.repeat(300);
+  // cache-safe: everything turn 1 sent up to its last ']' (the messages array is the body's last field) is how turn 2 starts, byte for byte
+  const prefix1 = (b1 || '').slice(0, (b1 || '').lastIndexOf(']'));
+  const stats = ((await call('/api/cache-stats', A)).data.shaping || {}).all || {};
+  const readText = (read[0] || {}).text || '';
+  check('R740', 'tool output shaped on a Work run\'s relay (config work.shapeToolOutput): the newest big build log goes out folded (no ANSI, "[compiled N crates]", the error kept) with a stash handle, a big file read is capped (its cache marker kept), an error result and a short one go out untouched; turn 2 starts with turn 1\'s bytes exactly and its retry is the same bytes; context_fetch brings stashed lines back; /api/cache-stats counts the bytes and tokens before and after',
+    !!b1 && !!b2 && !!b3 && build.length < shape.buildBytes / 4 && /\[compiled \d+ crates\]/.test(build) && /error\[E0308\]: mismatched types/.test(build) && !/\x1b/.test(build) && /context_fetch\("stash-[a-z0-9-]+"/.test(build)
+      && err.content === failed && err.is_error === true && short === 'hi\n'
+      && readText.length < shape.readBytes / 2 && /context_fetch\("stash-/.test(readText) && (read[0] || {}).cache_control && read[0].cache_control.type === 'ephemeral'
+      && prefix1.length > 1000 && b2.startsWith(prefix1) && b3 === b2
+      && shape.fetched && shape.fetched.ok === true && /Compiling crate1 v1\.1\.0\n\s*Compiling crate2 v1\.2\.0/.test(String(shape.fetched.result && shape.fetched.result.text))
+      && (stats.blocks || 0) - (before.blocks || 0) === 2 && stats.rawBytes - (before.rawBytes || 0) > shape.buildBytes + shape.readBytes - 2000 && stats.shapedBytes < stats.rawBytes && stats.rawTokens > stats.shapedTokens && stats.savedShare > 0.5,
+    `bodies ${fakeAnt.r740.length}; build ${build.length}/${shape.buildBytes} "${build.slice(0, 80).replace(/\n/g, '⏎')}"; err same ${err.content === failed}; short ${JSON.stringify(short)}; read ${readText.length}/${shape.readBytes} cc ${JSON.stringify((read[0] || {}).cache_control)}; prefix ${prefix1.length} kept ${!!b2 && b2.startsWith(prefix1)} retry same ${b3 === b2}; fetched ${JSON.stringify(shape.fetched || {}).slice(0, 160)}; stats ${JSON.stringify(stats)} (before ${JSON.stringify(before)}); run "${texts(run.events).slice(-200)}"`);
+}
+
 async function installChecks(U) {
   const ids = [['R720', 'install code: minted signed in only'], ['R721', 'the install scripts'], ['R722', 'only its product\'s files'], ['R723', 'unknown / expired codes refused'], ['R724', 'the code never in the hub log'], ['R725', 'the script installs Jcode PGM'], ['R726', 'a bad checksum installs nothing'], ['R727', 'the page\'s copy-command button']];
   if (!RUST_HUB) { for (const [id, what] of ids) skip(id, what, '--rust-hub only'); return; }
@@ -1632,6 +1667,7 @@ async function run() {
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
+  if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
   if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
   if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
@@ -3907,6 +3943,7 @@ async function run() {
         && /relay=200:upstream ok/.test(directText) && !/Headroom/.test(directInfo),
         `listening ${listening}; via "${viaInfo}" ${(viaText.match(/relay=[^|]*/) || [''])[0]}; headroom saw ${JSON.stringify(hrSeen)}; refusals ${noTok.status}/${badTok.status}/${outside.status}; direct "${directInfo}" ${(directText.match(/relay=[^|]*/) || [''])[0]}`);
     } else skip('R499', 'Headroom on a relayed run', 'the Rust hub\'s: --rust-hub runs it');
+    if (RUST_HUB) await r740Check(A); else skip('R740', 'tool output shaped on the relay', 'the Rust hub\'s: --rust-hub runs it');
 
     // R147: a host's exact usage numbers (Anthropic's headers) are what people see, and a restart forgets nothing
     const uDir = fs.mkdtempSync(path.join(SCRATCH, 'usage-'));

@@ -60,6 +60,7 @@ pub mod plan;
 pub mod planner;
 pub mod projects;
 pub mod questions;
+pub mod relay_shape;
 pub mod sessions;
 pub mod toolconv;
 pub mod transfer;

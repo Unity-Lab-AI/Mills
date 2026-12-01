@@ -109,6 +109,10 @@ const TOOLS = [
   { name: 'hyperwork_list', description: `The Hyper Workflows ${USER} may run (name, scope, description, whether it can run here); q narrows them the way /hyperwork's type-ahead does.`, inputSchema: { type: 'object', properties: { q: { type: 'string' } } } },
   { name: 'hyperwork_run', description: `Send a prompt through a Hyper Workflow on the hub, as ${USER} (the run is theirs, and it may stop to ask them to approve a step). wait: seconds to wait for the result (default 120; 0 = answer at once with the run id).`, inputSchema: { type: 'object', properties: { name: { type: 'string' }, prompt: { type: 'string' }, inputs: { type: 'object' }, project: { type: 'string' }, wait: { type: 'number' } }, required: ['name'] } },
 ];
+// item 11 (5.87.0 review): with tool output shaped on the hub's relay (config work.shapeToolOutput), a folded or cut output
+// says `context_fetch("stash-…", from_line, to_line)`; this brings those lines of the whole output back (the Rust hub's)
+if (process.env.MILLS_CONTEXT_FETCH === '1') TOOLS.push({ name: 'context_fetch', description: 'Bring back lines of a tool output that was shortened on its way to the model: a build log, test run or listing folded, or a long output cut, says context_fetch("stash-…", from_line, to_line) with its handle. Lines are numbered from 1; at most 2000 lines at once.',
+  inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The handle, e.g. stash-1a2b3c4d5e6f-12-1' }, from_line: { type: 'number', description: 'First line (default 1)' }, to_line: { type: 'number', description: 'Last line (default from_line + 199)' } }, required: ['id'] } });
 
 function reply(rid, result) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rid, result }) + '\n'); }
 function fail(rid, code, message) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rid, error: { code, message } }) + '\n'); }
