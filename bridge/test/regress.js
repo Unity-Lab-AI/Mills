@@ -3815,6 +3815,17 @@ async function run() {
       && Math.abs(st2.five_hour.utilization - 0.31) < 0.001 && Math.abs(st2.seven_day.utilization - 0.64) < 0.001 && st2.seven_day.resetsAt === in3d
       && /v == null \|\| v === '' \? NaN/.test(nodesSrc) && /onUsage: usage\.noteWindows, savedUsage: usage\.windows/.test(serverSrc) && /usageStatus: \(a\) => usage\.status\(a, usageSourceOf\(a\)\)/.test(serverSrc),
       `api 7d ${JSON.stringify(usageA2.seven_day)}; unit ${JSON.stringify(st1.five_hour)} / ${JSON.stringify(st1.seven_day)}; after restart ${JSON.stringify(st2.five_hour)} / ${JSON.stringify(st2.seven_day)}`);
+    // R710 (T-448): the weekly window's readings reach the window ledger too, named by window (live had none: Claude
+    // Code names only the window that binds, and only the 5-hour one was written)
+    if (RUST_HUB) {
+      const wl710 = (() => { try { return fs.readFileSync(path.join(SB, 'window-ledger.jsonl'), 'utf8'); } catch { return ''; } })().split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
+      const week710 = wl710.filter((s) => s.window === 'seven_day' && /^h:/.test(s.source || '') && Math.abs(s.utilization - 0.37) < 0.001 && s.resets_at > Date.now() + 3 * 86400e3);
+      const five710 = wl710.filter((s) => s.window === 'five_hour' && /^h:/.test(s.source || ''));
+      const cs710 = (await call('/api/cache-stats?team=1', A)).data || {};
+      check('R710', 'the weekly window is recorded too (T-448): a relayed run whose answer carries Anthropic\'s 5-hour and 7-day headers leaves a 7-day reading in window-ledger.jsonl named seven_day, beside the 5-hour one, so the window weights can be fitted from whichever window the host reports; the team cache view still answers (windowWeights null until 20 intervals carry tokens)',
+        week710.length >= 1 && five710.length >= 1 && cs710.ok === true && 'windowWeights' in cs710,
+        `ledger ${JSON.stringify(wl710).slice(0, 400)}; cache-stats ok ${cs710.ok} weights ${JSON.stringify(cs710.windowWeights)}`);
+    } else skip('R710', 'the weekly window is recorded too', 'the Rust hub\'s: --rust-hub runs it');
 
     // R547: only the all-models windows count; a model / plan weekly limit (seven_day_overage_included, seven_day_opus ...) never overwrites them
     const u547 = mkUsage(), src547 = 'h:y/claude';

@@ -42,10 +42,21 @@ impl Row {
     }
 }
 
-/// One reading of an account's usage window (a subscription's 5-hour window): its share used and when it resets.
+/// One reading of an account's usage window (a subscription's 5-hour or 7-day window): its share used and when it resets.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WindowSample { pub at_ms: u64, pub source: String, pub utilization: f64, pub resets_at: u64 }
+pub struct WindowSample {
+    pub at_ms: u64, pub source: String, pub utilization: f64, pub resets_at: u64,
+    /// Which window: `five_hour` or `seven_day` (T-448). A line without it (written before) is a 5-hour reading; an
+    /// empty one counts as `five_hour` too.
+    #[serde(default = "five_hour")]
+    pub window: String,
+}
+fn five_hour() -> String { "five_hour".into() }
+impl WindowSample {
+    /// The window this reading is of (`five_hour` when not named).
+    pub fn window(&self) -> &str { if self.window.is_empty() { "five_hour" } else { &self.window } }
+}
 
 /// How much each kind of token moves a usage window, against a paid input token (= 1): open question 2 of the plan,
 /// "do cached reads count less against the subscription windows?". From consecutive readings of one window (same
@@ -54,17 +65,32 @@ pub struct WindowSample { pub at_ms: u64, pub source: String, pub utilization: f
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowWeights { pub intervals: u64, pub per_paid: f64, pub read: f64, pub write: f64, pub output: f64 }
 
-/// The weights, when at least `min_intervals` intervals carry tokens and the fit has a positive weight for paid input.
+/// The 5-hour window's weights, when at least `min_intervals` intervals carry tokens and the fit has a positive weight
+/// for paid input ([`window_weights_of`] for another window).
 pub fn window_weights(rows: &[Row], samples: &[WindowSample], min_intervals: u64) -> Option<WindowWeights> {
+    window_weights_of(rows, samples, "five_hour", min_intervals)
+}
+
+/// The windows [`window_weights_of`] knows, each fitted from its own readings only.
+pub const WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
+
+/// How far apart two readings of a window may be and still make an interval: an hour for the 5-hour window; the
+/// weekly one moves about 1/34 as much per token, so its reading changes less often (6 hours).
+fn max_gap_ms(window: &str) -> u64 { if window == "seven_day" { 6 * 3_600_000 } else { 3_600_000 } }
+
+/// One window's weights (`five_hour` or `seven_day`), from that window's readings only: the weekly window moves far
+/// less per token, so mixing the two would fit neither. Claude Code reports only the window that binds (T-448).
+pub fn window_weights_of(rows: &[Row], samples: &[WindowSample], window: &str, min_intervals: u64) -> Option<WindowWeights> {
+    let gap = max_gap_ms(window);
     let mut by_src: BTreeMap<&str, Vec<&WindowSample>> = BTreeMap::new();
-    for s in samples { by_src.entry(s.source.as_str()).or_default().push(s); }
+    for s in samples.iter().filter(|s| s.window() == window) { by_src.entry(s.source.as_str()).or_default().push(s); }
     // normal equations for y = a·paid + b·read + c·write + d·output (no intercept: no tokens, no rise)
     let (mut ata, mut aty, mut n) = ([[0.0f64; 4]; 4], [0.0f64; 4], 0u64);
     for (src, mut ss) in by_src {
         ss.sort_by_key(|s| s.at_ms);
         for w in ss.windows(2) {
             let (a, b) = (w[0], w[1]);
-            if a.resets_at != b.resets_at || b.at_ms <= a.at_ms || b.at_ms - a.at_ms > 3_600_000 || b.utilization < a.utilization { continue; }
+            if a.resets_at != b.resets_at || b.at_ms <= a.at_ms || b.at_ms - a.at_ms > gap || b.utilization < a.utilization { continue; }
             let mut x = [0.0f64; 4];
             for r in rows.iter().filter(|r| r.source == src && r.at_ms > a.at_ms && r.at_ms <= b.at_ms) {
                 x[0] += r.usage.input as f64; x[1] += r.usage.cache_read as f64; x[2] += r.usage.cache_write as f64; x[3] += r.usage.output as f64;
@@ -366,12 +392,12 @@ mod tests {
         // a window where a read counts a tenth of a paid token, a write the same as paid, output five times; utilization
         // per token 1e-7. Readings every 10 minutes, the tokens in between varying.
         let (mut rows, mut samples, mut util) = (vec![], vec![], 0.0f64);
-        samples.push(WindowSample { at_ms: 0, source: "hub".into(), utilization: 0.0, resets_at: 99 });
+        samples.push(WindowSample { at_ms: 0, source: "hub".into(), utilization: 0.0, resets_at: 99, ..Default::default() });
         for k in 1..=20u64 {
             let u = Usage { input: 1_000 * k, output: 50 + 30 * (k % 3), cache_read: 40_000 + 7_000 * (k % 5), cache_write: 2_000 * (k % 4) };
             util += 1e-7 * (u.input as f64 + 0.1 * u.cache_read as f64 + 1.0 * u.cache_write as f64 + 5.0 * u.output as f64);
             rows.push(Row { at_ms: k * 600_000 - 1, source: "hub".into(), usage: u, ..Default::default() });
-            samples.push(WindowSample { at_ms: k * 600_000, source: "hub".into(), utilization: util, resets_at: 99 });
+            samples.push(WindowSample { at_ms: k * 600_000, source: "hub".into(), utilization: util, resets_at: 99, ..Default::default() });
         }
         // another account's tokens do not count against this one's window
         rows.push(Row { at_ms: 300_000, source: "h:other/claude".into(), usage: Usage { input: 9_000_000, ..Default::default() }, ..Default::default() });
@@ -382,6 +408,32 @@ mod tests {
         // a reset in between (another resets_at) or a window going down is never an interval
         let mut reset = samples.clone(); for s in reset.iter_mut().skip(1) { s.resets_at += s.at_ms; }
         assert!(window_weights(&rows, &reset, 1).is_none());
+    }
+
+    #[test]
+    fn each_window_is_fitted_from_its_own_readings() {
+        // T-448: one account reports its weekly window, another its 5-hour one; the weekly moves ~1/34 as much per
+        // token and its readings change less often (up to 6 hours apart still count)
+        let (mut rows, mut samples, mut five, mut week) = (vec![], vec![], 0.0f64, 0.2f64);
+        samples.push(WindowSample { at_ms: 0, source: "a".into(), utilization: five, resets_at: 99, window: "five_hour".into() });
+        samples.push(WindowSample { at_ms: 0, source: "b".into(), utilization: week, resets_at: 7, window: "seven_day".into() });
+        for k in 1..=20u64 {
+            let u = Usage { input: 1_000 * k, output: 50 + 30 * (k % 3), cache_read: 40_000 + 7_000 * (k % 5), cache_write: 2_000 * (k % 4) };
+            five += 1e-7 * (u.input as f64 + 0.1 * u.cache_read as f64 + u.cache_write as f64 + 5.0 * u.output as f64);
+            week += 3e-9 * (u.input as f64 + 0.2 * u.cache_read as f64 + u.cache_write as f64 + 5.0 * u.output as f64);
+            rows.push(Row { at_ms: k * 600_000 - 1, source: "a".into(), usage: u.clone(), ..Default::default() });
+            rows.push(Row { at_ms: k * 7_200_000 - 1, source: "b".into(), usage: u, ..Default::default() });
+            samples.push(WindowSample { at_ms: k * 600_000, source: "a".into(), utilization: five, resets_at: 99, window: "five_hour".into() });
+            samples.push(WindowSample { at_ms: k * 7_200_000, source: "b".into(), utilization: week, resets_at: 7, window: "seven_day".into() });
+        }
+        let f = window_weights_of(&rows, &samples, "five_hour", 8).expect("five-hour");
+        let w = window_weights_of(&rows, &samples, "seven_day", 8).expect("weekly, 2 hours apart");
+        assert!((f.read - 0.1).abs() < 1e-6 && (w.read - 0.2).abs() < 1e-6, "{f:?} {w:?}");
+        assert!((f.per_paid / w.per_paid - 1e-7 / 3e-9).abs() < 1e-3, "{f:?} {w:?}");
+        assert_eq!(window_weights(&rows, &samples, 8), Some(f), "the old call is the 5-hour window's");
+        // a line without a window (5.81.0) is a 5-hour reading
+        let old: WindowSample = serde_json::from_str(r#"{"at_ms":1,"source":"a","utilization":0.5,"resets_at":9}"#).unwrap();
+        assert_eq!(old.window, "five_hour");
     }
 
     #[test]
