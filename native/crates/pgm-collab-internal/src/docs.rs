@@ -19,7 +19,9 @@ pub const LAYOUT: [(&str, &str, &str, &str); 8] = [
 /// What a secret-looking line of a mirrored repo file becomes in the wiki.
 pub const MIRROR_NOTE: &str = "[line removed: it looked like a secret]";
 const BUILTIN_NAMES: [(&str, &str); 3] = [("pgm-hyperprodman", "Hyper-Prod-Man"), ("pgm-shadowchat", "ShaDow-Chat"), ("pgm-prodsuit", "Prod-Suit")];
-const MIRROR_MAX_FILES: usize = 200;
+/// At most this many repo files are mirrored per project; when a repository has more (an upstream-based one: Jcode-PGM
+/// has about 210), the project's own come first ([`mirror_rank`]), so a README never falls off for someone else's docs.
+pub const MIRROR_MAX_FILES: usize = 500;
 const MIRROR_MAX_BYTES: usize = 2_000_000;
 
 fn norm(s: &str) -> String { s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase() }
@@ -233,6 +235,16 @@ pub fn mirrors(path: &str, extra: &[String]) -> bool {
     if name.eq_ignore_ascii_case("README.md") && segs.len() <= 5 { return true; }
     path == "bridge/test/PROVING.md"
 }
+/// Which mirrored files go first when a repository has more than [`MIRROR_MAX_FILES`]: config's own additions and the
+/// top-level files, then every README, then `docs/` one folder deep (a project's own docs), then the rest (deeper
+/// `docs/` folders, often an upstream's).
+pub fn mirror_rank(path: &str, extra: &[String]) -> u8 {
+    let segs: Vec<&str> = path.split('/').collect();
+    if extra.iter().any(|e| e == path) || segs.len() == 1 { 0 }
+    else if segs.last().is_some_and(|n| n.eq_ignore_ascii_case("README.md")) { 1 }
+    else if segs[0] == "docs" && segs.len() <= 3 || segs[0] == "deploy" { 2 }
+    else { 3 }
+}
 /// A mirrored file's page path: `Projects/<F>/docs/Repo/<F> - <path, "/" as " - ", without .md>.md`.
 pub fn mirror_path(folder: &str, repo_path: &str) -> String {
     let stem = repo_path.strip_suffix(".md").or_else(|| repo_path.strip_suffix(".MD")).unwrap_or(repo_path);
@@ -265,7 +277,11 @@ pub fn mirror_changes(vault: &Path, folder: &str, project: &str, repo: &Path, br
         if m.len() < 4 || m[1] != "blob" { continue; }
         if m[3].parse::<usize>().unwrap_or(usize::MAX) > MIRROR_MAX_BYTES || !mirrors(path, extra) { continue; }
         want.push((path.to_string(), m[2].to_string()));
-        if want.len() >= MIRROR_MAX_FILES { break; }
+    }
+    if want.len() > MIRROR_MAX_FILES {
+        want.sort_by_key(|(p, _)| (mirror_rank(p, extra), p.clone()));
+        want.truncate(MIRROR_MAX_FILES);
+        want.sort();
     }
     let mut out = vec![];
     let mut keep = std::collections::HashSet::new();
@@ -368,6 +384,25 @@ mod tests {
         std::fs::remove_file(repo.join("docs/a.md")).unwrap(); g(&["add", "-A"]); g(&["commit", "-q", "-m", "two"]);
         let ch = mirror_changes(&vault, "P", "P", &repo, "develop", &[]).unwrap();
         assert!(matches!(ch.as_slice(), [Change::Remove { path }] if path == "Projects/P/docs/Repo/P - docs - a.md"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn a_repository_with_more_files_than_the_cap_keeps_every_readme_and_its_own_docs() {
+        let root = std::env::temp_dir().join(format!("pgm-docs-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, vault) = (root.join("repo"), root.join("vault"));
+        std::fs::create_dir_all(repo.join("docs/upstream/deep")).unwrap(); std::fs::create_dir_all(repo.join("docs/pgm")).unwrap(); std::fs::create_dir_all(&vault).unwrap();
+        for i in 0..MIRROR_MAX_FILES { std::fs::write(repo.join(format!("docs/upstream/deep/u{i:03}.md")), "u\n").unwrap(); }
+        std::fs::write(repo.join("docs/pgm/ours.md"), "ours\n").unwrap();
+        for d in ["crates/a", "crates/b", "zz"] { std::fs::create_dir_all(repo.join(d)).unwrap(); std::fs::write(repo.join(d).join("README.md"), "r\n").unwrap(); }
+        std::fs::write(repo.join("README.md"), "top\n").unwrap();
+        let g = |args: &[&str]| { let o = std::process::Command::new("git").args(args).current_dir(&repo).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap(); assert!(o.status.success()); };
+        g(&["init", "-q"]); g(&["symbolic-ref", "HEAD", "refs/heads/develop"]); g(&["add", "-A"]); g(&["commit", "-q", "-m", "one"]);
+        let ch = mirror_changes(&vault, "P", "P", &repo, "develop", &[]).unwrap();
+        let paths: Vec<&str> = ch.iter().map(Change::path).collect();
+        assert_eq!(ch.len(), MIRROR_MAX_FILES, "the cap holds");
+        for p in ["Projects/P/docs/Repo/P - README.md", "Projects/P/docs/Repo/P - crates - a - README.md", "Projects/P/docs/Repo/P - zz - README.md", "Projects/P/docs/Repo/P - docs - pgm - ours.md"] { assert!(paths.contains(&p), "{p} is mirrored"); }
+        assert!(paths.windows(2).all(|w| w[0] < w[1]), "in path order");
         let _ = std::fs::remove_dir_all(root);
     }
     #[test]
