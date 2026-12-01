@@ -95,7 +95,7 @@ fn main() {
     if !args.text && gui::display_available() {
         match gui::run(args.clone(), stamp.clone()) {
             Ok(code) => std::process::exit(code),
-            Err(e) => { console(true); eprintln!("(PGM Setup could not open its window: {e}. Going on here.)"); }
+            Err(e) => { console(true); eprintln!("(PGM Setup could not open its window ({}): going on here.)", e.trim_end_matches('.')); }
         }
     } else { console(false); }
     std::process::exit(text::run(args, stamp));

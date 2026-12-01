@@ -63,6 +63,15 @@ pub fn run(args: Args, stamp: Option<Stamp>) -> Result<i32, String> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    // a window that cannot open (no libxkbcommon-x11, no OpenGL) may panic inside winit / glutin: its message becomes the
+    // reason shown before going on in the terminal, instead of a panic printed at the person
+    let why: Arc<Mutex<String>> = Arc::default();
+    let (why2, s3) = (why.clone(), started.clone());
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if s3.lock().map(|s| s.is_none()).unwrap_or(true) { *why2.lock().unwrap_or_else(|e| e.into_inner()) = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default(); }
+        else { eprintln!("PGM Setup: {info}"); }
+    }));
     let (m2, c2, s2, a2) = (model.clone(), cancel.clone(), started.clone(), args.clone());
     let tx_app = tx.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("PGM Setup", opts, Box::new(move |cc| {
@@ -70,8 +79,10 @@ pub fn run(args: Args, stamp: Option<Stamp>) -> Result<i32, String> {
         let ctx = cc.egui_ctx.clone();
         let h = std::thread::spawn(move || { worker(m2, ctx, rx, stamp, a2, c2); let _ = done_tx.send(()); });
         *s2.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
-        Ok(Box::new(App { model: model.clone(), tx: tx_app }))
+        Ok(Box::new(App { model: model.clone(), tx: tx_app, frames: 0, smoke: std::env::var("PGM_SETUP_SMOKE").ok().filter(|v| !v.is_empty()) }))
     }))));
+    let _ = std::panic::take_hook();
+    std::panic::set_hook(prev);
     let opened = started.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     cancel.store(true, Ordering::SeqCst);
     let _ = tx.send(Cmd::Quit);
@@ -80,7 +91,7 @@ pub fn run(args: Args, stamp: Option<Stamp>) -> Result<i32, String> {
         Ok(Ok(())) => Ok(0),
         Ok(Err(e)) if !opened => Err(e.to_string()),
         Ok(Err(e)) => { eprintln!("PGM Setup: {e}"); Ok(1) }
-        Err(_) if !opened => Err("the window failed to start".into()),
+        Err(_) if !opened => { let w = why.lock().unwrap_or_else(|e| e.into_inner()).clone(); Err(if w.is_empty() { "the window failed to start".into() } else { w }) }
         Err(_) => Ok(1),
     }
 }
@@ -189,21 +200,43 @@ fn worker(model: Shared, ctx: egui::Context, rx: mpsc::Receiver<Cmd>, stamp: Opt
     if let (Some(h), Some(t)) = (&hub, &token) { rt.block_on(h.revoke(t)); }
 }
 
-struct App { model: Shared, tx: mpsc::Sender<Cmd> }
+/// `smoke`: PGM_SETUP_SMOKE=<file.ppm> (a build check, as vr-desktop --smoke): the window renders for a moment, saves what
+/// it shows there, says "SMOKE ok" and closes.
+struct App { model: Shared, tx: mpsc::Sender<Cmd>, frames: u32, smoke: Option<String> }
+impl App {
+    fn smoke_step(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.smoke.clone() else { return };
+        self.frames += 1;
+        let shot = ctx.input(|i| i.raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some(img) = shot {
+            let mut ppm = format!("P6\n{} {}\n255\n", img.size[0], img.size[1]).into_bytes();
+            for p in &img.pixels { ppm.extend_from_slice(&[p.r(), p.g(), p.b()]); }
+            let _ = std::fs::write(&file, ppm);
+            println!("SMOKE ok {}x{} at {} pixels per point", img.size[0], img.size[1], ctx.pixels_per_point());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.frames == 60 { ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+}
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.smoke_step(ctx);
         let mut m = lock(&self.model);
         let busy = m.busy.is_some();
-        egui::TopBottomPanel::bottom("log").resizable(true).min_height(120.0).show(ctx, |ui| {
+        // the log under everything: at most a few lines high (a scroll area left to itself takes the whole window)
+        egui::TopBottomPanel::bottom("log").resizable(false).show(ctx, |ui| {
             ui.add_space(4.0);
             if let Some((name, got, total)) = &m.progress { if *total > 0 { ui.add(egui::ProgressBar::new(*got as f32 / *total as f32).text(format!("{name}: {:.1} of {:.1} MB", *got as f64 / 1048576.0, *total as f64 / 1048576.0))); } }
             if let Some(b) = &m.busy { ui.horizontal(|ui| { ui.spinner(); ui.label(b); }); }
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| { for l in &m.log { ui.label(egui::RichText::new(l).monospace().size(12.0)); } });
+            if !m.log.is_empty() {
+                egui::ScrollArea::vertical().max_height(150.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| { for l in &m.log { ui.label(egui::RichText::new(l).monospace().size(12.0)); } });
+            }
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("PGM Setup {}", crate::VERSION)).weak().small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.add_enabled(!busy, egui::Button::new("Close")).clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Close); } });
             });
+            ui.add_space(2.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("PGM Setup");

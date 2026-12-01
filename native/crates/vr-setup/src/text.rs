@@ -62,7 +62,8 @@ fn same_hub(a: &str, b: &str) -> bool { a.trim().trim_end_matches('/').eq_ignore
 
 /// Signs in on the hub (device code) and makes an install code: (product, code, offer).
 async fn signed(hub: &Hub, args: &Args, stamp_product: Option<Product>, t: &Term, keep: &mut Option<(Hub, Token)>) -> Result<(Product, String, Offer)> {
-    if !t.tty && !t.yes { println!("(signing in needs someone to approve it on the page: waiting up to 10 minutes)"); }
+    // a sign-in needs someone to approve it on the page: a terminal, or a run told where (--hub) and to go on (--yes)
+    if !t.tty && !(t.yes && args.hub.is_some()) { return Err(Error::msg("this needs a sign-in on the page: run PGM Setup in a terminal (or with --hub <address> --yes), or download it again from the Download panel")); }
     let tk = hub::sign_in(hub, &crate::device_name(), &|s| {
         let url = if s.verification_url.is_empty() { format!("{}/?device={}", hub.base, s.user_code) } else { s.verification_url.clone() };
         println!("Sign in: open {url} (signed in to VibeRoller) and approve the code {}.", s.user_code);
