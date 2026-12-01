@@ -16,6 +16,8 @@ regex = "1.11"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.10.9"
+# T-424: the auto-documentation asks syn whether a Rust file parses at all (only the parse; no compiling, no rustdoc)
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 tiktoken-rs = "0.12"
 tree-sitter = { version = "0.25", optional = true }
 tree-sitter-rust = { version = "0.24", optional = true }

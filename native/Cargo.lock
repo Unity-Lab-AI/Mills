@@ -4215,6 +4215,7 @@ name = "pgm-collab-internal"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "pgm-context-internal",
  "pgm-core-internal",
  "pgm-net-internal",
  "regex",
@@ -4232,6 +4233,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tiktoken-rs",
  "tree-sitter",
  "tree-sitter-javascript",

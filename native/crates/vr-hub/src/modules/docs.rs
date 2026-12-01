@@ -2,17 +2,27 @@
 //! (`Projects/<P>/docs/`), read and changed by people (the Docs screen) and agents (the `docs_*` tools), each change a
 //! vault commit by its author (pgm-collab-internal's `vault` and `docs`; this module adds routes, tools and jobs).
 //! - GET  /api/docs/projects · /tree?project= · /read?path= (or ?link=<name>&project=) · /history?path=&limit=
-//!   · /version?path=&rev= · /search?q=&project=&limit= · /changes?since=
+//!   · /version?path=&rev= · /search?q=&project=&limit= · /changes?since= · /gaps?project=&kind=&limit=
 //! - POST /api/docs/write { path, text, base?, project? } · /move { from, to, base? } · /delete { path, base? }
-//!   · /restore { path, rev? } · /pickup (scaffold and mirror now)
+//!   · /restore { path, rev? } · /pickup { full? } (scaffold, mirror and generate now; full: the catch-up)
 //!
 //! Every signed-in person and their agents may write; a planner session may not (work.rs `planner_refusal`); only
 //! wiki pages are written; generated and mirrored pages are refused. Each hub works in a vault clone of its own
 //! (`<hub root>/vault`, cloned on first use from config `docs.remote`, else the shared checkout's origin; config
 //! `vaultDir` names a checkout instead). The live hub pushes each change to the vault's remote; the dev hub commits
 //! locally only (Instance job `docs`). Scaffolding and mirroring repo docs run on the live hub only, for the projects
-//! in config `docs.projects` (default VibeRoller), every `docs.pickupSeconds` (60); the clone is pulled every
-//! `docs.pullSeconds`.
+//! in config `docs.projects` (default: the eight VibeRoller projects, [`DEFAULT_PROJECTS`]), every
+//! `docs.pickupSeconds` (60); the clone is pulled every `docs.pullSeconds`.
+//!
+//! The auto-documentation (T-424; team note plans/autodoc.md; `pgm-collab-internal::autodoc`): the same projects get
+//! Reference pages generated from their integration branch and a gap list, written as "VibeRoller hub". Live only
+//! (Instance job `autodoc`, next to `docs`); three triggers: a merge (worktree.js leaves a nudge in
+//! `<data>/Docs/merged/<project>`, taken every `docs.autodoc.watchSeconds`, 5), the pickup (a new project's first
+//! generation, a branch that moved any other way, and a retry after a failure), and a catch-up that makes everything
+//! again every `docs.autodoc.catchupSeconds` (3600; only what differs is written). A failure is logged and retried;
+//! a merge never waits for it. `docs.autodoc: false` turns it off. GET /api/docs/gaps?project=&kind=&limit= and the
+//! tool docs_gaps give the gap list (a run's own changed files too).
+use pgm_collab_internal::autodoc as ad;
 use pgm_collab_internal::docs as wiki;
 use pgm_collab_internal::vault::{Author, Base, Vault};
 use serde_json::{json, Map, Value};
@@ -24,6 +34,9 @@ use super::{answer, Routed};
 use crate::front::{Hub, Req};
 
 const CHANGES_KEPT: usize = 300;
+/// The projects the pickup and the auto-documentation look after when config `docs.projects` does not say (Sponge,
+/// 2026-12-01: every VibeRoller-related project).
+pub const DEFAULT_PROJECTS: [&str; 8] = ["VibeRoller", "Jcode-PGM", "Jcode-PGM-Desktop", "pgm-libs", "Jcode-Mods", "pgm-hyperprodman", "pgm-prodsuit", "pgm-shadowchat"];
 
 pub struct Docs {
     pub vault: Vault,
@@ -44,8 +57,18 @@ pub struct Docs {
     remote_url: String,
     /// the shared vault checkout (`<projectsRoot>/PsyGraphMedia-Vault/_repo`): only read here, for its remote's address
     shared: PathBuf,
-    /// the projects the pickup scaffolds and mirrors (config docs.projects, default VibeRoller alone)
+    /// the projects the pickup scaffolds, mirrors and documents (config docs.projects, default [`DEFAULT_PROJECTS`])
     projects: Vec<String>,
+    /// the auto-documentation (config docs.autodoc; live only by the Instance job "autodoc")
+    autodoc_on: bool,
+    pub watch_every: u64,
+    pub catchup_every: u64,
+    /// per project: the commit last generated, and the last failure (`<data>/Docs/autodoc.json`)
+    autodoc_state: PathBuf,
+    /// worktree.js merge's nudges: one file per project (`<data>/Docs/merged/<project>`)
+    pub nudges: PathBuf,
+    /// one generation at a time
+    autodoc_lock: Mutex<()>,
 }
 fn err(status: u16, m: impl Into<String>) -> (u16, Value) { (status, json!({ "error": m.into() })) }
 
@@ -66,7 +89,10 @@ impl Docs {
             names: dc["names"].as_object().cloned().unwrap_or_default(), extra: dc["mirror"].as_object().cloned().unwrap_or_default(),
             scaffolded: data.join("Docs").join("scaffolded.json"), pickup_every: dc["pickupSeconds"].as_u64().unwrap_or(60).max(1), pull_every: dc["pullSeconds"].as_u64().unwrap_or(60).max(1),
             own: !configured, remote_url: dc["remote"].as_str().unwrap_or("").trim().to_string(), shared,
-            projects: dc["projects"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![pgm_collab_internal::worktree::HUB_PROJECT.to_string()]) }
+            projects: dc["projects"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| DEFAULT_PROJECTS.iter().map(|p| p.to_string()).collect()),
+            autodoc_on: dc["autodoc"] != json!(false) && dc["autodoc"]["on"] != json!(false),
+            watch_every: dc["autodoc"]["watchSeconds"].as_u64().unwrap_or(5).max(1), catchup_every: dc["autodoc"]["catchupSeconds"].as_u64().unwrap_or(3600).max(60),
+            autodoc_state: data.join("Docs").join("autodoc.json"), nudges: data.join("Docs").join("merged"), autodoc_lock: Mutex::new(()) }
     }
     /// The hub's own clone, made when it is not there yet (from config docs.remote, else the shared checkout's origin).
     pub fn ready(&self) -> Result<(), String> {
@@ -191,9 +217,15 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
                 if wiki::is_generated(&fm) { return Err(err(403, format!("This page is generated{}: change its source; the generator rewrites it.", fm.get("source").and_then(Value::as_str).map(|x| format!(" from {x}")).unwrap_or_default()))); }
                 let why = wiki::block_refusal(&old, text); if !why.is_empty() { return Err(err(409, why)); }
             }
+            // an AI's text is marked needs-review until a person accepts it (T-424)
+            let marked; let text = if agent { marked = wiki::mark_needs_review(text); marked.as_str() } else { text };
             let who = author(hub, u, agent);
             let out = vault_out(d.vault.write(&path, text, Base::from_opt(b["base"].as_str()), &who, &format!("docs: write {path}")))?;
-            if out["unchanged"] != json!(true) { after_change(hub, &path, "write", &who.name, &out); }
+            if out["unchanged"] != json!(true) {
+                after_change(hub, &path, "write", &who.name, &out);
+                // a generated Reference page got notes (perhaps a gap filled): the gap list follows at once
+                if wiki::front_matter(text).contains_key("autodoc") { if let Some((f, _)) = wiki::in_wiki(&path) { refresh_summary(hub, &f, wiki::front_matter(text).get("project").and_then(Value::as_str).unwrap_or(&f)); } }
+            }
             Ok(json!({ "path": path, "rev": out["rev"], "pushed": out["pushed"], "unchanged": out["unchanged"], "warning": out.get("warning").cloned().unwrap_or(Value::Null) }))
         }
         "delete" => {
@@ -222,7 +254,28 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
             if out["unchanged"] != json!(true) { after_change(hub, &path, "restore", &who.name, &out); }
             Ok(json!({ "path": path, "rev": out["rev"], "pushed": out["pushed"], "unchanged": out["unchanged"] }))
         }
-        "pickup" => Ok(pickup(hub, true)),
+        "pickup" => Ok(pickup(hub, b["full"] == json!(true))),
+        "gaps" => {
+            if project.is_empty() { return Err(err(400, "Name the project.")); }
+            let f = folder_of(hub, &project);
+            let g = ad::gaps(d.dir(), &f, &std::collections::BTreeMap::new());
+            let kind = s("kind");
+            let mut open: Vec<Value> = g["open"].as_array().cloned().unwrap_or_default().into_iter().filter(|x| kind.is_empty() || x["kind"] == json!(kind)).collect();
+            let total = open.len();
+            open.truncate(b["limit"].as_u64().unwrap_or(200).clamp(1, 5000) as usize);
+            let mut v = json!({ "project": project, "folder": f, "open": total, "gaps": open, "filled": g["filled"], "reviewed": g["reviewed"], "counts": g["counts"],
+                "page": ad::page_path(&f, &format!("{f} - Gaps")), "generated": autodoc_state(d)[&project].clone(),
+                "howto": "Fill a gap best in the code (a doc comment, a module header, a tool description): the next generation takes it. Else write the text on its page (the gap's page), outside the generated block, starting with the line <!-- fills: <id> sig=<sig> --> (docs_read, then docs_write with the rev as base); an AI's text is marked needs-review until a person accepts it. A stale gap: the code changed since its text was written; check the text, then write the new sig." });
+            let mine = b["mine"] == json!(true);
+            let files: Vec<String> = b["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            if mine || !files.is_empty() {
+                v["mine"] = match b["_dir"].as_str().filter(|x| !x.is_empty()) {
+                    Some(dir) => { let dir = Path::new(dir); let files = if mine { ad::changed_in_worktree(dir, b["_main"].as_str().unwrap_or("develop")) } else { files }; json!({ "files": files, "gaps": ad::worktree_gaps(dir, &files) }) }
+                    None => json!({ "error": "Only a run in a worktree can ask for its own files' gaps (mine / files)." }),
+                };
+            }
+            Ok(v)
+        }
         _ => Err(err(404, "Unknown endpoint")),
     })();
     match r { Ok(v) => (200, v), Err((st, v)) => (st, v) }
@@ -256,13 +309,14 @@ fn link_path(hub: &Hub, link: &str, project: &str) -> Option<String> {
 /// Scaffolds the wikis of projects that have none yet (once per project, recorded in Docs/scaffolded.json) and brings
 /// mirrored repo files up to each project's integration branch. Live only (or devAllow "docs"); `force` = from the
 /// route (it still keeps the live-only rule). `{ scaffolded, mirrored, errors }`.
-pub fn pickup(hub: &Hub, _force: bool) -> Value {
+pub fn pickup(hub: &Hub, full: bool) -> Value {
     let d = &hub.mods.docs;
     if !hub.mods.instance.allows("docs") { return json!({ "skipped": "the dev hub does not scaffold or mirror (Instance job docs)", "scaffolded": [], "mirrored": [] }); }
     if let Err(e) = d.ready() { return json!({ "skipped": e, "scaffolded": [], "mirrored": [] }); }
     if !d.vault.is_repo() { return json!({ "skipped": "the vault is not a git checkout", "scaffolded": [], "mirrored": [] }); }
     let mut done: Vec<String> = std::fs::read_to_string(&d.scaffolded).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let (mut scaffolded, mut mirrored, mut errors) = (vec![], vec![], vec![]);
+    let (mut scaffolded, mut mirrored, mut errors, mut generated) = (vec![], vec![], vec![], vec![]);
+    let autodoc = autodoc_allowed(hub);
     let hub_author = Author::new("VibeRoller hub", "hub@viberoller");
     for (name, repo, branch) in hub_projects(hub).into_iter().filter(|(n, _, _)| d.picks(n)) { // config docs.projects only: the others are left as they are
         let f = folder_of(hub, &name);
@@ -277,14 +331,30 @@ pub fn pickup(hub: &Hub, _force: bool) -> Value {
             };
             if ok { done.push(f.clone()); }
         }
-        let tip = pgm_collab_internal::worktree::git(&repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")]).unwrap_or_default();
-        if tip.is_empty() || d.mirrored.lock().unwrap_or_else(|e| e.into_inner()).get(&name) == Some(&tip) { continue; }
+        mirror_one(hub, &name, &repo, &branch, &f, &hub_author, &mut mirrored, &mut errors);
+        // the auto-documentation: a new project's first generation, a branch that moved without a nudge, a retry
+        if autodoc { match autodoc_one(hub, &name, &repo, &branch, full) { Ok(v) => generated.push(v), Err(e) => errors.push(json!(e)) } }
+    }
+    if let Some(p) = d.scaffolded.parent() { let _ = std::fs::create_dir_all(p); }
+    let _ = pgm_core_internal::json::write_json(&d.scaffolded, &json!(done));
+    if !scaffolded.is_empty() || !mirrored.is_empty() { reindex(hub); }
+    json!({ "scaffolded": scaffolded, "mirrored": mirrored, "generated": generated, "errors": errors })
+}
+
+/// Brings one project's mirrored repo files up to its integration branch (when its tip moved since).
+#[allow(clippy::too_many_arguments)]
+fn mirror_one(hub: &Hub, name: &str, repo: &Path, branch: &str, f: &str, hub_author: &Author, mirrored: &mut Vec<Value>, errors: &mut Vec<Value>) {
+    let d = &hub.mods.docs;
+    let name = name.to_string();
+    {
+        let tip = pgm_collab_internal::worktree::git(repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")]).unwrap_or_default();
+        if tip.is_empty() || d.mirrored.lock().unwrap_or_else(|e| e.into_inner()).get(&name) == Some(&tip) { return; }
         let extra: Vec<String> = d.extra.get(&name).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        match wiki::mirror_changes(d.dir(), &f, &name, &repo, &branch, &extra) {
+        match wiki::mirror_changes(d.dir(), f, &name, repo, branch, &extra) {
             Ok(ch) if ch.is_empty() => { d.mirrored.lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), tip); }
             Ok(ch) => {
                 let short: String = tip.chars().take(10).collect();
-                match d.vault.commit(&ch, &[], &hub_author, &format!("docs: mirror {} repo file(s) of {name} ({branch} {short})", ch.len())) {
+                match d.vault.commit(&ch, &[], hub_author, &format!("docs: mirror {} repo file(s) of {name} ({branch} {short})", ch.len())) {
                     Ok(out) => { for c in &ch { d.changed(c.path(), if matches!(c, pgm_collab_internal::vault::Change::Remove { .. }) { "delete" } else { "mirror" }, &hub_author.name, out["rev"].as_str().unwrap_or("")); } d.mirrored.lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), tip); mirrored.push(json!({ "project": name, "files": ch.len() })); }
                     Err(e) => errors.push(json!(format!("{name}: mirror: {}", e.msg))),
                 }
@@ -292,10 +362,94 @@ pub fn pickup(hub: &Hub, _force: bool) -> Value {
             Err(e) => errors.push(json!(format!("{name}: mirror: {e}"))),
         }
     }
-    if let Some(p) = d.scaffolded.parent() { let _ = std::fs::create_dir_all(p); }
-    let _ = pgm_core_internal::json::write_json(&d.scaffolded, &json!(done));
-    if !scaffolded.is_empty() || !mirrored.is_empty() { reindex(hub); }
-    json!({ "scaffolded": scaffolded, "mirrored": mirrored, "errors": errors })
+}
+
+// ---------- the auto-documentation (T-424) ----------
+/// Does this hub generate (config docs.autodoc, and the Instance jobs docs and autodoc: live only)?
+fn autodoc_allowed(hub: &Hub) -> bool { hub.mods.docs.autodoc_on && hub.mods.instance.allows("docs") && hub.mods.instance.allows("autodoc") }
+fn autodoc_state(d: &Docs) -> Value { std::fs::read_to_string(&d.autodoc_state).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})) }
+fn hub_author() -> Author { Author::new("VibeRoller hub", "hub@viberoller") }
+/// One commit of the generator's changes, each page checked against the rev it was made from (a page someone changed
+/// meanwhile refuses the whole commit; the next try makes it again from the newer text).
+fn commit_generated(d: &Docs, changes: &[pgm_collab_internal::vault::Change], message: &str) -> Result<Value, String> {
+    let checks: Vec<(String, Base)> = changes.iter().map(|c| { let p = c.path().to_string(); let b = if d.vault.abs(&p).exists() { Base::Rev(d.vault.rev_of(&p)) } else { Base::Absent }; (p, b) }).collect();
+    let out = d.vault.commit(changes, &checks, &hub_author(), message).map_err(|e| e.msg)?;
+    for c in changes { d.changed(c.path(), if matches!(c, pgm_collab_internal::vault::Change::Remove { .. }) { "delete" } else { "generate" }, "VibeRoller hub", out["rev"].as_str().unwrap_or("")); }
+    Ok(out)
+}
+/// Generates one project's Reference pages from its integration branch: incremental from the commit generated last
+/// (all of it with `full`, or when there is none), only what differs written, in one vault commit by "VibeRoller hub".
+/// When the branch has not moved, only the gap list and the Reference home are brought up to the wiki. A failure is
+/// recorded (and logged by the caller); the commit generated last stays, so the next pickup tries again.
+pub fn autodoc_one(hub: &Hub, name: &str, repo: &Path, branch: &str, full: bool) -> Result<Value, String> {
+    let d = &hub.mods.docs;
+    let _one = d.autodoc_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let fail = |e: String| -> String {
+        let mut st = autodoc_state(d);
+        let tries = st[name]["tries"].as_u64().unwrap_or(0) + 1;
+        st[name]["error"] = json!(e); st[name]["tries"] = json!(tries); st[name]["failedAt"] = json!(pgm_core_internal::now_ms());
+        if let Some(p) = d.autodoc_state.parent() { let _ = std::fs::create_dir_all(p); }
+        let _ = pgm_core_internal::json::write_json(&d.autodoc_state, &st);
+        format!("{name}: autodoc (try {tries}, retried at the next pickup): {e}")
+    };
+    d.ready().map_err(&fail)?;
+    let f = folder_of(hub, name);
+    if !wiki::folder_ok(&f) { return Err(fail(format!("the vault folder \"{f}\" is not a usable name"))); }
+    let tip = pgm_collab_internal::worktree::git(repo, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")]).map_err(|e| fail(format!("{branch}: {e}")))?;
+    let st = autodoc_state(d);
+    let last = st[name]["commit"].as_str().unwrap_or("").to_string();
+    let short: String = tip.chars().take(10).collect();
+    if !full && last == tip {
+        // the code is as generated; the wiki may have moved (a stub filled, a page scaffolded): the summaries follow
+        let ch = ad::summary_changes(d.dir(), &f, name, &std::collections::BTreeMap::new());
+        if !ch.is_empty() { commit_generated(d, &ch, &format!("docs: the gap list of {name}")).map_err(&fail)?; }
+        return Ok(json!({ "project": name, "unchanged": true, "pages": ch.len(), "commit": short }));
+    }
+    let out = ad::generate(&ad::Input { vault: d.dir(), folder: &f, project: name, repo, commit: &tip, since: (!full && !last.is_empty()).then_some(last.as_str()) }).map_err(&fail)?;
+    if !out.changes.is_empty() {
+        commit_generated(d, &out.changes, &format!("docs: reference of {name} from {branch} {short} ({} page(s){})", out.changes.len(), if out.full { ", made again whole" } else { "" })).map_err(&fail)?;
+        reindex(hub);
+    }
+    let mut st = autodoc_state(d);
+    st[name] = json!({ "commit": tip, "at": pgm_core_internal::now_ms(), "open": out.open, "groups": out.groups });
+    if let Some(p) = d.autodoc_state.parent() { let _ = std::fs::create_dir_all(p); }
+    let _ = pgm_core_internal::json::write_json(&d.autodoc_state, &st);
+    Ok(json!({ "project": name, "pages": out.changes.len(), "full": out.full, "files": out.files_read, "open": out.open, "commit": short }))
+}
+/// The gap list and the Reference home of one wiki brought up to its pages (after a write beside a generated block).
+fn refresh_summary(hub: &Hub, folder: &str, project: &str) {
+    if !autodoc_allowed(hub) { return; }
+    let d = &hub.mods.docs;
+    let _one = d.autodoc_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let ch = ad::summary_changes(d.dir(), folder, project, &std::collections::BTreeMap::new());
+    if !ch.is_empty() { if let Err(e) = commit_generated(d, &ch, &format!("docs: the gap list of {project}")) { eprintln!("[vr-hub] docs: the gap list of {project} could not follow a write (the next pickup brings it): {e}"); } }
+}
+/// worktree.js merge's nudges: each names a project whose integration branch just moved; taken (and removed) here.
+fn take_nudges(hub: &Hub) {
+    let d = &hub.mods.docs;
+    let Ok(rd) = std::fs::read_dir(&d.nudges) else { return };
+    let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    if names.is_empty() { return; }
+    let projects = hub_projects(hub);
+    for n in names {
+        let _ = std::fs::remove_file(d.nudges.join(&n));
+        if !d.picks(&n) { continue; }
+        let Some((name, repo, branch)) = projects.iter().find(|(p, _, _)| p.eq_ignore_ascii_case(&n)).cloned() else { continue };
+        match autodoc_one(hub, &name, &repo, &branch, false) {
+            Ok(v) => if v["unchanged"] != json!(true) { println!("[vr-hub] docs: generated after a merge: {v}"); },
+            Err(e) => eprintln!("[vr-hub] docs: {e}"),
+        }
+    }
+}
+/// The catch-up: every listed project made again whole (only what differs is written); failures retried.
+fn catch_up(hub: &Hub) {
+    let d = &hub.mods.docs;
+    for (name, repo, branch) in hub_projects(hub).into_iter().filter(|(n, _, _)| d.picks(n)) {
+        match autodoc_one(hub, &name, &repo, &branch, true) {
+            Ok(v) => if v["pages"].as_u64().unwrap_or(0) > 0 { println!("[vr-hub] docs: catch-up: {v}"); },
+            Err(e) => eprintln!("[vr-hub] docs: catch-up: {e}"),
+        }
+    }
 }
 
 /// The background jobs: the pull (both hubs) and the pickup (live only).
@@ -318,20 +472,38 @@ pub fn start(hub: &Arc<Hub>) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(h.mods.docs.pickup_every)).await;
             let h2 = h.clone();
-            let _ = tokio::task::spawn_blocking(move || { let v = pickup(&h2, false); if v["scaffolded"].as_array().is_some_and(|a| !a.is_empty()) || v["mirrored"].as_array().is_some_and(|a| !a.is_empty()) || v["errors"].as_array().is_some_and(|a| !a.is_empty()) { println!("[vr-hub] docs: {v}"); } }).await;
+            let _ = tokio::task::spawn_blocking(move || { let v = pickup(&h2, false); if v["scaffolded"].as_array().is_some_and(|a| !a.is_empty()) || v["mirrored"].as_array().is_some_and(|a| !a.is_empty()) || v["errors"].as_array().is_some_and(|a| !a.is_empty()) || v["generated"].as_array().is_some_and(|a| a.iter().any(|g| g["unchanged"] != json!(true))) { println!("[vr-hub] docs: {v}"); } }).await;
+        }
+    } });
+    if !autodoc_allowed(hub) { return; }
+    // the auto-documentation (T-424): a merge's nudge within seconds, and the hourly catch-up
+    let h = hub.clone();
+    super::forever("docs autodoc after a merge", move || { let h = h.clone(); async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(h.mods.docs.watch_every)).await;
+            let h2 = h.clone();
+            let _ = tokio::task::spawn_blocking(move || take_nudges(&h2)).await;
+        }
+    } });
+    let h = hub.clone();
+    super::forever("docs autodoc catch-up", move || { let h = h.clone(); async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(h.mods.docs.catchup_every)).await;
+            let h2 = h.clone();
+            let _ = tokio::task::spawn_blocking(move || catch_up(&h2)).await;
         }
     } });
 }
 
 /// The AI's tools (work.rs, as "<person> · Claude"): docs_list / docs_read / docs_write / docs_delete / docs_history /
-/// docs_restore / docs_search. `{ ok, result }` / `{ ok: false, error, current? }`.
+/// docs_restore / docs_search / docs_gaps (work.rs adds `_dir` / `_main`, the run's worktree, for `mine` / `files`). `{ ok, result }` / `{ ok: false, error, current? }`.
 pub fn tool(hub: &Hub, name: &str, args: &Value, user: &str, project: &str) -> Value {
     let mut b = args.clone();
     if !b.is_object() { b = json!({}); }
-    if b["project"].as_str().unwrap_or("").is_empty() && !project.is_empty() && !b["path"].as_str().unwrap_or("").starts_with("Projects/") && matches!(name, "docs_read" | "docs_write" | "docs_delete" | "docs_history" | "docs_restore") { b["project"] = json!(project); }
+    if b["project"].as_str().unwrap_or("").is_empty() && !project.is_empty() && !b["path"].as_str().unwrap_or("").starts_with("Projects/") && matches!(name, "docs_read" | "docs_write" | "docs_delete" | "docs_history" | "docs_restore" | "docs_gaps") { b["project"] = json!(project); }
     let what = match name {
         "docs_list" => if b["since"].is_u64() { "changes" } else if b["project"].as_str().is_some_and(|p| !p.is_empty()) { "tree" } else { "projects" },
-        "docs_read" => "read", "docs_write" => "write", "docs_delete" => "delete", "docs_history" => "history", "docs_restore" => "restore", "docs_search" => "search",
+        "docs_read" => "read", "docs_write" => "write", "docs_delete" => "delete", "docs_history" => "history", "docs_restore" => "restore", "docs_search" => "search", "docs_gaps" => "gaps",
         _ => return json!({ "ok": false, "error": format!("Unknown docs tool: {name}") }),
     };
     let (st, v) = op(hub, user, true, what, &b);
@@ -343,13 +515,13 @@ pub async fn http(hub: &Arc<Hub>, r: &Req, u: &str) -> Routed {
     let rest = r.path.trim_start_matches("/api/docs/").to_string();
     let post = r.method == hyper::Method::POST;
     let what = match (post, rest.as_str()) {
-        (false, "projects" | "tree" | "read" | "history" | "version" | "search" | "changes") => rest.clone(),
+        (false, "projects" | "tree" | "read" | "history" | "version" | "search" | "changes" | "gaps") => rest.clone(),
         (true, "write" | "move" | "delete" | "restore" | "pickup") => rest.clone(),
         _ => return answer(404, json!({ "error": "Unknown endpoint" })),
     };
     let b = if post { r.json() } else {
         let mut m = Map::new();
-        for k in ["project", "path", "link", "rev", "q"] { if let Some(v) = r.param(k) { m.insert(k.into(), json!(v)); } }
+        for k in ["project", "path", "link", "rev", "q", "kind"] { if let Some(v) = r.param(k) { m.insert(k.into(), json!(v)); } }
         for k in ["limit", "since"] { if let Some(v) = r.param(k).and_then(|x| x.parse::<u64>().ok()) { m.insert(k.into(), json!(v)); } }
         Value::Object(m)
     };
