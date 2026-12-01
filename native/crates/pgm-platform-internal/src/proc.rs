@@ -44,6 +44,38 @@ pub fn run(name: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
+/// The program file a live process runs (its file name, lower case), when it can be read: Linux /proc/<pid>/exe, Windows
+/// QueryFullProcessImageNameW. None when the process is gone or the name cannot be read (another user's on Linux, macOS).
+/// A pid in a lock file says nothing after a reboot: Windows hands the same pids out again at every boot, so "that pid is
+/// alive" has to be "that pid is still that program" (VibeRoller 5.87.0).
+pub fn pid_image(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let p = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let name = p.file_name()?.to_string_lossy().to_string();
+        // a program replaced on disk while it runs reads "vr-host (deleted)"
+        return Some(name.trim_end_matches(" (deleted)").to_ascii_lowercase());
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() { return None; }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(h);
+            if !ok { return None; }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            return full.rsplit(['\\', '/']).next().map(|n| n.to_ascii_lowercase());
+        }
+    }
+    #[allow(unreachable_code)]
+    { let _ = pid; None }
+}
+
 /// Is that process still there? (Unix: kill(pid, 0), also when it belongs to someone else; Windows: its exit code.)
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]

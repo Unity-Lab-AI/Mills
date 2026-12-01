@@ -247,7 +247,7 @@ impl AiHosts {
     /// A provider as people see it (the live map is held by the caller).
     fn prov_view_locked(&self, r: &Value, id: &str, n: &Live, p: &Value) -> Value {
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
-        json!({ "id": format!("h:{id}/{}", p["id"].as_str().unwrap_or("")), "kind": Self::hub_kind(p["kind"].as_str().unwrap_or("")), "remoteKind": Self::remote_kind(n, p), "label": p["label"], "owner": owner, "shared": true, "models": p["models"],
+        json!({ "id": format!("h:{id}/{}", p["id"].as_str().unwrap_or("")), "kind": Self::hub_kind(p["kind"].as_str().unwrap_or("")), "remoteKind": Self::remote_kind(n, p), "label": p["label"], "owner": owner, "shared": true, "models": p["models"], "modelNames": p["modelNames"],
             "hostId": id, "providerId": p["id"], "nickname": r["nickname"], "online": (n.waiters > 0 || now_ms().saturating_sub(n.seen) < self.offline_ms) && !Self::paused_by_hub(n), "max5h": p["max5h"], "max7d": p["max7d"], "usage": self.usage_of(id, n, p), "capped": self.over_cap(id, n, p), "cappedUntil": self.cap_of(id, n, p).1 })
     }
     /// The providers a person may pick from the hosts: "h:<hostId>/<providerId>". On the dev hub (T-335): this hub's own
@@ -676,7 +676,12 @@ impl AiHosts {
             let mut users: Vec<Value> = clean_users(&p["allowedUsers"]).into_iter().map(Value::String).collect();
             if p["allowedUsers"].as_array().map(|a| a.iter().any(|x| x == "@group")).unwrap_or(false) { users.push(json!("@group")); }
             let label: String = p["label"].as_str().unwrap_or(&id).trim().chars().take(60).collect();
-            out.push(json!({ "id": id, "kind": kind, "label": if label.is_empty() { id.clone() } else { label }, "models": models, "allowedUsers": users, "max5h": pct(&p["max5h"], 90), "max7d": pct(&p["max7d"], 90) }));
+            // 5.87.0 (add-only): the display names of the models Claude itself listed ("Claude Fable 5.2"), for those offered
+            let names: serde_json::Map<String, Value> = p["modelNames"].as_object().map(|o| o.iter().filter(|(k, _)| models.contains(k))
+                .filter_map(|(k, v)| v.as_str().map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|n| !n.is_empty()).map(|n| (k.clone(), json!(n)))).collect()).unwrap_or_default();
+            let mut e = json!({ "id": id, "kind": kind, "label": if label.is_empty() { id.clone() } else { label }, "models": models, "allowedUsers": users, "max5h": pct(&p["max5h"], 90), "max7d": pct(&p["max7d"], 90) });
+            if !names.is_empty() { e["modelNames"] = Value::Object(names); }
+            out.push(e);
         }
         out
     }

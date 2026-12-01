@@ -57,8 +57,8 @@ pub fn usage_from(h: &reqwest::header::HeaderMap) -> Option<Value> {
     if let Some(s) = seven { o.insert("seven_day".into(), s); }
     Some(Value::Object(o))
 }
-struct Login { token: String, expires_at: u64, account: String, api_key: String }
-fn login_token(p: &Provider) -> Result<Login> {
+pub(crate) struct Login { pub(crate) token: String, pub(crate) expires_at: u64, account: String, api_key: String }
+pub(crate) fn login_token(p: &Provider) -> Result<Login> {
     let dir = dir_of(p);
     if p.relay_kind() == "claude-relay" {
         let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".credentials.json")).map_err(|_| Error::status(503, "This host has no Claude login (sign in to it on this machine once)."))?)?;

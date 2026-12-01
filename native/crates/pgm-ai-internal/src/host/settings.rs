@@ -10,7 +10,7 @@ use pgm_core_internal::{Error, Result};
 pub struct HostSettings { pub path: PathBuf, pub raw: Map<String, Value> }
 
 /// One provider this host may lend (an entry of "providers").
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Provider {
     pub id: String,
     pub kind: String,
