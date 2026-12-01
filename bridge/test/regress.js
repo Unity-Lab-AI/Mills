@@ -603,7 +603,7 @@ async function setup() {
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400 } /* R736: the docs pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -1593,7 +1593,7 @@ async function r493Check() {
     seen.push(`dev: timer next ${t1.next ? new Date(t1.next).toISOString().slice(11, 19) : t1.next} runs ${(t1.runs || []).length} · event runs ${JSON.stringify(ev1.data.runs)} · agent ${agent1.length} · task ${task1.status} mirrored ${!!iss1} · gateway ${gw1.status} admin ${gwAdm1.status} · done task archived ${swept1}`);
     // the same dev hub, the jobs allowed: they run (the gate is what stopped them)
     await stop();
-    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
+    if (!(await start({ instance: 'dev', devAllow: ['triggers', 'agents', 'mirror', 'gateway', 'sweep', 'docs'], board: { archiveAfterHours: 0.0005, sweepSeconds: 1 } }))) throw new Error('the dev hub did not start again');
     const st2 = await dcall('/api/status');
     const t2 = await waitFor(async () => { const t = trig(timer.data.id); return t && (t.runs || []).length ? t : null; }, 12000) || trig(timer.data.id) || {};
     const ev2 = await sendEv();
@@ -1631,7 +1631,7 @@ async function run() {
   // covering code that moved out of index.html into its own file.
   const indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
   const EDITOR_FILES = ['editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js']; // the visual editor foundation (T-205), loaded after the page script
-  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'rules.js', 'mcp.js', 'app.js'];
+  const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'docs.js', 'rules.js', 'mcp.js', 'app.js'];
   const html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
   const inlineStart = indexHtml.indexOf('<script>') + 8, inlineEnd = indexHtml.indexOf('</script>', inlineStart);
   try { new Function(indexHtml.slice(inlineStart, inlineEnd)); } catch (e) { pageOk = false; pageErr = 'page: ' + e.message; }
@@ -1666,6 +1666,7 @@ async function run() {
   if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
   if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
   if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
+  if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R738 (with --stop-after R738)
   if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
   if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
   if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
@@ -7113,6 +7114,169 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
         `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
+  // R730-R738 (T-423, team note plans/docs-wiki.md): the docs wiki in the vault, against this hub and a throw-away bare
+  // remote for the scratch vault (made a git checkout here; its .git goes again at the end, so later checks see it as before)
+  async function docsChecks(U, A) {
+    const vault = path.join(SCRATCH, 'projects', 'PsyGraphMedia-Vault', '_repo'), remote = path.join(SCRATCH, 'vault-remote.git');
+    const g = (cwd, ...a) => { const r = spawnSync('git', ['-c', 'user.name=suite', '-c', 'user.email=suite@test', ...a], { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }); return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }; };
+    const W = 'Projects/VibeRoller/docs';
+    const ruleRun = async (tok, spec, opts = {}) => { const r = await chat(tok, 'RULETOOL ' + JSON.stringify(spec), opts); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return v; };
+    const remoteLog = (fmt) => g(remote, 'log', '-1', '--format=' + fmt, 'develop').out;
+    const remoteCount = () => Number(g(remote, 'rev-list', '--count', 'develop').out || 0);
+    fs.mkdirSync(vault, { recursive: true }); fs.rmSync(remote, { recursive: true, force: true }); fs.mkdirSync(remote, { recursive: true });
+    g(remote, 'init', '-q', '--bare'); g(remote, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
+    fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true });
+    g(vault, 'init', '-q'); g(vault, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
+    fs.mkdirSync(path.join(vault, W), { recursive: true });
+    fs.writeFileSync(path.join(vault, W, 'VibeRoller - docs.md'), '---\ntype: project-section\nproject: VibeRoller\nsection: docs\ntitle: "VibeRoller - docs"\n---\n\n# VibeRoller: docs\n\nThe wiki of [[VibeRoller]].\n');
+    g(vault, 'add', '-A'); g(vault, 'commit', '-q', '-m', 'seed'); g(vault, 'remote', 'add', 'origin', remote); const seeded = g(vault, 'push', '-q', 'origin', 'develop');
+    try {
+      // R730: a person's edit is one commit on the remote, by that person
+      const p1 = W + '/Guides/VibeRoller - R730 guide.md';
+      const t1 = '---\ntype: doc\nkind: guide\ntitle: "VibeRoller - R730 guide"\nstatus: draft\n---\n\n# R730 guide\n\nThe first version. See [[VibeRoller - docs]].\n';
+      const before730 = remoteCount();
+      const w1 = await call('/api/docs/write', U, { path: p1, text: t1 });
+      const r1 = await call('/api/docs/read?path=' + encodeURIComponent(p1), U);
+      const tree = await call('/api/docs/tree?project=VibeRoller', U);
+      const projects = await call('/api/docs/projects', U);
+      const home = await call('/api/docs/read?path=' + encodeURIComponent(W + '/VibeRoller - docs.md'), A);
+      check('R730', 'a person\'s change to a wiki page is one commit on the vault\'s remote (Forgejo stands in), by that person, pushed before the hub\'s checkout moves; reading it gives the text, its rev and its badges, the project\'s page list has it, VibeRoller is the first wiki, and a page it links to lists it as a backlink',
+        seeded.ok && w1.status === 200 && w1.data.pushed === true && remoteLog('%H') === w1.data.rev && remoteCount() === before730 + 1 && remoteLog('%ae') === 't-user@viberoller' && !/Claude/.test(remoteLog('%an'))
+        && r1.status === 200 && r1.data.text === t1 && r1.data.rev === w1.data.rev && (r1.data.badges || []).includes('hand-written') && (tree.data.pages || []).some((p) => p.path === p1 && p.folder === 'Guides')
+        && ((projects.data.projects || [])[0] || {}).project === 'VibeRoller' && (home.data.backlinks || []).some((b) => b.path === p1),
+        `seed pushed ${seeded.ok} ${seeded.err} · write ${w1.status} ${JSON.stringify(w1.data).slice(0, 160)} · remote tip ${remoteLog('%h')} by ${remoteLog('%an <%ae>')} (${remoteCount() - before730} new) · read ${r1.status} rev ${String(r1.data.rev).slice(0, 8)} badges ${r1.data.badges} · in the tree ${(tree.data.pages || []).some((p) => p.path === p1)} · first wiki ${((projects.data.projects || [])[0] || {}).project} · backlinks of the home ${JSON.stringify(home.data.backlinks)}`);
+
+      // R731: two writers: the second, on an old base, is refused with the newer text, never overwrites
+      const w2 = await call('/api/docs/write', U, { path: p1, text: t1.replace('The first version.', 'The second version, by t-user.'), base: w1.data.rev });
+      const stale = await call('/api/docs/write', A, { path: p1, text: t1.replace('The first version.', 'T-Admin\'s version.'), base: w1.data.rev });
+      const create = await call('/api/docs/write', A, { path: p1, text: 'a create over it' });
+      const merged = await call('/api/docs/write', A, { path: p1, text: t1.replace('The first version.', 'The second version, by t-user. And T-Admin\'s line.'), base: (stale.data.current || {}).rev });
+      const now731 = await call('/api/docs/read?path=' + encodeURIComponent(p1), U);
+      check('R731', 'two writers never lose each other\'s text: a write on the rev someone else has moved on from is refused (409) with the page as it is now (text and rev), a write without a base never replaces a page that is there (409), and the second writer\'s write on the current rev goes through with both changes',
+        w2.status === 200 && stale.status === 409 && /changed since/.test(stale.data.error || '') && (stale.data.current || {}).rev === w2.data.rev && /second version, by t-user/.test((stale.data.current || {}).text || '')
+        && create.status === 409 && merged.status === 200 && /second version, by t-user\. And T-Admin's line/.test(now731.data.text || ''),
+        `second write ${w2.status} · stale ${stale.status}: ${stale.data.error} (current rev ${String((stale.data.current || {}).rev).slice(0, 8)} vs ${String(w2.data.rev).slice(0, 8)}) · create over it ${create.status} · merged ${merged.status} · now ${JSON.stringify((now731.data.text || '').split('\n').slice(-2))}`);
+
+      // R732: the remote refuses the push: nothing changes on the hub
+      const hook = path.join(remote, 'hooks', 'pre-receive');
+      fs.writeFileSync(hook, '#!/bin/sh\necho "R732: refused by the suite" >&2\nexit 1\n'); fs.chmodSync(hook, 0o755);
+      const head732 = g(vault, 'rev-parse', 'HEAD').out, p732 = W + '/VibeRoller - R732 refused.md';
+      const refused = await call('/api/docs/write', U, { path: p732, text: '# refused\n' });
+      const after732 = { head: g(vault, 'rev-parse', 'HEAD').out, file: fs.existsSync(path.join(vault, p732)), read: (await call('/api/docs/read?path=' + encodeURIComponent(p732), U)).status };
+      fs.rmSync(hook, { force: true });
+      const retried = await call('/api/docs/write', U, { path: p732, text: '# refused\n' });
+      check('R732', 'when the vault\'s remote refuses a push, nothing changes on the hub: the write is refused (502) saying so with the remote\'s reason, the checkout keeps its commit and has no such file, the page is not there; once the remote takes pushes again the same write goes through',
+        refused.status === 502 && /refused/.test(refused.data.error || '') && /R732: refused by the suite/.test(refused.data.error || '') && after732.head === head732 && !after732.file && after732.read === 404 && retried.status === 200,
+        `write ${refused.status}: ${refused.data.error} · head moved ${after732.head !== head732} · file ${after732.file} · read ${after732.read} · again ${retried.status}`);
+
+      // R733: delete, history, restore
+      const cur733 = (await call('/api/docs/read?path=' + encodeURIComponent(p1), U)).data;
+      const del = await call('/api/docs/delete', U, { path: p1, base: cur733.rev });
+      const gone = await call('/api/docs/read?path=' + encodeURIComponent(p1), U);
+      const hist = await call('/api/docs/history?path=' + encodeURIComponent(p1), U);
+      const res = await call('/api/docs/restore', A, { path: p1 });
+      const back = await call('/api/docs/read?path=' + encodeURIComponent(p1), U);
+      const first = (hist.data.commits || []).slice(-1)[0] || {};
+      const old = await call('/api/docs/version?path=' + encodeURIComponent(p1) + '&rev=' + first.rev, U);
+      check('R733', 'a deleted page comes back: the delete is a commit (the page is gone), its history lists every change newest first with who did it (deleted, changed …, added), restoring without a rev brings back the text it had before the delete as a new commit on the remote, and any earlier version can be read',
+        del.status === 200 && gone.status === 404 && hist.status === 200 && (hist.data.commits || [])[0].action === 'deleted' && first.action === 'added' && (hist.data.commits || []).length >= 4
+        && res.status === 200 && remoteLog('%H') === res.data.rev && back.status === 200 && back.data.text === cur733.text && old.status === 200 && old.data.text === t1,
+        `delete ${del.status} · read after ${gone.status} · history ${(hist.data.commits || []).map((c) => c.action + ' by ' + c.author).join(', ')} · restore ${res.status} · back ${back.status} same text ${back.data.text === cur733.text} · first version ${old.status}`);
+
+      // R734: what is refused before git is touched, and the read-only pages
+      await call('/api/docs/pickup', U, {}); // mirrors VibeRoller's repo docs (the scratch repo's LAWS.md and CHANGELOG.md)
+      const mirrorPage = W + '/Repo/VibeRoller - LAWS.md';
+      const mirrorRead = await call('/api/docs/read?path=' + encodeURIComponent(mirrorPage), U);
+      const genPage = W + '/Reference/VibeRoller - R734 generated.md';
+      const gen = await call('/api/docs/write', U, { path: genPage, text: '---\ntype: doc\nkind: reference\ngenerated: true\nsource: bridge/server.js\n---\n\n# generated\n' });
+      const partPage = W + '/VibeRoller - R734 partial.md';
+      const part = await call('/api/docs/write', U, { path: partPage, text: '# partial\n\nmine\n\n<!-- generated:begin routes -->\nGET /a\n<!-- generated:end routes -->\n' });
+      const n734 = remoteCount();
+      const key = 'sk-ant-' + 'r734x9'.repeat(5);
+      const tries = {
+        outside: (await call('/api/docs/write', U, { path: '../../etc/r734.md', text: 'x' })).status,
+        otherVaultFolder: (await call('/api/docs/write', U, { path: 'Concepts/R734.md', text: 'x' })).status,
+        badName: (await call('/api/docs/write', U, { path: W + '/R734 a?b.md', text: 'x' })).status,
+        notMd: (await call('/api/docs/write', U, { path: W + '/R734.txt', text: 'x' })).status,
+        secret: await call('/api/docs/write', U, { path: W + '/VibeRoller - R734 secret.md', text: '# keys\n\nour key is ' + key + '\n' }),
+        mirrorWrite: await call('/api/docs/write', U, { path: mirrorPage, text: 'x', base: mirrorRead.data.rev }),
+        mirrorDelete: (await call('/api/docs/delete', U, { path: mirrorPage })).status,
+        generated: (await call('/api/docs/write', U, { path: genPage, text: 'hand edit', base: gen.data.rev })).status,
+        block: await call('/api/docs/write', U, { path: partPage, text: '# partial\n\nmine\n\n<!-- generated:begin routes -->\nGET /b\n<!-- generated:end routes -->\n', base: part.data.rev }),
+        signedOut: (await call('/api/docs/write', null, { path: W + '/VibeRoller - R734.md', text: 'x' })).status,
+      };
+      const refusedCommits = remoteCount() - n734;
+      const outside = !fs.existsSync(path.join(SCRATCH, 'etc', 'r734.md')) && !fs.existsSync(path.join(vault, 'Concepts', 'R734.md'));
+      const besideBlock = await call('/api/docs/write', U, { path: partPage, text: '# partial\n\nmine, edited\n\n<!-- generated:begin routes -->\nGET /a\n<!-- generated:end routes -->\n', base: part.data.rev });
+      check('R734', 'the wiki refuses what it must, before git is touched: a path outside the vault or outside a wiki, a bad name or not .md (400), a line that looks like a secret (400, naming the line), signed out (401); a mirrored repo file (403 to write and to delete: "edit it in the repository"), a generated page (403) and a change inside a generated block (409) are read-only, while text beside the block can be changed',
+        tries.outside === 400 && tries.otherVaultFolder === 400 && tries.badName === 400 && tries.notMd === 400 && tries.secret.status === 400 && /Line 3/.test(tries.secret.data.error || '') && tries.signedOut === 401
+        && mirrorRead.status === 200 && mirrorRead.data.mirror === true && tries.mirrorWrite.status === 403 && /repository/.test(tries.mirrorWrite.data.error || '') && tries.mirrorDelete === 403
+        && gen.status === 200 && tries.generated === 403 && part.status === 200 && tries.block.status === 409 && /routes/.test(tries.block.data.error || '') && refusedCommits === 0 && outside && besideBlock.status === 200,
+        `mirror page ${mirrorRead.status} mirror ${mirrorRead.data.mirror} · ${JSON.stringify({ ...tries, secret: tries.secret.status + ' ' + tries.secret.data.error, mirrorWrite: tries.mirrorWrite.status + ' ' + tries.mirrorWrite.data.error, block: tries.block.status })} · commits while refusing ${refusedCommits} · beside the block ${besideBlock.status}`);
+
+      // R735: an agent writes with docs_write, a person reads it; a planner session reads but may not write
+      const p735 = W + '/VibeRoller - R735 by the agent.md';
+      const run = await ruleRun(U, { calls: [{ name: 'docs_write', args: { path: p735, text: '# By the agent\n\nWritten through docs_write.\n' } }, { name: 'docs_read', args: { path: 'VibeRoller - R735 by the agent.md', project: 'VibeRoller' } }, { name: 'docs_list', args: { project: 'VibeRoller' } }, { name: 'docs_search', args: { q: 'written through docs_write', project: 'VibeRoller' } }] });
+      const [aw, ar, al, as] = (run.results || []).map((x) => x || {});
+      const agentAuthor = remoteLog('%an <%ae>');
+      const person = await call('/api/docs/read?path=' + encodeURIComponent(p735), A);
+      const planner = (await call('/api/work/sessions/new', U, { title: 'r735 planner', background: true, mode: 'planner' })).data.id;
+      const prun = await ruleRun(U, { calls: [{ name: 'docs_write', args: { path: W + '/VibeRoller - R735 planner.md', text: '# no' } }, { name: 'docs_delete', args: { path: p735 } }, { name: 'docs_read', args: { path: p735 } }] }, { session: planner });
+      const [pw, pd, pr] = (prun.results || []).map((x) => x || {});
+      if (planner) await call('/api/work/sessions/delete', U, { id: planner });
+      check('R735', 'an agent writes a wiki page with docs_write (a commit by "<person> · Claude"), reads it back with docs_read (by its path inside the project\'s wiki), finds it with docs_list and docs_search, and a person reads it on the page; a planner session\'s run may read the docs but is refused docs_write and docs_delete',
+        aw.ok === true && / · Claude <t-user@viberoller>$/.test(agentAuthor) && ar.ok === true && /docs_write/.test(ar.result.text || '') && al.ok === true && (al.result.pages || []).some((p) => p.path === p735)
+        && as.ok === true && (as.result.hits || []).some((h) => h.path === p735) && person.status === 200 && /Written through docs_write/.test(person.data.text || '')
+        && !!planner && pw.ok === false && /Planner mode/.test(pw.error || '') && pd.ok === false && /Planner mode/.test(pd.error || '') && pr.ok === true,
+        `agent: write ${aw.ok} ${aw.error || ''} by ${agentAuthor} · read ${ar.ok} · list ${al.ok} · search ${as.ok} ${(as.result && as.result.hits || []).map((h) => h.path).join(',')} · person ${person.status} · planner: write ${pw.ok} ${pw.error} · delete ${pd.ok} · read ${pr.ok}`);
+
+      // R736: a new project gets a wiki by itself; a README change on its develop shows in its wiki
+      const made = await call('/api/projects', U, { name: 'r736-proj' });
+      const repo736 = path.join(SCRATCH, 'projects', 'r736-proj', '_repo');
+      const pick1 = await call('/api/docs/pickup', U, {});
+      const tree1 = await call('/api/docs/tree?project=r736-proj', U);
+      const wd = 'Projects/r736-proj/docs';
+      const readme1 = await call('/api/docs/read?path=' + encodeURIComponent(wd + '/Repo/r736-proj - README.md'), U);
+      fs.writeFileSync(path.join(repo736, 'README.md'), '# r736-proj\n\nR736: a line added on develop.\n');
+      const committed = g(repo736, 'commit', '-q', '-am', 'R736 readme');
+      const stub = (tree1.data.pages || []).find((p) => p.name === 'r736-proj - FAQ') || {};
+      const stubGone = stub.path ? await call('/api/docs/delete', U, { path: stub.path }) : { status: 0 };
+      const pick2 = await call('/api/docs/pickup', U, {});
+      const readme2 = await call('/api/docs/read?path=' + encodeURIComponent(wd + '/Repo/r736-proj - README.md'), U);
+      const tree2 = await call('/api/docs/tree?project=r736-proj', U);
+      check('R736', 'a project that appears gets its wiki by itself: the pickup scaffolds Projects/<P>/docs/ (the home, Overview, Getting started, Guides, Architecture, Reference, Operations, Decisions, FAQ, as stubs) in one commit and mirrors its README.md (read-only, from its develop); a README change committed on develop shows in the wiki at the next pickup, and a stub someone deleted is not brought back (a project is scaffolded once)',
+        made.status === 200 && (pick1.data.scaffolded || []).includes('r736-proj') && (tree1.data.pages || []).filter((p) => (p.badges || []).includes('stub')).length === 8
+        && readme1.status === 200 && readme1.data.mirror === true && committed.ok && stubGone.status === 200 && (pick2.data.mirrored || []).some((m) => m.project === 'r736-proj')
+        && /R736: a line added on develop/.test(readme2.data.text || '') && !(pick2.data.scaffolded || []).includes('r736-proj') && !(tree2.data.pages || []).some((p) => p.path === stub.path),
+        `project ${made.status} · pickup 1 ${JSON.stringify(pick1.data).slice(0, 200)} · stubs ${(tree1.data.pages || []).filter((p) => (p.badges || []).includes('stub')).map((p) => p.name).join(', ')} · readme ${readme1.status} mirror ${readme1.data.mirror} · develop commit ${committed.ok} ${committed.err} · stub deleted ${stubGone.status} · pickup 2 ${JSON.stringify(pick2.data).slice(0, 200)} · new line ${/R736: a line added/.test(readme2.data.text || '')} · stub back ${(tree2.data.pages || []).some((p) => p.path === stub.path)}`);
+
+      // R737: found by search at once; the open page hears of the change
+      const ver0 = (await call('/api/room/messages?rev=0', U)).data.docsVer;
+      const p737 = W + '/VibeRoller - R737 zanzibar.md';
+      const t0 = Date.now();
+      const w737 = await call('/api/docs/write', U, { path: p737, text: '# Zanzibar procedure\n\nThe quokkaflux valve is opened before the zanzibar run.\n' });
+      const s737 = await call('/api/docs/search?q=' + encodeURIComponent('quokkaflux valve') + '&project=VibeRoller', U);
+      const ms = Date.now() - t0;
+      const ver1 = (await call('/api/room/messages?rev=0', U)).data.docsVer;
+      const ch = await call('/api/docs/changes?since=' + ver0, U);
+      const outside737 = await call('/api/docs/search?q=' + encodeURIComponent('quasar drive'), U); // R671's vault notes are not wiki pages
+      check('R737', 'a page edit is found by docs search within a second (the index is brought up to date by the change, not only by its 30-second timer), search stays inside the wikis, and an open Docs screen hears of the change: the chat poll\'s docsVer moves and /api/docs/changes since the old version names the page and who changed it',
+        w737.status === 200 && ((s737.data.hits || [])[0] || {}).path === p737 && ms < 1000 && typeof ver0 === 'number' && ver1 > ver0 && (ch.data.changes || []).some((c) => c.path === p737 && c.action === 'write' && c.by)
+        && !(outside737.data.hits || []).some((h) => !/^Projects\/[^/]+\/docs\//.test(h.path)),
+        `write ${w737.status} · search ${s737.status} → ${((s737.data.hits || [])[0] || {}).path} in ${ms} ms · docsVer ${ver0} → ${ver1} · changes ${JSON.stringify((ch.data.changes || []).filter((c) => c.path === p737))} · outside hits ${(outside737.data.hits || []).map((h) => h.path).join(',')}`);
+    } catch (e) { if (e.stopAfter) throw e; check('R730', 'the docs wiki checks ran', false, 'the checks themselves failed: ' + e.message); }
+    finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); }
+    // R738: [static] both team MCP servers offer the docs tools alike; the page has the Docs tile and screen
+    { const nat = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.filter((t) => t.name.startsWith('docs_'));
+      const jsSrc = fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8');
+      const jsTools = (jsSrc.match(/\{ name: '(docs_[a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
+      const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
+      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search'];
+      check('R738', '[static] the seven docs tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
+        JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
+        `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
+  }
+  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
