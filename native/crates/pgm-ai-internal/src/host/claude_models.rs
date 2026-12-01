@@ -54,6 +54,18 @@ pub fn merged(p: &Provider, k: Option<&Known>) -> (Vec<String>, BTreeMap<String,
     (ids, names)
 }
 
+/// The model a login refresh (`claude -p`, relay.rs) runs with: the cheapest this login can use, never one pinned in the
+/// code (a pinned model is retired one day and the refresh then fails). From the list learned of Anthropic: one whose id
+/// says "haiku", else the last (the list is newest first, so the oldest, usually the cheapest); when nothing was learned,
+/// the same from the settings' list (a `[1m]` variant left out); None when neither has one: Claude Code picks its own.
+pub fn refresh_model(learned: &[(String, String)], configured: &[String]) -> Option<String> {
+    fn pick(ids: Vec<&str>) -> Option<String> {
+        ids.iter().find(|id| id.to_ascii_lowercase().contains("haiku")).or_else(|| ids.last()).map(|s| s.to_string())
+    }
+    pick(learned.iter().map(|(id, _)| id.as_str()).filter(|id| !id.is_empty()).collect())
+        .or_else(|| pick(configured.iter().map(String::as_str).filter(|id| !id.is_empty() && !id.contains('[')).collect()))
+}
+
 /// Asks Anthropic for the list with the provider's login. `base`: the provider's own base URL (a test's fake), else Anthropic.
 pub async fn fetch(h: &H, p: &Provider) -> Result<Vec<(String, String)>> {
     let t = crate::host::relay::login_token(p)?;
@@ -107,6 +119,18 @@ mod tests {
         assert_eq!(parse(&v).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(), vec!["claude-fable-5-2", "claude-opus-5-5", "claude-no-lifecycle"]);
         assert_eq!(parse(&v)[0].1, "Claude Fable 5.2");
         assert!(parse(&json!({ "error": "x" })).is_empty());
+    }
+
+    #[test]
+    fn a_login_refresh_uses_the_cheapest_model_known_never_a_pinned_one() {
+        let l = |v: &[&str]| v.iter().map(|s| (s.to_string(), String::new())).collect::<Vec<_>>();
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(refresh_model(&l(&["claude-fable-5-2", "claude-haiku-6-0", "claude-opus-5-5"]), &c(&["claude-haiku-5-5"])).as_deref(), Some("claude-haiku-6-0"), "a learned haiku first");
+        assert_eq!(refresh_model(&l(&["claude-fable-5-2", "claude-opus-5-5"]), &c(&["claude-haiku-5-5"])).as_deref(), Some("claude-opus-5-5"), "no learned haiku: the last of the learned list");
+        assert_eq!(refresh_model(&[], &c(&["claude-opus-5-5[1m]", "claude-Haiku-5-5", "claude-opus-5-5"])).as_deref(), Some("claude-Haiku-5-5"), "nothing learned: the settings' haiku");
+        assert_eq!(refresh_model(&[], &c(&["claude-opus-5-5", "claude-opus-5-5[1m]"])).as_deref(), Some("claude-opus-5-5"), "no haiku: the settings' last, a [1m] variant left out");
+        assert_eq!(refresh_model(&[], &c(&["claude-opus-5-5[1m]"])), None);
+        assert_eq!(refresh_model(&[], &[]), None, "nothing known: no --model, Claude Code picks");
     }
 
     #[test]
