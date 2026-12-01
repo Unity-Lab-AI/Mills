@@ -16,7 +16,7 @@ pub const LAYOUT: [(&str, &str, &str, &str); 8] = [
     ("Decisions", "Decisions", "decision", "The project's standing decisions, one page each."),
     ("", "FAQ", "faq", "Questions people asked, with the answers."),
 ];
-/// The marker line on top of a mirrored page.
+/// What a secret-looking line of a mirrored repo file becomes in the wiki.
 pub const MIRROR_NOTE: &str = "[line removed: it looked like a secret]";
 const BUILTIN_NAMES: [(&str, &str); 3] = [("pgm-hyperprodman", "Hyper-Prod-Man"), ("pgm-shadowchat", "ShaDow-Chat"), ("pgm-prodsuit", "Prod-Suit")];
 const MIRROR_MAX_FILES: usize = 200;
@@ -212,6 +212,13 @@ pub fn scaffold(vault: &Path, folder: &str, project: &str) -> Vec<Change> {
 }
 
 // ---------- mirrored repo files (§ 4) ----------
+/// A blob's text exactly as it is (no trimming: a file's first and last lines stay as written).
+fn blob_text(repo: &Path, blob: &str) -> Result<String, String> {
+    let mut c = std::process::Command::new("git");
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+    let o = c.args(["cat-file", "blob", blob]).current_dir(repo).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
+}
 /// Is this repo path one the wiki mirrors (`extra`: config's own additions)?
 pub fn mirrors(path: &str, extra: &[String]) -> bool {
     if extra.iter().any(|e| e == path) { return true; }
@@ -264,7 +271,7 @@ pub fn mirror_changes(vault: &Path, folder: &str, project: &str, repo: &Path, br
             if !is_mirror(&fm) { continue; } // a hand page of that name: never overwritten
             if fm_str(&fm, "source_blob") == *blob { continue; }
         }
-        let text = git(&["cat-file", "blob", blob]).map(|t| t + "\n")?;
+        let text = blob_text(repo, blob)?;
         out.push(Change::Put { path: page, text: mirror_page(folder, project, path, branch, &commit, blob, &text) });
     }
     // pages of files that are no longer there
@@ -332,6 +339,29 @@ mod tests {
         assert_eq!(ch.len(), 2 + LAYOUT.len() - 1);
         if let Change::Put { text, .. } = &ch[2] { assert_eq!(badges(&front_matter(text)), ["hand-written", "stub"]); }
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn a_repo_file_is_mirrored_once_per_change_and_its_page_goes_when_the_file_goes() {
+        let root = std::env::temp_dir().join(format!("pgm-docs-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (repo, vault) = (root.join("repo"), root.join("vault"));
+        std::fs::create_dir_all(repo.join("docs")).unwrap(); std::fs::create_dir_all(&vault).unwrap();
+        let g = |args: &[&str]| { let o = std::process::Command::new("git").args(args).current_dir(&repo).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap(); assert!(o.status.success(), "{:?}", String::from_utf8_lossy(&o.stderr)); };
+        g(&["init", "-q"]); g(&["symbolic-ref", "HEAD", "refs/heads/develop"]);
+        std::fs::write(repo.join("README.md"), "  indented first line\n\nhello\n").unwrap();
+        std::fs::write(repo.join("docs/a.md"), "# a\n").unwrap();
+        std::fs::write(repo.join("src.md"), "not mirrored\n").unwrap();
+        g(&["add", "-A"]); g(&["commit", "-q", "-m", "one"]);
+        let apply = |ch: &[Change]| for c in ch { match c { Change::Put { path, text } => { let f = vault.join(path); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(f, text).unwrap(); } Change::Remove { path } => { std::fs::remove_file(vault.join(path)).unwrap(); } } };
+        let ch = mirror_changes(&vault, "P", "P", &repo, "develop", &[]).unwrap();
+        assert_eq!(ch.iter().map(Change::path).collect::<Vec<_>>(), ["Projects/P/docs/Repo/P - README.md", "Projects/P/docs/Repo/P - docs - a.md"]);
+        if let Change::Put { text, .. } = &ch[0] { assert!(text.ends_with("\n\n  indented first line\n\nhello\n"), "the file exactly: {text:?}"); }
+        apply(&ch);
+        assert!(mirror_changes(&vault, "P", "P", &repo, "develop", &[]).unwrap().is_empty(), "an unchanged file is never rewritten");
+        std::fs::remove_file(repo.join("docs/a.md")).unwrap(); g(&["add", "-A"]); g(&["commit", "-q", "-m", "two"]);
+        let ch = mirror_changes(&vault, "P", "P", &repo, "develop", &[]).unwrap();
+        assert!(matches!(ch.as_slice(), [Change::Remove { path }] if path == "Projects/P/docs/Repo/P - docs - a.md"));
+        let _ = std::fs::remove_dir_all(root);
     }
     #[test]
     fn the_repo_files_that_are_mirrored() {
