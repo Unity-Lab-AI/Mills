@@ -66,9 +66,10 @@ pub use pgm_core_internal::config::Config;
 /// - `sweep`: the board's archive sweep (live archives a done task once; the bridge carries it to dev)
 /// - `docs`: the docs wiki pushing to the vault's remote, scaffolding new projects' wikis and mirroring repo docs (T-423: dev
 ///   commits its wiki changes locally only)
+/// - `autodoc`: the auto-documentation generating Reference pages and the gap list (T-424; needs `docs` too)
 /// What a person does on dev (a message, a task, a Work run they start) is theirs and runs there.
 pub struct Instance { dev: bool, allow: Vec<String> }
-pub const DEV_JOBS: [&str; 7] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep", "docs"];
+pub const DEV_JOBS: [&str; 8] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep", "docs", "autodoc"];
 impl Instance {
     pub fn from_cfg(cfg: &Config) -> Instance {
         let dev = cfg.get("instance").and_then(Value::as_str).map(|s| s.trim().eq_ignore_ascii_case("dev")).unwrap_or(false);

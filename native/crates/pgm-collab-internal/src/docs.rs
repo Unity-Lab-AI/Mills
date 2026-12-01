@@ -183,6 +183,23 @@ pub fn block_refusal(old: &str, new: &str) -> String {
     String::new()
 }
 
+/// An AI's write (T-424): the page's front-matter says `status: needs-review` (a front-matter is added when the page has
+/// none), and its gap-filling markers without a status are stamped `status=needs-review`, until a person accepts them.
+pub fn mark_needs_review(text: &str) -> String {
+    let t = crate::autodoc::stamp_fills(text);
+    let nl = if t.contains("\r\n") { "\r\n" } else { "\n" };
+    if let Some(rest) = t.strip_prefix(&format!("---{nl}")) {
+        let end = if rest.starts_with("---") { Some(0) } else { rest.find(&format!("{nl}---")).map(|i| i + nl.len()) };
+        if let Some(end) = end {
+            let (fm, after) = rest.split_at(end);
+            let mut lines: Vec<String> = fm.lines().map(String::from).collect();
+            match lines.iter().position(|l| l.starts_with("status:")) { Some(i) => lines[i] = "status: needs-review".into(), None => lines.push("status: needs-review".into()) }
+            return format!("---{nl}{}{nl}{after}", lines.join(nl));
+        }
+    }
+    format!("---{nl}status: needs-review{nl}---{nl}{nl}{t}")
+}
+
 // ---------- the scaffold (§ 9) ----------
 fn slug(s: &str) -> String { let mut o = String::new(); for c in s.chars() { if c.is_ascii_alphanumeric() { o.push(c.to_ascii_lowercase()); } else if !o.ends_with('-') && !o.is_empty() { o.push('-'); } } o.trim_end_matches('-').to_string() }
 fn stub(folder: &str, title: &str, kind: &str, about: &str, project: &str) -> String {
@@ -348,6 +365,15 @@ mod tests {
         assert!(block_refusal(&b, &b.replace("GET /b", "GET /c")).contains("routes"));
         assert!(block_refusal(&b, "# all gone\n").contains("routes"));
         assert!(block_refusal(&b, &b.replace("mine below", "something else")).is_empty());
+    }
+    #[test]
+    fn an_ai_write_is_marked_needs_review_and_its_fills_are_stamped() {
+        assert_eq!(mark_needs_review("---\ntitle: \"A\"\nstatus: reviewed\n---\n\n# A\n"), "---\ntitle: \"A\"\nstatus: needs-review\n---\n\n# A\n");
+        assert_eq!(mark_needs_review("---\ntitle: A\n---\nx\n"), "---\ntitle: A\nstatus: needs-review\n---\nx\n");
+        assert_eq!(mark_needs_review("# plain\n"), "---\nstatus: needs-review\n---\n\n# plain\n");
+        let t = mark_needs_review("---\nstatus: draft\n---\n<!-- fills: rs:a.rs::b sig=0a1b2c3d -->\ntext\n<!-- fills: rs:a.rs::c sig=0a1b2c3e status=reviewed -->\n");
+        assert!(t.contains("<!-- fills: rs:a.rs::b sig=0a1b2c3d status=needs-review -->") && t.contains("sig=0a1b2c3e status=reviewed -->"), "{t}");
+        assert_eq!(badges(&front_matter(&t)), ["hand-written", "needs review"]);
     }
     #[test]
     fn the_scaffold_fills_what_is_missing_and_never_overwrites() {

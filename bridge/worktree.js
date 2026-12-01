@@ -466,6 +466,14 @@ function versionGate(repo, base, branch) {
     + `Set versions.json (and the CHANGELOG section) to ${a}.${b}.${c + 1} for fixes and small changes, ${a}.${b + 1}.0 for moderate to large features or anything that could break, or ${a + 1}.0.0 for a rework of half the codebase or more; commit, then merge again.`;
 }
 
+// T-424: tell the live hub's auto-documentation that a project's integration branch moved: a file per project in the
+// hub's data (<host folder>/Docs/merged/<project>, the merged commit in it), which the hub takes within seconds and
+// regenerates that project's Reference pages. Nothing here waits for it and nothing can fail the merge because of it
+// (the hub's pickup and its hourly catch-up find the move anyway).
+function nudgeDocs(name, head) {
+  try { const d = path.join(REPO, 'Docs', 'merged'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), String(head || '') + '\n'); } catch { /* the docs follow at the next pickup */ }
+}
+
 // A throwaway detached checkout of one commit (so nobody's checkout is touched), removed again by done().
 function scratch(p, at) {
   const dir = path.join(p.root, `_merge-${process.pid}-${Date.now()}`);
@@ -503,6 +511,7 @@ function merge(username, projectName) {
       const pushed = tryGit(s.dir, 'push', 'origin', `HEAD:refs/heads/${main}`);
       if (!pushed.ok) throw new Error(`Pushing to Forgejo failed, so nothing was merged anywhere (${lastLine(pushed.out)}). ${/could not read|auth|denied|403|401/i.test(pushed.out) ? NO_TOKEN[0].toUpperCase() + NO_TOKEN.slice(1) + ', then merge again.' : 'If Forgejo moved meanwhile, merge again.'}`);
       lines.push(`Merged ${branch} into ${main} (${short(head)})${p.hub ? '' : ' of ' + p.name} and pushed it to Forgejo.`);
+      nudgeDocs(p.name, head);
       // T-326: develop is what the dev hub runs; it is tried there before it can go live
       if (p.hub && main === DEVELOP && devState().installed) lines.push(`${DEVELOP} (${short(head)}) now deploys to the dev hub within a minute (its auto-deploy health-checks it and marks it verified; "node bridge/worktree.js dev" shows where it is). Try it there: "live" goes ahead only once dev has verified this exact commit.`);
       fetchOrigin(repo);
@@ -512,6 +521,7 @@ function merge(username, projectName) {
       if (at) { if (dirty(at.dir)) throw new Error(`${main} has uncommitted changes in ${at.dir}; nothing was merged.`); git(at.dir, 'merge', '--ff-only', '-q', head); }
       else git(repo, 'update-ref', 'refs/heads/' + main, head, before); // fails if the branch moved meanwhile
       lines.push(`Merged ${branch} into ${main} (${short(head)})${p.hub ? '' : ' of ' + p.name}.`);
+      nudgeDocs(p.name, head);
     }
   } finally { s.done(); }
   const ff = tryGit(dir, 'merge', '--ff-only', '-q', upstreamOf(repo, main)); // keep the worker branch level with the integration branch

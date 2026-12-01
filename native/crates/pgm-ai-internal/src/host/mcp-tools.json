@@ -1644,6 +1644,38 @@
    }
   },
   {
+   "name": "docs_gaps",
+   "description": "The documentation gaps of a project (default: this run's), from its generated Reference pages: public items with no doc comment, modules with no header, files the reader could not follow, route files whose header names no route, tools with no description, filled gaps whose code changed since (stale), stub pages; each with id, kind, item, file, page and sig, plus the filled ones awaiting review. mine: true (or files) adds the gaps in the files this run changed, read from its worktree before any merge. Fill a gap best in the code; else docs_write the text on its page outside the generated block, after the line <!-- fills: <id> sig=<sig> --> (marked needs-review until a person accepts it).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "description": "A project, e.g. VibeRoller (default: this run's)"
+     },
+     "mine": {
+      "type": "boolean",
+      "description": "Also the gaps in the files this run changed (its commits since the integration branch, uncommitted and new files)"
+     },
+     "files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Also the gaps in these files of this run's worktree (repo paths)"
+     },
+     "kind": {
+      "type": "string",
+      "description": "Only this kind: undocumented, no-header, unparsable, route, tool, stale, stub"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many open gaps (default 200)"
+     }
+    }
+   }
+  },
+  {
    "name": "re_start",
    "description": "Start your own throw-away RE container: a fresh copy of the pre-set-up base image (REA, Ghidra, JDK, Frida, LLDB, ADB, process capture), used for reverse engineering, running untrusted samples and risky analysis. Anyone may start one, no approval. At most 3 run at once on the hub; more wait in a queue (state queued, poll re_status). No network unless network is true. Data goes in with re_put (/work/in) and out with re_get (/work/out). It stays until you call re_stop, which deletes it and its files entirely: always stop it when the work is done.",
    "inputSchema": {

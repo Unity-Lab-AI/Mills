@@ -7156,7 +7156,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const waitText = async (p, pred, ms = 20000) => { const t0 = Date.now(); let r = { status: 0, data: {} }; while (Date.now() - t0 < ms) { r = await read(p); if (r.status === 200 && pred(r.data.text || '')) return { ...r, ms: Date.now() - t0 }; await sleep(250); } return { ...r, ms: -1 }; };
     const ruleRun = async (spec) => { const r = await chat(U, 'RULETOOL ' + JSON.stringify(spec)); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return v; };
     const made = await call('/api/projects', U, { name: P });
-    const dir = (wt('--project', P, 'ensure', 't-user').stdout || '').trim().split('\n').pop();
+    const ensured = wt('--project', P, 'ensure', 't-user'), dir = path.join(SCRATCH, 'projects', P, 't-user');
     const put = (rel, text) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
     const merge = (msg) => { const c = wt('--project', P, 'commit', 't-user', msg); const m = wt('--project', P, 'merge', 't-user'); return (c.stdout + c.stderr + m.stdout + m.stderr).trim(); };
     const lib = (fns) => '//! r750-core: the suite\'s little crate (R750).\n\n' + fns + '\nfn hidden() {}\n';
@@ -7171,7 +7171,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const developHas = g(path.join(SCRATCH, 'projects', P, '_repo'), 'show', 'develop:src/lib.rs').out;
     check('R755', 'a merge into a project\'s integration branch brings its Reference pages by itself: worktree.js merge leaves a nudge, the live hub takes it within seconds and writes the generated pages into the vault (one commit by "VibeRoller hub" on the remote), nobody calling the pickup',
       made.status === 200 && /Merged work\/t-user into develop/.test(m1) && /R750 alpha doc/.test(developHas) && p1.status === 200 && p1.ms >= 0 && p1.ms < 15000 && g(remote, 'log', '-1', '--format=%an', 'develop').out === 'VibeRoller hub',
-      `project ${made.status} · worktree ${dir} · merge: ${m1.split('\n').slice(-2).join(' | ')} · crate page ${p1.status} after ${p1.ms} ms · remote tip by ${g(remote, 'log', '-1', '--format=%an: %s', 'develop').out}`);
+      `project ${made.status} · worktree ${(ensured.stdout || ensured.stderr || '').trim().slice(0, 120)} · merge: ${m1.split('\n').slice(-2).join(' | ')} · crate page ${p1.status} after ${p1.ms} ms · remote tip by ${g(remote, 'log', '-1', '--format=%an: %s', 'develop').out}`);
 
     // R750: the new pub fn is on its page with its doc comment; an undocumented one is a gap
     const js1 = await read(jsPage), gaps1 = await read(gapsPage), idx1 = await read(index);
@@ -7205,13 +7205,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `hand write ${hand.status} ${hand.data.error || ''} · before the block same ${before1 === before2} · after the block same ${after1 === after2}`);
 
     // R752: running twice changes nothing
+    const settle = await call('/api/docs/pickup', U, {}); // the new project's wiki scaffolded and its README mirrored (the pickup's own work), then nothing is left to do
     const n752 = remoteCount(), rev752 = (await read(crate)).data.rev;
     const again = await call('/api/docs/pickup', U, {});
     const full = await call('/api/docs/pickup', U, { full: true });
     const after752 = await read(crate);
     check('R752', 'running the generator again on the same code changes nothing: the pickup and a full catch-up (every page made again from scratch) write no vault commit and every page keeps its bytes and rev',
       again.status === 200 && full.status === 200 && remoteCount() === n752 && after752.data.rev === rev752 && after752.data.text === t2 && !((full.data.errors || []).length) && (full.data.generated || []).some((x) => x.project === P),
-      `pickup ${again.status} ${JSON.stringify(again.data.generated || again.data).slice(0, 160)} · full ${full.status} ${JSON.stringify(full.data.generated || full.data).slice(0, 200)} errors ${JSON.stringify(full.data.errors)} · new commits ${remoteCount() - n752} · same rev ${after752.data.rev === rev752}`);
+      `settle ${settle.status} ${JSON.stringify(settle.data.scaffolded)} · pickup ${again.status} ${JSON.stringify(again.data.generated || again.data).slice(0, 160)} · full ${full.status} ${JSON.stringify(full.data.generated || full.data).slice(0, 200)} errors ${JSON.stringify(full.data.errors)} · new commits ${remoteCount() - n752} · same rev ${after752.data.rev === rev752}`);
 
     // R754: an unparsable file is a gap, not a crash
     put('src/broken.rs', 'pub fn broken() {\n    if true {\n');
@@ -7219,7 +7220,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const m3 = merge('R754: a file that does not parse and one that is not text');
     const gaps3 = await waitText(gapsPage, (t) => /src\/broken\.rs/.test(t) && /web\/bin\.js/.test(t));
     const p3 = await read(crate), pick3 = await call('/api/docs/pickup', U, {});
-    check('R754', 'a file the reader cannot follow (braces that do not balance) or that is not text is reported as a gap on the Gaps page, not a crash: the rest of the crate is still documented and the pickup reports no error',
+    check('R754', 'a file the reader cannot follow (Rust that does not parse) or that is not text is reported as a gap on the Gaps page, not a crash: the rest of the crate is still documented and the pickup reports no error',
       gaps3.ms >= 0 && /unparsable/.test(gaps3.data.text || '') && /gamma/.test(p3.data.text || '') && pick3.status === 200 && !((pick3.data.errors || []).length),
       `merge: ${m3.split('\n').slice(-1)} · gaps page after ${gaps3.ms} ms: ${(gaps3.data.text || '').split('\n').filter((l) => /broken|bin\.js/.test(l)).join(' | ').slice(0, 300)} · crate page gamma ${/gamma/.test(p3.data.text || '')} · pickup ${pick3.status} errors ${JSON.stringify(pick3.data.errors)}`);
 
