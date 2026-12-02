@@ -173,7 +173,7 @@ function affected(ch, mode, blocks, map) {
   }
   const crateReach = crates.size ? dependents(crates) : new Set();
   for (const b of blocks) {
-    if (b.modes && !b.modes.includes(mode)) continue; // not run in this mode at all
+    if (b.always || (b.modes && !b.modes.includes(mode))) continue; // runs anyway (core, final), or not in this mode at all
     const e = (map.blocks[b.id] || {})[mode];
     if (!e) { add(b.id, 'not in the impact map yet'); continue; }
     const hit = (e.files || []).filter((f) => live.includes(f));

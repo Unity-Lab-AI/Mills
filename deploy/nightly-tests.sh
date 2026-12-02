@@ -73,7 +73,7 @@ if [ "$CODE" = 0 ]; then
   TEXT="**Nightly tests on develop $COMMIT ($VERSION): all green** in $MIN min.
 $LINES$MAPNOTE"
 else
-  TEXT="**Nightly tests on develop $COMMIT ($VERSION) found failures** ($MIN min). A red nightly blocks the next go-live until it is fixed (testing law).
+  TEXT="**Nightly tests on develop $COMMIT ($VERSION) found failures** ($MIN min). Fix them before the next go-live (testing law: a red check is fixed the same day).
 $LINES
 $FAILS
 Logs on the server: $LOGS$MAPNOTE"
