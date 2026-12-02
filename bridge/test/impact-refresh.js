@@ -58,7 +58,8 @@ function matchFiles(route, table) { // the most specific handler(s) of a route
   const m = Math.max(...best.values()); return [...best].filter(([, v]) => v >= m).map(([f]) => f);
 }
 // cargo workspace: a crate and the crates it depends on
-const meta = (() => { const r = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps', '--offline'], { cwd: path.join(ROOT, 'native'), encoding: 'utf8', maxBuffer: 64 << 20 }); try { return JSON.parse(r.stdout); } catch { return { packages: [] }; } })();
+const meta = require('./select.js').cargoMeta();
+if (!meta.packages.length) { console.error('cargo metadata could not run here: the map needs the crates (install the Rust toolchain, or run where the suite builds)'); process.exit(2); }
 const ws = new Set(meta.packages.map((p) => p.name));
 const deps = new Map(meta.packages.map((p) => [p.name, p.dependencies.map((d) => d.name).filter((n) => ws.has(n))]));
 const down = (c) => { const s = new Set([c]), st = [c]; while (st.length) for (const d of deps.get(st.pop()) || []) if (!s.has(d)) { s.add(d); st.push(d); } return s; };

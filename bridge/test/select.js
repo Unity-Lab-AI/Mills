@@ -111,11 +111,26 @@ function rustReach(rp) {
   }
   return { files, root: false };
 }
+// cargo as the suite finds it (buildNative): the account's own rustup and cargo when they are not on PATH
+function cargoEnv() {
+  const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+  const env = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo') };
+  env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + (env.PATH || '');
+  return env;
+}
+// the workspace's crates and their dependencies inside it (cargo metadata); empty when cargo cannot be run here
+let meta = null;
+function cargoMeta() {
+  if (meta) return meta;
+  const r = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps', '--offline'], { cwd: path.join(ROOT, 'native'), env: cargoEnv(), encoding: 'utf8', maxBuffer: 64 << 20 });
+  try { meta = JSON.parse(r.stdout); } catch { meta = { packages: [] }; }
+  return meta;
+}
 // cargo workspace: crate -> crates it depends on, and the reverse (who depends on a crate)
 let cargoDeps = null;
 function workspace() {
   if (cargoDeps) return cargoDeps;
-  const r = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps', '--offline'], { cwd: path.join(ROOT, 'native'), encoding: 'utf8', maxBuffer: 64 << 20 });
+  const r = { stdout: JSON.stringify(cargoMeta()) };
   const deps = new Map();
   try { const meta = JSON.parse(r.stdout); const ws = new Set(meta.packages.map((p) => p.name)); for (const p of meta.packages) deps.set(p.name, new Set(p.dependencies.map((d) => d.name).filter((n) => ws.has(n)))); } catch { /* no cargo here: crate edges unknown */ }
   cargoDeps = deps; return deps;
@@ -172,7 +187,7 @@ function affected(ch, mode, blocks, map) {
   return { reasons };
 }
 
-module.exports = { CENTRAL, changedFiles, affected, rustReach, dependents, workspace };
+module.exports = { CENTRAL, changedFiles, affected, rustReach, dependents, workspace, cargoMeta };
 
 if (require.main === module) {
   const argv = process.argv.slice(2); const i = argv.indexOf('--affected');
