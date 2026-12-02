@@ -101,7 +101,7 @@ Measured on the team's server on 2026-12-02 (5.89.1 plus this cleanup), with bot
 
 | run | JavaScript mode | Rust mode | before the cleanup (the audit, 2026-12-01) |
 |---|---|---|---|
-| everything (`--full`) | 6.0 min: 244 passed, 71 skipped | 13.2 min: 529 passed, 5 skipped | 12.5 min / 19.9 min |
+| everything (`--full`) | 6.0 min: 244 passed, 71 skipped | 13.2 to 14.6 min: 521 passed, 5 skipped | 12.5 min / 19.9 min |
 | `--tier smoke` | 49 s: 42 checks | 34 s: 41 checks | (no tier) |
 | `--affected`, a docs-only commit | 49 s: smoke and `semver` | 34 s: the same | everything |
 | `--affected`, one file in pgm-ai-internal | 87 s: 20 blocks | 11.4 min: 146 of 197 blocks | everything |
