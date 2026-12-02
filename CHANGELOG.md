@@ -7,6 +7,56 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.90.0 — 2026-12-02
+
+MINOR (the test gate changes, and the release binaries lose their test hooks). Sponge, 2026-12-01: *"we are getting
+up there with how many tests we are actually conducting … I would like to reduce a good chunk of those that arent
+really needed … or we could even setup the tests so that only the things downstream of changes get tested."* The
+audit is in the team notes plans/test-audit.md and plans/test-audit-inventory.md.
+
+### Changed
+- **The regression suite is a row of named blocks** (`bridge/test/blocks.js`: 199 blocks, each with its checks, tier,
+  the modes it needs and the files it exercises, `impact-map.json`).
+  - **Tiers:**
+    - `--tier smoke`: 49 s in JS mode, 34 s in Rust mode;
+    - `--affected [range]`: only the blocks a change reaches, plus smoke;
+    - `--full`: the default;
+    - `--archive`, `--only R…` and `--list` work too.
+  - **One mode where it is enough:** blocks that touch no hub route run in one mode only.
+  - **The map:** `impact-refresh.js` rebuilds the impact map from a traced run.
+- **The cleanup (audit verdicts, each checked):**
+  - 66 checks deleted, most of them re-ran cargo unit tests cargo already runs;
+  - 25 merged into others, 26 rewritten from source-text regexes into behaviour checks, 40 trimmed;
+  - 6 archived: the server move R139/R146/R743, R633, and the 1.x/2.x-only parts of R152/R154 as R801/R802. R152 and
+    R154 themselves keep running, as the go-live law requires;
+  - 15 verdicts overruled, and kept.
+- **Result:** 674 check ids became 589. A full run takes 6.0 min in JS mode (was 12.5) and 13.2–14.6 min in Rust mode
+  (was 19.9).
+- **The merge gate is `node bridge/test/gate.js`:** the affected blocks in both modes, plus `cargo test` for the changed
+  crates and every crate that depends on them. The Work run prompts (work.rs, `bridge/server.js` 4.3.7) and the
+  runbooks name it. The full suite (`gate.js --full`) stays required before every go-live.
+- **Nightly:** `deploy/nightly-tests.sh` with its user timer (03:17) runs the full suite in both modes on develop. It
+  also runs smoke against a release build, and posts the result to the team chat.
+- **Test-only hooks are compiled out of release builds** (cargo feature `test-hooks`, on only in the suite's builds):
+  - the `/__vr-test/panic` route;
+  - `_testStartedBy`;
+  - the config keys `workSecret` and `api.anthropicBase`;
+  - a Claude/Codex relay provider's `baseUrl`;
+  - `VR_MACHINE_ALLOW_ROOT`;
+  - pgm-dist's `sys::Fake`.
+
+  A release build now always talks to the real services, always makes a random work secret, and never lets the
+  machine shell run as root through an undocumented switch. Cargo tests check a release build ignores each one.
+
+### Fixed
+- **R684 was flaky:** a 150 ms timer can fire just under 150 ms, and the stand-in now waits a real 150 ms.
+- **R143** could stop the host between its hello and its "connected" line.
+- **R33** treated the dev hub's port as a leftover.
+- **R336** looked in the wrong place. It now runs and found a real drift (T-458).
+- **R453 and R633 never ran.**
+- **R108's id was used twice:** the second one is now R803. R800 refuses a duplicate id from now on.
+- **R549 left the test host capped**, which broke later checks.
+
 ## 5.89.1 — 2026-12-01
 
 PATCH: `bridge/host-tools/HostTool.cs` is gone. It was the old C# control program for the JavaScript AI host, and nothing
