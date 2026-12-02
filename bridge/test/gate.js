@@ -53,12 +53,15 @@ function cargo(c) {
   if (c.error) return Promise.resolve({ name: 'cargo test', ok: false, sum: c.error, log, fails: [], s: 0 });
   if (!c.all && !c.list.length) return Promise.resolve({ name: 'cargo test', ok: true, sum: 'no crate touched: nothing to run', log: '', fails: [], s: 0 });
   // vr-desktop needs the Tauri sysroot (native/tauri-env.sh); without it the plain run leaves it out (R290 runs its capture tests)
-  const tauri = spawnSync('sh', ['-c', '. ./tauri-env.sh >/dev/null 2>&1; [ "$HAVE_TAURI_LINUX" = 1 ]'], { cwd: path.join(ROOT, 'native') }).status === 0;
+  // the sysroot lives under the account's own home (OWNER_HOME, as the suite's desktop build finds it), not under a
+  // service's HOME
+  const ownerHome = (() => { try { return os.userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+  const tauri = spawnSync('sh', ['-c', '. ./tauri-env.sh >/dev/null 2>&1; [ "$HAVE_TAURI_LINUX" = 1 ]'], { cwd: path.join(ROOT, 'native'), env: { ...process.env, OWNER_HOME: ownerHome } }).status === 0;
   const pkgs = c.all ? ['--workspace', ...(tauri ? [] : ['--exclude', 'vr-desktop'])] : c.list.filter((p) => tauri || p !== 'vr-desktop').flatMap((p) => ['-p', p]);
   // on the team's server: the shared compile cache and a kept target of this worktree's own (build law), swept afterwards
   const project = 'viberoller-gate-' + require('crypto').createHash('sha256').update(path.resolve(ROOT)).digest('hex').slice(0, 8);
   const env = fs.existsSync(BUILD_ENV) && process.platform !== 'win32' ? `BUILD_PROJECT=${project} BUILD_PROFILE=test . "${BUILD_ENV}" && trap 'sh "${path.join(path.dirname(BUILD_ENV), 'build-sweep.sh')}" "$CARGO_TARGET_DIR" >/dev/null 2>&1' EXIT; ` : '';
-  const cmd = `${env}${tauri ? '. ./tauri-env.sh >/dev/null 2>&1; ' : ''}cargo test ${pkgs.map((p) => `'${p}'`).join(' ')}`;
+  const cmd = `${env}${tauri ? `export OWNER_HOME='${ownerHome}'; . ./tauri-env.sh >/dev/null 2>&1; ` : ''}cargo test ${pkgs.map((p) => `'${p}'`).join(' ')}`;
   const out = fs.openSync(log, 'w');
   return new Promise((resolve) => {
     const p = spawn('sh', ['-c', cmd], { cwd: path.join(ROOT, 'native'), stdio: ['ignore', out, out] });
