@@ -72,6 +72,17 @@ pub struct Docs {
 }
 fn err(status: u16, m: impl Into<String>) -> (u16, Value) { (status, json!({ "error": m.into() })) }
 
+/// A failed clone of the vault, in words that say what to do: a private vault the hub has no key for asks for a login,
+/// which git can only answer with "could not read Username" (2026-12-02: live had no key, and the wiki said only that).
+fn clone_hint(e: &str, has_token: bool) -> String {
+    let asks_login = e.contains("could not read Username") || e.contains("Authentication failed") || e.contains(" 401") || e.contains(" 403");
+    match (asks_login, has_token) {
+        (true, false) => format!("The hub has no Forgejo access to the vault: put a token with write access to the vault repo in config docs.token (the hub's private config.local.json), then restart the hub. ({e})"),
+        (true, true) => format!("Forgejo refused the hub's token for the vault (config docs.token): check it is valid and can write the vault repo. ({e})"),
+        _ => e.to_string(),
+    }
+}
+
 impl Docs {
     /// `shared`: the vault checkout the knowledge lookup reads by default. With no config `vaultDir` the hub works in a
     /// clone of its own (`<hub root>/vault`, live and dev alike, each in its own data: plans/docs-wiki.md § 7).
@@ -82,7 +93,10 @@ impl Docs {
         let mut vault = Vault::new(dir, push && dc["push"].as_bool() != Some(false));
         if let Some(b) = dc["branch"].as_str().filter(|b| !b.trim().is_empty()) { vault.branch = b.trim().to_string(); }
         // the hub's key for the vault's remote (plans/docs-wiki.md § 6): config docs.token, else the Forgejo mirror's hub token
-        let token = dc["token"].as_str().map(String::from).filter(|t| !t.is_empty()).or_else(|| std::fs::read_to_string(root.join("forgejo.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["token"].as_str().map(String::from))).unwrap_or_default();
+        // config docs.token, else the Forgejo mirror's hub token, else VR_FORGEJO_TOKEN (the releases' too)
+        let token = dc["token"].as_str().map(String::from).filter(|t| !t.is_empty())
+            .or_else(|| std::fs::read_to_string(root.join("forgejo.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["token"].as_str().map(String::from)).filter(|t| !t.is_empty()))
+            .or_else(|| std::env::var("VR_FORGEJO_TOKEN").ok().filter(|t| !t.trim().is_empty())).unwrap_or_default();
         if !token.is_empty() { vault.remote_cfg.push(format!("http.extraHeader=Authorization: Basic {}", pgm_core_internal::b64(format!("viberoller:{token}").as_bytes()))); }
         let (ver, _) = tokio::sync::watch::channel(1u64);
         Docs { vault, ver, changes: Mutex::new(VecDeque::new()), indexed: Mutex::new(0), mirrored: Mutex::new(HashMap::new()),
@@ -99,7 +113,11 @@ impl Docs {
         if self.own && !self.vault.is_repo() {
             let url = if self.remote_url.is_empty() { pgm_collab_internal::worktree::git(&self.shared, &["remote", "get-url", "origin"]).unwrap_or_default() } else { self.remote_url.clone() };
             if url.is_empty() { return Err("The vault has no remote to clone from (config docs.remote, or an origin for the vault checkout).".into()); }
-            if self.vault.ensure_clone(&url)? { println!("[vr-hub] docs: the hub's own vault clone made at {}", self.vault.dir.display()); }
+            match self.vault.ensure_clone(&url) {
+                Ok(true) => println!("[vr-hub] docs: the hub's own vault clone made at {}", self.vault.dir.display()),
+                Ok(false) => {}
+                Err(e) => return Err(clone_hint(&e, !self.vault.remote_cfg.is_empty())),
+            }
         }
         Ok(())
     }
@@ -528,4 +546,15 @@ pub async fn http(hub: &Arc<Hub>, r: &Req, u: &str) -> Routed {
     let (h, u2) = (hub.clone(), u.to_string());
     let (st, v) = tokio::task::spawn_blocking(move || op(&h, &u2, false, &what, &b)).await.unwrap_or_else(|e| (500, json!({ "error": e.to_string() })));
     answer(st, v)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_vault_that_asks_for_a_login_says_the_hub_needs_a_token() {
+        let git = "could not clone the vault: fatal: could not read Username for 'https://git.unityailab.com': terminal prompts disabled";
+        assert!(super::clone_hint(git, false).contains("config docs.token"));
+        assert!(super::clone_hint(git, true).contains("refused the hub's token"));
+        assert_eq!(super::clone_hint("could not clone the vault: no space left", false), "could not clone the vault: no space left");
+    }
 }
