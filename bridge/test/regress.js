@@ -2616,7 +2616,7 @@ async function run() {
   let seal, v2; // chat-v2
   let seal3; // format-v3
   let seal4, read4; // format-v4
-  let csp, missing66; // page-csp
+  let csp, missing66; // core
   let uAfter, uPartial; // calls
   let boardVm; // board-page: web/board.js run in a vm with the page's elements (R100, R117, R119)
   let until; // forgejo-mirror
@@ -2660,6 +2660,14 @@ async function run() {
   A = (await login('T-Admin', 'pw-t-admin-0001', devA)).data.token;
   U = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
   D = (await login('mills', 'pw-default-0001', devC)).data.token;
+  // the page's CSP and its static facts, shared by the page checks of both modes (R83, R95, R102)
+  csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
+  missing66 = [
+    [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub'],
+    [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
+    [/streams: \[call\.local\]/.test(html) && /sender\.setStreams\(isScreenTransceiver\(peer\.pc, t\) \? call\.screenStream : call\.local\)/.test(html) && /e\.streams && e\.streams\[0\]/.test(html), 'call lip-sync streams'],
+    [/sendSignal\(user, \{ cs: peer\.iceOut\.splice\(0\) \}\)/.test(html), 'ICE batching'],
+  ].filter(([ok]) => !ok).map(([, n]) => n);
   });
   await block('signin', async () => {
   { // R3: one sign-in scenario: a token for the right password (any case of the username), one 401 for a wrong password
@@ -3873,13 +3881,6 @@ async function run() {
   });
 
   await block('page-csp', async () => {
-  csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
-  missing66 = [
-    [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub'],
-    [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
-    [/streams: \[call\.local\]/.test(html) && /sender\.setStreams\(isScreenTransceiver\(peer\.pc, t\) \? call\.screenStream : call\.local\)/.test(html) && /e\.streams && e\.streams\[0\]/.test(html), 'call lip-sync streams'],
-    [/sendSignal\(user, \{ cs: peer\.iceOut\.splice\(0\) \}\)/.test(html), 'ICE batching'],
-  ].filter(([ok]) => !ok).map(([, n]) => n);
   const mdc = await require('./md-check.js').run();
   const mdSrc = fs.readFileSync(path.join(MILLS, 'web', 'md.js'), 'utf8');
   const mdStatic = !/\.innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(mdSrc) && /securityLevel: 'strict'/.test(mdSrc) && /htmlLabels: false/.test(mdSrc)
@@ -3940,6 +3941,9 @@ async function run() {
     [!!sw114.offlineKept && sw114.offlineKept.body === 'net:' + H + '/index.html' && sw114.offlineNew.status === 503, 'offline: a kept file comes from the cache, an unkept one is a plain 503'],
   ].filter(([ok]) => !ok).map(([, n]) => n);
   check('R114', 'Mills Chat app: the hub serves an installable app (manifest with start_url ?app=1 and standalone, its icons, the page linking both with CSP manifest-src); its service worker answers the site\'s own files from the network and keeps them for offline use, but never answers or keeps a hub answer (/api, /v1), a POST or another site', !missing114.length, missing114.join(', ') + (missing114.length ? ' · ' + JSON.stringify(sw114).slice(0, 400) : ''));
+  });
+  await block('page-units', async () => {
+  // the page's own code run in a vm, and its static facts: no hub (JavaScript mode only)
   { const r = puR115(puPage());
     check('R115', 'typing "/" in the Claude box opens a menu of at least 20 commands (compact, clear, model, review, cost, status, help, commit, stop, share …) that narrows as you type; arrows move (and wrap), Tab / Enter pick, Esc closes; a VibeRoller command runs here (one without words at once), the rest go to Claude Code as typed', r.ok, JSON.stringify(r.seen)); }
   { // R659 (T-391): the board's order and the priorities in words, as the page computes them
@@ -10341,6 +10345,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R354', 'T-320 old page and new page together: the share-audio line stays inactive after an answer from a page that does not say sa, and is turned on (one more offer) after an answer that does; the page\'s own signal code ran on a real AES-GCM message',
       saRes.oldPage === true && saRes.newPage === true, JSON.stringify(saRes));
   }
+  });
+  await block('call-page', async () => {
   { // R54 and R278 (5.90: were regexes over the page): web/calls.js runs again in vm, on element stand-ins that keep classes, children,
     // values and handlers, so what a person sees and hears in a call can be read back
     const src54 = fs.readFileSync(path.join(MILLS, 'web', 'calls.js'), 'utf8');
