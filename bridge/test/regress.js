@@ -16,6 +16,7 @@
 //                                          first fetch + integrity-check the vendored browser libraries
 //                                          (web/vendor, via bridge/vendor.js), then run the checks
 'use strict';
+const TRACE = require('./trace.js'); // VR_TEST_TRACE=<file>: what each block fetched, read and started (impact-refresh.js)
 
 const fs = require('fs');
 const os = require('os');
@@ -44,6 +45,7 @@ const results = [];
 // --stop-after R188: a development shortcut, the run ends cleanly after that check (the checks after it do not run)
 const STOP_AFTER = (() => { const i = process.argv.indexOf('--stop-after'); return i >= 0 ? process.argv[i + 1] || '' : ''; })();
 function check(id, label, pass, detail = '') {
+  noteId(id);
   results.push({ id, label, status: pass ? 'PASS' : 'FAIL', detail });
   console.log(`${pass ? 'PASS' : 'FAIL'} ${id.padEnd(4)} ${label}${detail ? '  — ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; }
@@ -96,6 +98,7 @@ const L637 = { // T-379: Site admin and AI Admin (siteRolesCheck)
   R640: 'AI Admin: a Manage AI role (not View accounts) sees every AI host with its owner, every account\'s Unity own-computer tools, and switches them; a View AI hosts role sees the hosts but may not change anything; the default AI set to "host:<someone>" is what /api/check names at once (no restart) and is kept in config.local.json; a value that is not a choice is refused',
 };
 function skip(id, label, why) {
+  noteId(id);
   results.push({ id, label, status: 'SKIP', detail: why });
   console.log(`SKIP ${id.padEnd(4)} ${label}  — ${why}`);
 }
@@ -105,9 +108,113 @@ function skip(id, label, why) {
 const SPEC_STRICT = process.argv.includes('--spec-strict');
 function spec(id, label, pass, detail = '') {
   if (pass) return check(id, label, true, detail);
+  noteId(id);
   results.push({ id, label, status: SPEC_STRICT ? 'FAIL' : 'SPEC', detail });
   console.log(`${SPEC_STRICT ? 'FAIL' : 'SPEC'} ${id.padEnd(4)} ${label}  — not built yet${detail ? ': ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; } // --stop-after stops at a spec check too
+}
+
+// ---------- blocks: which parts of the suite this run runs (bridge/test/README.md) ----------
+// run() below is a row of named blocks (await block('id', async () => { ... })). bridge/test/blocks.js lists them in
+// order: the R-ids each one reports, its tiers, the mode it needs, the blocks it needs first and, for an archived one,
+// why. What each block exercises (files, Rust modules, crates) is bridge/test/impact-map.json.
+//   (no flag) / --full          every block (not the archive), as the suite always ran
+//   --tier smoke                the smoke blocks (about a minute)
+//   --affected [<range>]        the blocks whose mapped files the range changed (default: since the merge base with
+//                               origin/develop, plus what is not committed), plus smoke; a central file runs everything
+//   --archive                   adds the archived checks
+//   --only R123[,R456,block]    just the blocks that report these ids (or these blocks), archived ones too
+//   --list                      prints the blocks and exits
+// Every block a selected block needs runs first, in the suite's order. A block whose `modes` is ['js'] touches no hub
+// route (static, cargo, binaries, git): it runs once, in JavaScript mode, and the --rust-hub run leaves it out.
+const BLOCKS = require('./blocks.js');
+const BLOCK_BY_ID = new Map(BLOCKS.map((b) => [b.id, b]));
+const MODE = process.argv.includes('--rust-hub') || process.argv.includes('--rust-alone') ? 'rust' : 'js';
+const ARCHIVE = process.argv.includes('--archive');
+const argAfter = (flag) => { const i = process.argv.indexOf(flag); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : ''; };
+const ONLY = new Set([...argAfter('--only').split(','), ...process.argv.filter((a) => /^--only-r\d+$/.test(a)).map((a) => 'R' + a.slice(8))].map((s) => s.trim()).filter(Boolean)); // --only-r280: the old spelling of --only R280
+const SUITE = (() => {
+  const problems = [];
+  // the table itself: unique block ids, unique R-ids (an id lives in exactly one block), needs that exist and come first
+  const owner = new Map(), seenB = new Set();
+  BLOCKS.forEach((b, i) => {
+    if (seenB.has(b.id)) problems.push(`block ${b.id} is listed twice`); seenB.add(b.id);
+    for (const id of b.ids) { if (owner.has(id)) problems.push(`${id} is listed in two blocks (${owner.get(id)} and ${b.id})`); owner.set(id, b.id); }
+    for (const n of b.needs || []) { const j = BLOCKS.findIndex((x) => x.id === n); if (j < 0 || j >= i) problems.push(`block ${b.id} needs ${n}, which is not an earlier block`); }
+  });
+  for (const id of ONLY) if (!owner.has(id) && !BLOCK_BY_ID.has(id)) problems.push(`--only ${id}: no block reports it (node bridge/test/regress.js --list)`);
+  // what to run
+  let pick, why = '', reasons = new Map();
+  const tier = argAfter('--tier');
+  if (ONLY.size) { pick = new Set([...ONLY].map((x) => owner.get(x) || x)); why = '--only ' + [...ONLY].join(','); }
+  else if (tier) { pick = new Set(BLOCKS.filter((b) => (b.tiers || []).includes(tier)).map((b) => b.id)); why = '--tier ' + tier; if (!pick.size) problems.push(`--tier ${tier}: no block has that tier`); }
+  else if (process.argv.includes('--affected')) {
+    const sel = require('./select.js'); const range = argAfter('--affected'); const ch = sel.changedFiles(range);
+    if (ch.error) problems.push('--affected: ' + ch.error);
+    else {
+      let map = null; try { map = JSON.parse(fs.readFileSync(path.join(__dirname, 'impact-map.json'), 'utf8')); } catch { /* none: everything */ }
+      const r = sel.affected(ch.files, MODE, BLOCKS.filter((b) => !b.archive), map, ch.range);
+      reasons = r.reasons;
+      pick = new Set([...r.reasons.keys(), ...BLOCKS.filter((b) => (b.tiers || []).includes('smoke')).map((b) => b.id)]);
+      why = `--affected ${ch.range}: ${ch.files.length} files changed, ${r.everything ? 'everything (' + r.everything + ')' : r.reasons.size + ' blocks reached, plus smoke'}`;
+    }
+  } else { pick = new Set(BLOCKS.filter((b) => !b.archive).map((b) => b.id)); why = process.argv.includes('--full') ? '--full' : 'everything (the default)'; }
+  pick = pick || new Set();
+  if (ARCHIVE) BLOCKS.filter((b) => b.archive).forEach((b) => pick.add(b.id));
+  BLOCKS.filter((b) => b.always).forEach((b) => pick.add(b.id));
+  // close over needs
+  let grew = true; while (grew) { grew = false; for (const id of [...pick]) for (const n of (BLOCK_BY_ID.get(id) || { needs: [] }).needs || []) if (!pick.has(n)) { pick.add(n); grew = true; } }
+  return { problems, owner, pick, why, reasons, full: !ONLY.size && !tier && !process.argv.includes('--affected') };
+})();
+if (process.argv.includes('--list')) {
+  for (const b of BLOCKS) console.log(`${b.id.padEnd(24)} ${(b.modes || ['js', 'rust']).join('+').padEnd(8)} ${(b.tiers || []).join(',').padEnd(6)} ${b.archive ? 'ARCHIVE ' : ''}${b.ids.join(' ')}${(b.needs || []).length ? '   needs ' + b.needs.join(', ') : ''}`);
+  process.exit(0);
+}
+if (SUITE.problems.length) { console.error('The suite\'s block table (bridge/test/blocks.js) is not right:\n  ' + SUITE.problems.join('\n  ')); process.exit(2); }
+const blockLog = { ran: [], notSelected: [], otherMode: [], crashed: new Set(), reported: new Map(), seen: [] };
+let CUR_BLOCK = null;
+function noteId(id) { // every result: which block reported it (R800 checks the table and the ids against it)
+  const prev = blockLog.reported.get(id); blockLog.reported.set(id, [...(prev || []), CUR_BLOCK ? CUR_BLOCK.id : '(outside blocks)']);
+  TRACE.mark(id);
+}
+async function block(id, fn) {
+  const b = BLOCK_BY_ID.get(id);
+  if (!b) throw new Error(`block('${id}') is not in bridge/test/blocks.js`);
+  blockLog.seen.push(id);
+  if (!SUITE.pick.has(id)) { blockLog.notSelected.push(b); return; }
+  const forced = ONLY.has(id) || b.ids.some((x) => ONLY.has(x));
+  if (b.modes && !b.modes.includes(MODE) && !forced) { blockLog.otherMode.push(b); return; }
+  if (b.archive && !ARCHIVE && !forced) { for (const x of b.ids) { CUR_BLOCK = b; skip(x, 'archived (' + b.id + ')', `archived: ${b.archive} (--archive or --only ${x} runs it)`); CUR_BLOCK = null; } return; }
+  const broken = (b.needs || []).filter((n) => blockLog.crashed.has(n));
+  if (broken.length) { CUR_BLOCK = b; for (const x of b.ids) check(x, `(block ${b.id})`, false, `not run: it needs ${broken.join(', ')}, which crashed`); CUR_BLOCK = null; blockLog.crashed.add(id); return; }
+  CUR_BLOCK = b; TRACE.enter(id); const t0 = Date.now();
+  try { await fn(); } catch (e) {
+    if (e.stopAfter) throw e;
+    blockLog.crashed.add(id);
+    const seen = new Set(blockLog.reported.keys());
+    const left = b.ids.filter((x) => !seen.has(x));
+    results.push({ id: 'BLOCK', label: `block ${id} crashed`, status: 'FAIL', detail: e.stack.split('\n').slice(0, 3).join(' ') });
+    console.log(`FAIL BLOCK ${id} crashed  — ${e.stack.split('\n').slice(0, 3).join(' ')}${left.length ? ' · never reached: ' + left.join(' ') : ''}`);
+  } finally { blockLog.ran.push({ id, ms: Date.now() - t0 }); TRACE.leave(id); CUR_BLOCK = null; }
+}
+// one check inside a block that is archived on its own (the rest of the block runs): true when it should run
+function archived(id, why) {
+  if (ARCHIVE || ONLY.has(id)) return true;
+  skip(id, 'archived check', `archived: ${why} (--archive or --only ${id} runs it)`);
+  return false;
+}
+// R800: every id is used once. Checked at the end of every run: an id reported twice, or reported by a block that
+// blocks.js does not list it under (--only could not find it there), or blocks out of the table's order. (Ids listed but
+// never reported in either mode: impact-refresh.js names them.)
+function suiteIntegrity() {
+  const twice = [...blockLog.reported].filter(([, bs]) => bs.length > 1).map(([id, bs]) => `${id} (${bs.join(', ')})`);
+  const misplaced = [...blockLog.reported].filter(([id, bs]) => bs.length === 1 && SUITE.owner.get(id) !== bs[0] && !(bs[0] === '(outside blocks)' && SUITE.owner.get(id) === 'final')).map(([id, bs]) => `${id} reported by ${bs[0]}, listed under ${SUITE.owner.get(id) || 'no block'}`);
+  const order = blockLog.seen.join(' ') === BLOCKS.filter((b) => b.id !== 'final').map((b) => b.id).join(' ');
+  const ok = !twice.length && !misplaced.length && order;
+  CUR_BLOCK = { id: 'final' };
+  check('R800', 'every check id is used once and where the block table says: no id is reported twice in a run, each is reported by the block bridge/test/blocks.js lists it under (so --only finds it), and the blocks run in the table\'s order',
+    ok, [twice.length && 'reported twice: ' + twice.join('; '), misplaced.length && 'misplaced: ' + misplaced.slice(0, 8).join('; '), !order && 'blocks not in the table\'s order (or a block is missing from run())'].filter(Boolean).join(' · ') || `${blockLog.reported.size} ids, ${blockLog.ran.length} blocks`);
+  CUR_BLOCK = null;
 }
 
 // ---------- production snapshot (read-only) ----------
@@ -1770,7 +1877,28 @@ async function r493Check() {
 
 // ---------- the checklist ----------
 async function run() {
-  const devA = 'device-aaaaaaaaaaaaaaaa', devB = 'device-bbbbbbbbbbbbbbbb', devC = 'device-cccccccccccccccc';
+  // Shared between blocks: each line is set by the block it names and read by later blocks (blocks.js has each block's needs).
+  let devA, devB, indexHtml, html, A, U, D; // core
+  let restored, roomSend, roomRead, waitAgent, privA; // chat-e2e
+  let cwdOf, samePath, wtU, ownRun; // worktrees
+  let v1; // openai-api
+  let seal, v2; // chat-v2
+  let seal3; // format-v3
+  let seal4, read4; // format-v4
+  let csp, missing66; // page-csp
+  let uAfter, uPartial; // calls
+  let boardJs117; // board-page
+  let until; // forgejo-mirror
+  let sealConv; // servers
+  let gq, sv23; // invites
+  let nodeSrc; // ai-nodes
+  let remoteId, usageA2; // host-claude-work
+  let r327hub, r338hub; // machine-scope
+  let uchat, look; // unity
+  let ws0, wsSave, wsQueue, wsBad, wsOther, wsFile; // work-state
+  let authBefore, pid1, pid2; // restart
+  await block('core', async () => {
+  devA = 'device-aaaaaaaaaaaaaaaa'; devB = 'device-bbbbbbbbbbbbbbbb'; const devC = 'device-cccccccccccccccc';
 
   // Hub & sign-in
   const scripts = fs.readdirSync(BRIDGE).filter((f) => f.endsWith('.js')).map((f) => path.join(BRIDGE, f)).concat(fs.readdirSync(__dirname).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, f)));
@@ -1778,10 +1906,10 @@ async function run() {
   let pageOk = true, pageErr = '';
   // `html` = the page plus the page-side scripts it loads (web/calls.js), so the static checks below keep
   // covering code that moved out of index.html into its own file.
-  const indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+  indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
   const EDITOR_FILES = ['editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js']; // the visual editor foundation (T-205), loaded after the page script
   const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'docs.js', 'rules.js', 'mcp.js', 'app.js'];
-  const html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
+  html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
   const inlineStart = indexHtml.indexOf('<script>') + 8, inlineEnd = indexHtml.indexOf('</script>', inlineStart);
   try { new Function(indexHtml.slice(inlineStart, inlineEnd)); } catch (e) { pageOk = false; pageErr = 'page: ' + e.message; }
   for (const f of ['md.js', 'board.js', 'sw.js', ...PAGE_SCRIPTS, ...EDITOR_FILES]) if (spawnSync(process.execPath, ['--check', path.join(MILLS, 'web', f)]).status !== 0) bad.push(f);
@@ -1797,45 +1925,11 @@ async function run() {
   const log = fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8');
   check('R2', 'hub starts, /api/status ok, startup log lists every account', st.status === 200 && ['mills', 't-admin', 't-user'].every((u) => log.includes(u)));
 
-  const A = (await login('T-Admin', 'pw-t-admin-0001', devA)).data.token;
-  const U = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
-  const D = (await login('mills', 'pw-default-0001', devC)).data.token;
-  if (process.argv.includes('--only-r280') && RUST_HUB && NATIVE_BIN.host) await r280Check(); // development: just R280 to R284 (with --stop-after R280)
-  if (process.argv.includes('--only-r323') && RUST_HUB) await r323Check(); // development: just R323 (with --stop-after R323), a minute instead of an hour
-  if (process.argv.includes('--only-r328') && RUST_HUB) await machineToolsCheck(); // development: just R328 to R330 (with --stop-after R330)
-  if (process.argv.includes('--only-r575') && RUST_HUB) await r575Check(); // development: just R575 to R579 (with --stop-after R579)
-  if (process.argv.includes('--only-r580') && RUST_HUB) await r580Check(); // development: just R580 to R585 (with --stop-after R585)
-  if (process.argv.includes('--only-r600') && RUST_HUB) await r600Check(); // development: just R600 to R605 (with --stop-after R605)
-  if (process.argv.includes('--only-r591') && RUST_HUB) await r591Check(); // development: just R591 to R598 (with --stop-after R598)
-  if (process.argv.includes('--only-r620') && RUST_HUB) await r620Check(); // development: just R620 to R626 (with --stop-after R626)
-  if (process.argv.includes('--only-r627') && RUST_HUB) await r627Check(); // development: just R627 to R633 (with --stop-after R633)
-  if (process.argv.includes('--only-r606') && RUST_HUB) await r606Check(); // development: just R606 to R612 (with --stop-after R612)
-  if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
-  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
-  if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
-  if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
-  if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
-  if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
-  if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
-  if (process.argv.includes('--only-r770') && RUST_HUB) await setupChecks(U); // development: just R770 to R779 (with --stop-after R779)
-  if (process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // development: just R790 to R799 (with --stop-after R799)
-  if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
-  if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
-  if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
-  if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
-  if (process.argv.includes('--only-r337') && RUST_HUB) await r337Check(); // development: just R337 (with --stop-after R337)
-  if (process.argv.includes('--only-r489') && RUST_HUB) await r489Check(); // development: just R489 (with --stop-after R489)
-  if (process.argv.includes('--only-r491') && RUST_HUB) await r491Check(); // development: just R491 (with --stop-after R491)
-  if (process.argv.includes('--only-r492')) await r492Check(); // development: just R492 (with --stop-after R492)
-  if (process.argv.includes('--only-r530')) await r530Check(); // development: just R530 and R531 (with --stop-after R531)
-  if (process.argv.includes('--only-r493') && RUST_HUB) await r493Check(); // development: just R493 (with --stop-after R493)
-  if (process.argv.includes('--only-r495') && RUST_HUB) await r495Check(); // development: just R495 (with --stop-after R495)
-  if (process.argv.includes('--only-r528')) await r528r529Check(); // development: just R528 / R529 (with --stop-after R529)
-  if (process.argv.includes('--only-r532')) { if (RUST_HUB) { await r532Check(); await r545Check(); } await r532bCheck(); } // development: just R532 / R545 / R532b (with --stop-after R532b)
-  if (process.argv.includes('--only-r527') && RUST_HUB) await r527Check(); // development: just R538 to R543 (with --stop-after R532)
-  if (process.argv.includes('--only-r546')) await r546Check(); // development: just R546 (with --stop-after R546)
-  if (process.argv.includes('--only-r637') && RUST_HUB) await siteRolesCheck(); // development: just R637 to R640 (with --stop-after R640)
-  if (process.argv.includes('--only-r533') && RUST_HUB) await r533Check(); // development: just R533 to R537 (with --stop-after R537)
+  A = (await login('T-Admin', 'pw-t-admin-0001', devA)).data.token;
+  U = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
+  D = (await login('mills', 'pw-default-0001', devC)).data.token;
+  });
+  await block('signin', async () => {
   check('R3', 'correct username + password → token (case-insensitive username)', !!A && !!U && !!D);
 
   const w1 = await login('t-user', 'wrong-password-1', devB), w2 = await login('ghost', 'wrong-password-1', devB);
@@ -1884,6 +1978,8 @@ async function run() {
   const tmp = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
   await call('/api/logout', tmp, {});
   check('R8', 'logout → old token 401', (await call('/api/check', tmp)).status === 401);
+  });
+  await block('no-signin', async () => {
   // Nothing without a sign-in: every API route the hub source mentions (server.js, board.js, assistant.js,
   // so a new route is covered the day it is written) answers 401 to a visitor, GET and POST, except the
   // sign-in itself and the bare "a hub is here" status; through the tunnel that status carries no pid /
@@ -1903,7 +1999,9 @@ async function run() {
     routes.length >= 50 && !leaks.length && anonStatus.ok === true && anonStatus.pid === undefined && anonStatus.busy === undefined && anonStatus.supervised === undefined && typeof localStatus.pid === 'number'
     && notFound === 404 && dirList === 404 && traversal === 404 && !hiddenScreens.length && /<form id="login"/.test(html),
     [leaks.slice(0, 6).join(', '), hiddenScreens.length ? 'visible: ' + hiddenScreens.join(' ') : '', `404s ${notFound}/${dirList}/${traversal}`].filter(Boolean).join(' | '));
+  });
 
+  await block('work-basics', async () => {
   // Work
   const ck = (await call('/api/check', A)).data;
   check('R12', '/api/check returns username, display, admin, models, model, defaultModel', ck.username === 't-admin' && ck.admin === true && Array.isArray(ck.models) && 'model' in ck && 'defaultModel' in ck);
@@ -1935,6 +2033,8 @@ async function run() {
   const dl = await call('/api/archive/delete', U, { id: sv.data.id });
   const gone = !((await call('/api/archive/list', U, {})).data.items || []).length;
   check('R16', 'archive save/list/rename/open/delete per account, invisible to others', sv.status === 200 && lu.length === 1 && !la.some((x) => x.id === sv.data.id) && rn.data.title === 'renamed' && op.status === 200 && dl.status === 200 && gone);
+  });
+  await block('session-search', async () => {
   // Search over past sessions: titles + full transcripts, every word must match, snippets around hits, own sessions only.
   const s1 = await call('/api/archive/save', U, { title: 'Deploy notes', transcript: [{ cls: 'me', text: 'how do I deploy the hub' }, { cls: 'claude', text: 'Run restart.js after the needle-r75 step, then verify.' }] });
   const s2 = await call('/api/archive/save', U, { title: 'Other chat', transcript: [{ cls: 'me', text: 'nothing relevant here' }] });
@@ -1949,14 +2049,18 @@ async function run() {
     && /id="spQ"/.test(html) && /function markText\(/.test(html) && /\/api\/archive\/search/.test(html),
     `needle ${f1.length}, two words ${f2.length}, absent ${f3.length}, other account ${f4.length}, empty ${f5.length}`);
   for (const s of [s1, s2]) await call('/api/archive/delete', U, { id: s.data.id });
+  });
 
+  await block('page-static', async () => {
   // Page (static: the runner has no browser)
   const hasIds = ['username', 'password', 'menu', 'menuUser', 'goWork', 'goChat', 'goAdmin', 'room', 'admin', 'shell', 'model', 'stop', 'send'].every((id) => html.includes(`id="${id}"`));
   check('R17', '[static] input never disabled while busy; Queue / Send now present', !/\$\('input'\)\.disabled\s*=/.test(html) && html.includes("'Queue'") && html.includes("'Send now'"));
   check('R18', '[static] page retries 502/503/504/530 and finds its hub again every fourth try (the page\'s own origin, nothing looked up elsewhere)', /\[502, 503, 504, 530\]/.test(html) && /if \(attempt % 4 === 0\) \{ try \{ base = await findBridge\(\); \} catch \{\} \}/.test(html) && !/gistBridge/.test(html));
   check('R19', '[static] login form has username + password; ?user= only pre-fills', hasIds && /get\('user'\)/.test(html) && !/mills-bridge-\$\{/.test(html));
   check('R20', '[static] menu with Work/Chat, Site admin hidden unless a site permission allows it (T-379; the admin flag on an older hub), ← Menu in three screens', (html.match(/data-back/g) || []).length >= 4 && /goAdmin'\)\.hidden = !siteAdminAny\(\)/.test(html) && /function siteCan\(perm\) \{[^\n]*return !!\(me && me\.admin\)/.test(html));
+  });
 
+  await block('chat-e2e', async () => {
   // Chat (E2E)
   const pairs = {};
   for (const [who, tok, pw] of [['t-admin', A, 'pw-t-admin-0001'], ['t-user', U, 'pw-t-user-0001']]) {
@@ -1966,7 +2070,7 @@ async function run() {
   const withD = await call('/api/room/mykey', A, { pub: { ...pairs['t-admin'].pub, d: 'secret' }, backup: { salt: 'a', iv: 'b', ct: 'c' } });
   check('R21', 'key upload accepted; JWK with a private part rejected', pairs['t-admin'].up.status === 200 && pairs['t-user'].up.status === 200 && withD.status === 400);
   const bk = (await call('/api/room/mykey', U)).data; let wrongFails = false;
-  const restored = await unlock(bk.backup, 'pw-t-user-0001');
+  restored = await unlock(bk.backup, 'pw-t-user-0001');
   try { await unlock(bk.backup, 'nope'); } catch { wrongFails = true; }
   check('R22', 'key backup opens with the password, not with a wrong one', !!restored && wrongFails);
   const members = (await call('/api/room/members', A)).data.members;
@@ -1987,14 +2091,14 @@ async function run() {
   check('R24', 'plaintext never in Chat/ files', !chatFiles.includes('regression secret text'));
 
   // Room agent (fake Claude answers "echo: <prompt>")
-  const roomSend = async (tok, priv, plain) => {
+  roomSend = async (tok, priv, plain) => {
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), enc.encode(plain));
     const ks = {};
     for (const m of mem) if (m.pub) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv }, await shared(priv, m.pub), r2)) }; }
     return call('/api/room/send', tok, { iv: toB64(iv2), ct: toB64(body), keys: ks });
   };
-  const roomRead = async (priv, m) => {
+  roomRead = async (priv, m) => {
     try {
       if (m.v === 3) { // HKDF wrap key, sender/recipient/mid (+ reader) as authenticated data, padded plaintext
         const aad = 'mills-v3|' + m.from + '|' + (m.to || '') + '|' + m.mid;
@@ -2010,11 +2114,11 @@ async function run() {
     for (const m of (await call('/api/room/messages?since=' + after, tok)).data.messages || []) if (m.from === 'claude') out.push({ seq: m.seq, text: await roomRead(priv, m) });
     return out;
   };
-  const waitAgent = async (tok, priv, after, test, ms = 15000) => {
+  waitAgent = async (tok, priv, after, test, ms = 15000) => {
     for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) return hit; await sleep(400); }
     return null;
   };
-  const privA = pairs['t-admin'].priv;
+  privA = pairs['t-admin'].priv;
   ownerOf.set(privA, 't-admin'); ownerOf.set(restored, 't-user');
   const agentMember = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35a', 'room agent listed in members (agent: true, public key)', !!(agentMember && agentMember.agent && agentMember.pub && agentMember.pub.x));
@@ -2048,13 +2152,15 @@ async function run() {
   check('R37', 'agent reply makes /api/status busy; a restart waits for it, then happens', busySeen && pidMid === pidR && !!slowAns && !!pidAfter && pidAfter !== pidR);
   const memAfter = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35b', 'room agent key survives the restart', !!memAfter && !!agentMember && memAfter.pub.x === agentMember.pub.x);
+  });
 
+  await block('worktrees', async () => {
   // Per-account worktrees (the scratch copy is its own git repo)
-  const cwdOf = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
-  const samePath = (a, b) => !!a && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  const wtU = path.join(SCRATCH, 'worktrees', 't-user');
+  cwdOf = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
+  samePath = (a, b) => !!a && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  wtU = path.join(SCRATCH, 'worktrees', 't-user');
   const ckU = (await call('/api/check', U)).data;
-  const ownRun = await chat(U, 'where am I', { fresh: true });
+  ownRun = await chat(U, 'where am I', { fresh: true });
   const branchU = fs.existsSync(wtU) ? execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: wtU, encoding: 'utf8' }).trim() : '';
   check('R39', 'default project VibeRoller: the run happens in worktrees/<username> on work/<username>; /api/check names the project and lists the projects (VibeRoller first)', ckU.project === 'VibeRoller' && Array.isArray(ckU.projects) && ckU.projects[0] && ckU.projects[0].name === 'VibeRoller' && ckU.projects[0].hub === true && samePath(cwdOf(ownRun.events), wtU) && branchU === 'work/t-user', cwdOf(ownRun.events));
   const badWs = await call('/api/workspace', U, { project: 'elsewhere' });
@@ -2099,6 +2205,8 @@ async function run() {
   const devFree = !/branch refs\/heads\/develop/.test(wtList) && !/_merge-|_develop/.test(wtList);
   const syncBack = fs.existsSync(wtU) ? spawnSync(process.execPath, [path.join(SB, 'worktree.js'), 'sync', 't-user'], { cwd: SB, encoding: 'utf8' }).stdout : '';
   check('R60', 'worktree.js: merging leaves develop free (no leftover merge checkout locks it); sync brings develop back into work/<user>', devFree && /up to date with develop/.test(syncBack), devFree ? syncBack.trim() : wtList.replace(/\s+/g, ' '));
+  });
+  await block('go-live', async () => {
   // Going live: develop → main in the folder that has main checked out (here: the scratch repo itself), then nothing to ship.
   const lv = spawnSync(process.execPath, [path.join(SB, 'worktree.js'), 'live'], { cwd: SB, encoding: 'utf8' });
   const onMain = spawnSync('git', ['show', 'main:regress-note.txt'], { cwd: SCRATCH, encoding: 'utf8' }).stdout.includes('from t-user');
@@ -2108,7 +2216,9 @@ async function run() {
   check('R109', 'worktree.js live: develop → main (--no-ff) in the checkout that has main, pushes every remote, reports the deploy; second run = nothing to ship; main folder left clean; no restart without --restart; --restart writes the flag into the MAIN checkout\'s bridge (never its own copy) and works with nothing to ship too',
     lv.status === 0 && /Merged develop into main/.test(lv.stdout) && onMain && /Nothing to ship/.test(lvAgain) && mainClean && !fs.existsSync(path.join(SB, '.restart'))
     && /path\.join\(at\.dir, 'bridge', '\.restart'\)/.test(wtSrc109) && !/loadProfile\(''\)\.RESTART_FLAG|const \{ RESTART_FLAG \} = loadProfile/.test(wtSrc109) && /\.\.\.\(opts\.restart \? \[restart\(\)\] : \[\]\)/.test(wtSrc109), String(lv.stdout || lv.stderr).trim().split('\n')[0]);
+  });
 
+  await block('projects', async () => {
   // Projects (the shared projects area, config projectsRoot): anyone starts a new project or pulls in a repo; everyone
   // works on a project in their own worktree of it; worktree.js --project merges work/<user> into its integration branch.
   {
@@ -2210,9 +2320,11 @@ async function run() {
       && spawnSync('git', ['check-ignore', '-q', 'LAWS.md'], { cwd: MILLS }).status === 1, // published, not swallowed by the whitelist .gitignore (3.2.0 shipped without it)
       `parts ${JSON.stringify({ pushed1, pushed2, chk1: chk1.status, chk3: chk3.status, chk3wrong: /wrong branch/.test(chk3.stdout), renewed, updAll: /Everything came over/.test(upd.stdout), clash: /NOT everything came over/.test(clash.stdout), oldHasEdit, mergeOk: /pushed it to Forgejo/.test(mergeOk.stdout), onForgejo, refusedMsg: /nothing was merged anywhere/.test(mergeRefused.stderr), devSame: devBefore === devAfter, laws: /Worktree law/.test(laws) })} upd "${upd.stdout.replace(/\s+/g, ' ').slice(-200)}"; chk1 ${chk1.status} "${chk1.stdout.trim().slice(0, 120)}"; auto "${auto1.stdout.trim().slice(-60)}" ff ${ff1}; chk2 ${chk2.status}; chk3 ${chk3.status}; renewed ${renewed} "${upd.stdout.replace(/\s+/g, ' ').slice(0, 300)}"; clash kept ${!!oldKept} edit ${oldHasEdit}; merge "${mergeOk.stdout.split('\n')[0]}" forgejo "${onForgejo}"; refused ${mergeRefused.status} "${mergeRefused.stderr.trim().slice(0, 100)}" dev same ${devBefore === devAfter}`);
   }
+  });
 
+  await block('openai-api', async () => {
   // OpenAI-compatible API (/v1) with one key per person (bridge/openai.js), answered by the host's Claude (the fake one here).
-  const v1 = async (p, key, body, headers = {}) => { const r = await fetch(H + p, { method: body !== undefined ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, text: await r.text(), ct: r.headers.get('content-type') || '' }; };
+  v1 = async (p, key, body, headers = {}) => { const r = await fetch(H + p, { method: body !== undefined ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, text: await r.text(), ct: r.headers.get('content-type') || '' }; };
   const k0 = (await call('/api/apikey', U)).data;
   const madeRes = await call('/api/apikey/rotate', U, { expiresDays: 7 }), made = madeRes.data;
   if (!made.key) console.log(`  (R111 diagnostics: key rotate answered ${madeRes.status} ${JSON.stringify(made).slice(0, 200)})`); // an intermittent "key none" once: record why
@@ -2245,7 +2357,9 @@ async function run() {
     && st1.api && setExp.data.expiresDays === 1 && stillOk.status === 200 && revoked.hasKey === false && afterRevoke.status === 401
     && /id="apiBox"/.test(html) && /\/api\/apikey\/rotate/.test(html) && /function renderApiAccess\(/.test(html),
     `key ${made.key ? 'made' : 'none'}, models ${models.status}, chat ${chat1.status} "${c1text.slice(0, 60)}", stream ${stream1.status} ${chunks.length} chunks, calls ${afterUse.calls}, rotate ${oldDead.status}/${newLive.status}, revoke ${afterRevoke.status}`);
+  });
 
+  await block('providers', async () => {
   // AI providers (bridge/providers.js): a person's own Claude login / key / OpenAI endpoint, private or shared; the host's Claude untouched.
   // (a custom endpoint or a Claude config folder: only an admin with an AI host of their own online, 4.1.0; so the admin
   // owns these here, with a host of theirs saying hello for the moment, and t-user is the other person)
@@ -2690,16 +2804,18 @@ async function run() {
     && antClaude.status === 200 && /claude-in-r160/.test(antClaudeText) && /model=claude-haiku-5-5/.test(antClaudeText)
     && /x-api-key/.test(oaSrc160),
     `messages ${antMsg.status} "${antMsg.text.slice(0, 120)}"; stream ${antStream.status} events ${antEvents.join(',')}; models ${antModels.status}; count ${antCount.status}; nokey ${antNoKey.status}; empty ${antEmpty.status}; oai x-key ${oaiXKey.status}; claude ${antClaude.status} "${antClaudeText.slice(0, 80)}"`);
+  });
 
+  await block('chat-v2', async () => {
   // Chat v2: settings, private messages, edit / delete, receipts, agent privacy
-  const seal = async (tok, priv, plain, to) => { // like the page's sealFor: everyone, or only sender + recipient
+  seal = async (tok, priv, plain, to) => { // like the page's sealFor: everyone, or only sender + recipient
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), enc.encode(plain));
     const ks = {};
     for (const m of mem) if (m.pub) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv }, await shared(priv, m.pub), r2)) }; }
     return { iv: toB64(iv2), ct: toB64(body), keys: ks, ...(to ? { to } : {}) }; // deliberately wraps for everyone: the hub must drop extra slots
   };
-  const v2 = (t, r) => JSON.stringify({ v: 2, t, ...(r ? { r } : {}) });
+  v2 = (t, r) => JSON.stringify({ v: 2, t, ...(r ? { r } : {}) });
   const pr = await call('/api/prefs', U, { nick: '  Tee\u0007 Nick  ', color: 5, toasts: false, sound: { on: true, message: 150, mention: 20 },
     tts: { all: 0, unity: 'yes', on: true, volume: 400, rate: 10, voice: 'x'.repeat(300), scope: 'weird' }, clips: { volume: -5, autoplay: 1 },
     audio: { noise: false, echo: 1 }, call: { volume: 250, quality: 'ultra' }, autosave: 999 });
@@ -2777,7 +2893,9 @@ async function run() {
   const v2Ans = await waitAgent(U, restored, seqV2, (t) => t.includes('ping-v2-r47'), 20000);
   check('R47', 'agent: a private message gets a private answer nobody else receives; it reads the new message format', !!privAns && !!privMsg && privMsg.to === 't-user'
     && /private message to you/.test(privAns.text) && !leaked && !!v2Ans && !v2Ans.text.includes('"v":2'));
+  });
 
+  await block('voice-clips', async () => {
   // Voice clips: the audio travels inside the encrypted v2 payload; the hub only enforces a size cap.
   const fakeAudio = Buffer.from(rand(600000)).toString('base64'); // ~800 KB of "audio" → ~1.1 MB encrypted + base64
   const clipSent = await call('/api/room/send', U, await seal(U, restored, JSON.stringify({ v: 2, t: 'clip-r49', a: { m: 'audio/webm', d: fakeAudio, s: 95 } })));
@@ -2788,8 +2906,10 @@ async function run() {
   check('R49', 'voice clip: a ~2-minute clip is accepted and decrypts intact for others; over the cap → 413; audio never stored in the clear',
     clipSent.status === 200 && clipPlain.a && clipPlain.a.d === fakeAudio && clipPlain.t === 'clip-r49' && tooBig.status === 413 && !clipDisk.includes(fakeAudio.slice(0, 200)),
     `send ${clipSent.status}, too big ${tooBig.status}`);
+  });
+  await block('format-v3', async () => {
   // Message format v3: HKDF wrap keys, sender/recipient/mid as authenticated data, padded plaintext.
-  const seal3 = async (tok, priv, from, plain, to, mid = toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')) => {
+  seal3 = async (tok, priv, from, plain, to, mid = toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')) => {
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12), aad = 'mills-v3|' + from + '|' + (to || '') + '|' + mid;
     const pt = Buffer.alloc(256, 0x20); Buffer.from(plain).copy(pt);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2, additionalData: enc.encode(aad) }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), pt);
@@ -2815,7 +2935,9 @@ async function run() {
     read3 === v2('v3 hello-r61') && relabel3 === null && fromB64(back3.ct).length === 256 + 16 && dupMid.status === 400 && badMid.status === 400
     && ed3.status === 200 && edNewMid.status === 400 && !!ans3 && !!ans3Msg && ans3Msg.v === 3 && /^[\w-]{22}$/.test(ans3Msg.mid || ''),
     `send ${sent3.status}, read ${read3 !== null}, dup ${dupMid.status}, bad ${badMid.status}, edit ${ed3.status}/${edNewMid.status}, agent ${!!ans3}`);
+  });
 
+  await block('room-long-poll', async () => {
   // Room long poll: a waiting reader is answered the moment someone sends, not on a timer.
   const rv0 = (await call('/api/room/messages?rev=0', A)).data;
   const rt0 = Date.now();
@@ -2827,11 +2949,13 @@ async function run() {
   check('R91', 'room long poll: held while nothing changes, answered right after a send (not on a timer), stale version answered at once',
     lp.status === 200 && tookMs >= 700 && tookMs < 3000 && (rwoke.data.messages || []).some((m) => m.seq === lp.data.seq) && rwoke.data.ver > rv0.ver && stale.status === 200,
     `woke after ${tookMs} ms; send ${lp.status} ${JSON.stringify(lp.data).slice(0, 80)}; woke with it ${(rwoke.data.messages || []).some((m) => m.seq === lp.data.seq)} (${(rwoke.data.messages || []).map((m) => m.seq).join(',')}); ver ${rwoke.data.ver}/${rv0.ver}; stale ${stale.status}`);
+  });
 
+  await block('format-v4', async () => {
   // Format v4: JSON deflated before encryption; a voice clip's audio is its own ciphertext, fetched on play.
   const blobAad4 = (from, mid) => 'mills-v4-blob|' + from + '|' + mid;
   const frame4 = (b) => { let n = 256; while (n < 4 + b.length && n < 65536) n *= 2; if (4 + b.length > 65536) n = Math.ceil((4 + b.length) / 65536) * 65536; const o = Buffer.alloc(n); o.writeUInt32BE(b.length, 0); b.copy(o, 4); return o; };
-  const seal4 = async (tok, priv, from, payload, to, opts = {}) => {
+  seal4 = async (tok, priv, from, payload, to, opts = {}) => {
     const mid = opts.mid || toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     let blob;
     if (opts.audio) { // clip: own key, iv ‖ AES-GCM(frame(audio)), bound to sender + mid
@@ -2846,7 +2970,7 @@ async function run() {
     for (const m of mem) if (m.pub && (!to || m.username === to || m.username === from) && (m.username !== 'claude' || opts.agent)) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv, additionalData: enc.encode(aad + '|' + m.username) }, await wrapV3(priv, m.pub), r2)) }; }
     return { v: 4, mid, iv: toB64(iv2), ct: toB64(body), keys: ks, ...(to ? { to } : {}), ...(blob ? { blob } : {}) };
   };
-  const read4 = async (priv, m) => { // the page's v4 path
+  read4 = async (priv, m) => { // the page's v4 path
     const aad = 'mills-v4|' + m.from + '|' + (m.to || '') + '|' + m.mid;
     const mk = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(m.key.iv), additionalData: enc.encode(aad + '|' + ownerOf.get(priv)) }, await wrapV3(priv, m.fromPub), fromB64(m.key.wk));
     const b = Buffer.from(await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(m.iv), additionalData: enc.encode(aad) }, await subtle.importKey('raw', mk, 'AES-GCM', false, ['decrypt']), fromB64(m.ct)));
@@ -2876,7 +3000,9 @@ async function run() {
     sent4.status === 200 && !!list4 && !list4.blob && list4.blobLen > 0 && p4 && p4.t === longText + 'clip-r63' && fromB64(list4.ct).length < longText.length
     && blobU.status === 200 && blobD.status === 404 && !!audioBack && audioBack.equals(audio) && ed4bad.status === 400 && ed4.status === 200 && stillBlob.status === 200 && !!ans4,
     `send ${sent4.status}, body ${list4 ? fromB64(list4.ct).length : '-'} B for ${longText.length} B text, blob U ${blobU.status} / D ${blobD.status}, edit ${ed4bad.status}/${ed4.status}, agent ${!!ans4}`);
+  });
 
+  await block('typing', async () => {
   // Presence: typing per conversation (only to its members), online list, Unity typing while composing.
   const pv0 = (await call('/api/room/messages?rev=0', A)).data;
   const pHeld = call('/api/room/messages?rev=' + pv0.latestRev + '&wait=1&ver=' + pv0.ver, A);
@@ -2903,7 +3029,9 @@ async function run() {
     && /id="typingLine"/.test(html) && /function showThinking\(/.test(html) && /@keyframes msgIn/.test(html) && /@keyframes dotPulse/.test(html) && /\.status\.on::before/.test(html) && /prefers-reduced-motion/.test(html)
     && /line\.classList\.toggle\('thinking', ai\)/.test(html) && /\.typingLine\.thinking \{/.test(html), // Unity composing in the chat = Work's thinking bubble
     `typing woke ${(pWoke.typing || []).length}, dm A/D ${seesDmA}/${seesDmD}, outsider ${tyBad.status}, online ${JSON.stringify(afterOff.online)}, Unity typing ${agentTyping} → done ${agentDone}`);
+  });
 
+  await block('hub-presence', async () => {
   // Hub-wide presence: online = a page with its long poll open; idle + screen reported by the page;
   // offline seconds after the last connection closes, at once on "gone" or sign-out; last seen kept.
   const presOf = async (tok, u) => ((await call('/api/room/messages?rev=0', tok)).data.presence || []).find((p) => p.user === u) || {};
@@ -2929,7 +3057,9 @@ async function run() {
     && dBack.online === true && dBack.idle === false && dGone.online === false
     && /id="menuWho"/.test(html) && /IDLE_MS = 5 \* 60000/.test(html) && /function statusOf\(/.test(html) && /visibilitychange', presenceTick/.test(html) && /gone: true/.test(html),
     `on ${dOn.online}, idle ${dIdle.idle}/${dIdle.screen}, after drop ${dStillOn.online} → ${dOff.online}, back ${dBack.online}, gone ${dGone.online}`);
+  });
 
+  await block('headers', async () => {
   // Hardening headers on every hub answer.
   const hr = await fetch(H + '/api/status');
   check('R93', 'hub answers carry nosniff, no-referrer, frame DENY; API answers are no-store',
@@ -2958,15 +3088,19 @@ async function run() {
       && /handleRequest\(req, res\)\.catch\(/.test(srv162) && /async function handleRequest\(req, res\)/.test(srv162),
       `hashed ${hs.sessionsHashed} keys ${keys.length} raw ${keys.includes(U)} mine ${keys.includes(tokHash)}; script-src "${scriptSrc.slice(0, 120)}" inline ${inline.length}`);
   }
+  });
 
+  await block('login-hashing', async () => {
   // Sign-in hashing is async now: parallel wrong guesses must still hit the 5-attempt limit.
   const burst = await Promise.all(Array.from({ length: 12 }, () => call('/api/login', null, { username: 'ghost-r65', password: 'wrong', deviceId: 'x'.repeat(32) })));
   const n401 = burst.filter((r) => r.status === 401).length, n429 = burst.filter((r) => r.status === 429).length;
   const statusDuring = await call('/api/status');
   check('R94', 'parallel wrong sign-ins: at most 5 are checked, the rest → 429; the hub stays responsive', n401 <= 5 && n401 + n429 === 12 && statusDuring.status === 200, `${n401}×401, ${n429}×429`);
+  });
 
-  const csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
-  const missing66 = [
+  await block('page-csp', async () => {
+  csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
+  missing66 = [
     [/default-src 'none'/.test(csp) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 ipc: http:\/\/ipc\.localhost;/.test(csp) && !/github|trycloudflare/i.test(csp) && /object-src 'none'/.test(csp) && /img-src 'self' https: data: blob:/.test(csp) && !/script-src[^;]*https:/.test(csp), 'CSP (connects only to its own hub, a local Ollama and the desktop app; never GitHub; images over https only; scripts never)'],
     [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html) && !/gistBridge|GH_USER|api\.github\.com|__MILLS_GIST_OWNER__|store\.set\('mills\.hub'|HUB_HOST/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub (no gist, nothing looked up)'],
     [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
@@ -3008,6 +3142,8 @@ async function run() {
     const kCss = kOk && /font-src 'self'/.test(csp) && /katexSrc: 'vendor\/katex\.min\.js', katexCss: 'vendor\/katex\.min\.css'/.test(mdSrc) && /trust: false/.test(mdSrc);
     check('R102', 'vendored Mermaid 11 + KaTeX (js, css, woff2 fonts only) present and matching web/vendor/VENDOR.json, served from the site itself (CSP allows no outside scripts; font-src self), KaTeX rendered with trust off', mOk && mLoads && kOk && kCss, `mermaid@${mm.version || '?'}, katex@${kt.version || '?'} (${kFiles.length} files)`);
   }
+  });
+  await block('page-shell', async () => {
   const boardJs76 = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8');
   const missing76 = [
     [/viewport-fit=cover/.test(html), 'viewport-fit'],
@@ -3059,6 +3195,8 @@ async function run() {
   }
   check('R105', '[static] responsive: phone breakpoint (drawer chat list, board sheet + swipe columns, calendar agenda, full-screen dialogs, stacked Work panes, safe-area padding, no zoom-on-focus), touch-sized controls, laptop header tightening, admin table scrolls', !missing76.length, missing76.join(', '));
   check('R95', '[static] CSP (own hub only, never GitHub), the hub is the page\'s own origin, key pinning (TOFU + Trust new key), call lip-sync + ICE batching, room long poll, v4 deflate + clips fetched on play', !missing66.length, missing66.join(', '));
+  });
+  await block('calls', async () => {
   // Calls: the hub only tracks who is in which call and relays opaque (encrypted) set-up messages.
   const jA = await call('/api/call/join', A, { conv: 'room', cam: false, mic: true });
   const pollU = (await call('/api/call/poll?after=0&ver=-1', U)).data, pollD = (await call('/api/call/poll?after=0&ver=-1', D)).data;
@@ -3102,9 +3240,9 @@ async function run() {
   // Usage bar: 5h / 7d windows (estimated, then Claude's own numbers) + per-session context window
   const uBefore = (await call('/api/usage', A)).data;
   const uRun = await chat(A, 'USAGE please', { fresh: true });
-  const uAfter = (await call('/api/usage', A)).data, uOther = (await call('/api/usage', D)).data;
+  uAfter = (await call('/api/usage', A)).data; const uOther = (await call('/api/usage', D)).data;
   await chat(A, 'LIMITPARTIAL', { fresh: false });
-  const uPartial = (await call('/api/usage', A)).data;
+  uPartial = (await call('/api/usage', A)).data;
   await chat(A, 'brand new session', { fresh: true });
   const uFresh = (await call('/api/usage', A)).data;
   // T-400: the cache ledger behind the cache view over time (the Rust hub's): the USAGE run above is one request in it
@@ -3126,11 +3264,15 @@ async function run() {
     && uAfter.context && uAfter.context.tokens === 54000 && uAfter.context.window === 200000 && !uOther.context && !uFresh.context
     && (!RUST_HUB || (uAfter.context.cache && uAfter.context.cache.read === 45000 && uAfter.context.cache.paid === 4000 && uAfter.context.cache.write === 5000 && uAfter.context.cache.turns >= 1 && Math.abs(uAfter.context.cache.hit - 45000 / 54000) < 0.01)), // the session's prompt-cache ledger (5.7.0; the Rust hub's)
     JSON.stringify({ five: uAfter.five_hour, ctx: uAfter.context }).slice(0, 200));
+  });
+  await block('usage-sync', async () => {
   check('R98', 'usage sync: a limit event without numbers keeps the last utilization + reset time; a percentage (55) is read as 55 %; the page shows the 5h / 7d % from the same number as the fill, re-reads usage live during a reply and every 15 s, and empties a window once it resets',
     uPartial.five_hour && uPartial.five_hour.utilization === 0.42 && uPartial.five_hour.resetsAt === uAfter.five_hour.resetsAt
     && uPartial.seven_day && uPartial.seven_day.source === 'claude' && uPartial.seven_day.utilization === 0.55
     && /<span class="uPctS">/.test(html) && /function windowUse\(/.test(html) && /refreshUsageSoon\(\)/.test(html) && /if \(left === 0\) return \{ left, pct: 0/.test(html) && /15000\); \/\/ the limits are shared/.test(html),
     JSON.stringify({ five: uPartial.five_hour, seven: uPartial.seven_day }).slice(0, 220));
+  });
+  await block('board', async () => {
   // Team board (ideas from HyperProductivityManager): tasks, claims, revisions, recurrence, agents.
   const bv0 = (await call('/api/board', A)).data;
   const bHeld = call('/api/board?wait=1&ver=' + bv0.ver, U); // U's board long poll must wake on A's change
@@ -3169,6 +3311,8 @@ async function run() {
     && agentBlocks.status === 409 && /progress from the agent r70/.test(agentDetail.body || '') && bDel.status === 409 && bDel2.status === 200 && bGone && onDiskB.deleted === true
     && /board-mcp\.js/.test(mcpRt) && /mcp__board/.test(fs.readFileSync(path.join(SB, 'config.json'), 'utf8')),
     `create ${bt.status}, claim ${bClaim.status}, blocked ${bBlockedU.status}/${bClaimU.status}, stale ${bStale.status}, due ${d1.getMonth() + 1}/${d1.getDate()} → ${d2.getMonth() + 1}/${d2.getDate()} (leap ${leap}), agent ${JSON.stringify(agentOut)}, agent-held edit ${agentBlocks.status}`);
+  });
+  await block('handoffs', async () => {
   // ---- T-266 handoffs (R516 to R519): what the next holder of a task starts from. The Rust hub's (the live hub is Rust alone).
   if (RUST_HUB) {
     const task266 = async (id) => (await call('/api/board/task?id=' + id, U)).data;
@@ -3243,6 +3387,8 @@ async function run() {
         JSON.stringify(seen));
     }
   } else for (const [n, what] of [['R516', 'a release with a handoff, picked up by the next holder'], ['R517', 'the automatic handoff when a run ends holding a claim'], ['R518', 'the automatic note when a holder goes offline'], ['R519', 'how a handoff fails']]) skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-calendar', async () => {
   // Claude plans with the board + calendar (task_create / task_update with text due dates, board_calendar, task_move, task_delete, board_new) and reaches the wider hub (channels / groups it makes, hub_status, sessions_search, my_providers).
   await call('/api/archive/save', A, { title: 'Needle session', transcript: [{ cls: 'me', text: 'remember needle-r116' }] });
   const planRun = await chat(A, 'BOARDPLAN please', { fresh: true });
@@ -3259,10 +3405,14 @@ async function run() {
     && badThrows && new Date(nextFri).getDay() === 5 && nextFri > Date.now() && Math.round((plus3 - parseDue('today')) / 86400e3) === 3 && new Date(iso).getHours() === 9 && new Date(iso).getMinutes() === 30
     && more.conv === 'ch:mills/claude-made' && more.said === true && Array.isArray(more.grp) && more.grp.includes('t-admin') && more.grp.includes('t-user') && more.people >= 3 && Array.isArray(more.usage) && more.usage.includes('fiveHour') && more.hits === 1 && Array.isArray(more.providers) && more.providers.includes('host'),
     `plan ${JSON.stringify(plan).slice(0, 260)} | more ${JSON.stringify(more).slice(0, 200)}`);
-  const boardJs117 = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8');
+  });
+  await block('board-page', async () => {
+  boardJs117 = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8');
   check('R117', '[static] board, ideas from HyperProductivityManager: due-today / overdue reminders once a day for tasks assigned to you, Delegate (assignee + signed hand-over note), whole-board activity dialog, "/" focuses the filter, Ctrl+1/2/3 switch Board / Calendar / Work',
     /function remindDue\(/.test(boardJs117) && /mills\.remind\./.test(boardJs117) && /new Notification\(/.test(boardJs117) && /async function delegate\(/.test(boardJs117) && /appendNote: 'Handed to '/.test(boardJs117)
     && /function showActivity\(/.test(boardJs117) && /act\.onclick = showActivity/.test(boardJs117) && /\$\('bdFilter'\)\.focus\(\)/.test(boardJs117) && /\{ 1: 'board', 2: 'cal', 3: 'shell' \}/.test(boardJs117));
+  });
+  await block('notes', async () => {
   // Team notes (bridge/notes.js): folders + markdown files, case-insensitive names, no path escape, conflict check, search, Claude's tools.
   const nt0 = (await call('/api/notes', U)).data;
   const ntF = await call('/api/notes/folder', U, { path: 'Meetings' });
@@ -3290,13 +3440,17 @@ async function run() {
     && ntDelFull.status === 400 && ntDelOk.status === 200 && onDiskNotes
     && /id="goNotes"/.test(html) && /<div id="notes" class="screen"/.test(html) && /<script src="notes\.js"><\/script>/.test(html) && /const NOTES = /.test(html) && /NOTES\.onVersion\(d\.notesVer\)/.test(html),
     `write ${ntW.status}, dup ${ntDup.status}, esc ${ntEsc.status}, read ${JSON.stringify((ntR.text || '').slice(0, 30))} by ${ntR.by}, stale ${ntStale.status}, ok ${ntOk.status} by ${ntOk.data && ntOk.data.by}, search ${(ntS.items || []).length}, move ${ntMv.status}, tree ${JSON.stringify(ntTree.tree).slice(0, 120)}, claude ${JSON.stringify(ntOut)}, del ${ntDelFull.status}/${ntDelOk.status}`);
+  });
+  await block('day-planner-page', async () => {
   check('R119', '[static] My day planner (Board + Calendar headers): Overdue / Today / This week / Later / No date over the tasks assigned to or held by you, quick actions Done / Tomorrow / Next week / Open / Claude, "Plan with Claude" hands the list to Work',
     /id="bdMyDay"/.test(html) && /id="calMyDay"/.test(html) && /<div id="myDay" class="modal" hidden>/.test(html) && /function renderMyDay\(/.test(boardJs117 + fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'))
     && /function planWithClaude\(/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')) && /b\('repeat', 'Next week'/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')) && /Plan my day\./.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')));
+  });
+  await block('forgejo-mirror', async () => {
   // Forgejo issue mirroring (bridge/forgejo.js) against the fake Forgejo: both directions, no loops.
   const fjView = (await call('/api/board', U)).data;
   const fjT = (await call('/api/board/create', U, { title: 'mirror me r120', body: 'from mills', status: 'todo', labels: 'x' })).data.task;
-  const until = async (test, ms = 12000) => { for (let t = 0; t < ms; t += 300) { const v = await test(); if (v) return v; await sleep(300); } return null; };
+  until = async (test, ms = 12000) => { for (let t = 0; t < ms; t += 300) { const v = await test(); if (v) return v; await sleep(300); } return null; };
   const fjCard = await until(async () => ((await call('/api/board', U)).data.tasks || []).find((t) => t.id === fjT.id && t.forgejo));
   const fjIssueLive = fjCard && [...fakeForgejo.issues.values()].find((is) => is.number === fjCard.forgejo.number), fjIssue = fjIssueLive && { ...fjIssueLive }; // snapshot: the fake mutates it on later PATCHes
   await call('/api/board/update', U, { id: fjT.id, title: 'mirror me r120 renamed' });
@@ -3321,6 +3475,8 @@ async function run() {
     && fjDel === 200 && !!fjDelComment && fjDelComment.state === 'closed',
     `issue ${fjIssue ? '#' + fjIssue.number : 'none'}, renamed ${!!fjRenamed}, closed ${!!fjClosed}, inbound ${fjIn ? fjIn.id : 'none'} done ${!!fjInDone}, patches ${callsAfter}→${callsLater}, delete ${fjDel} comment ${!!fjDelComment}`
     + ` | mirror ${JSON.stringify(fjView.mirror)} | issue body ${JSON.stringify((fjIssue || {}).body)} | in labels ${JSON.stringify((fjIn || {}).labels)} | in body ${JSON.stringify(((fjInDetail || {}).body || '').slice(0, 80))} | comment state ${(fjDelComment || {}).state}`);
+  });
+  await block('my-forgejo', async () => {
   // My Forgejo: each person's own token, checked against Forgejo, never sent back; mirroring + Work runs act as them.
   const fjMe0 = (await call('/api/forgejo/me', U)).data;
   const fjBadShape = await call('/api/forgejo/connect', U, { token: 'x' });
@@ -3373,6 +3529,8 @@ async function run() {
     && fjRunU === `tuser-fj:tok:http.http://127.0.0.1:${OLLAMA_PORT}/.extraHeader` && fjRunA === '::' && fjOff.connected === false && fjRunU2 === '::' && fjAnon.status === 401
     && /^bridge\/forgejo-users\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /id="fjBox"/.test(html) && /function renderForgejo\(/.test(html),
     `me0 ${JSON.stringify(fjMe0)}, bad ${fjBadShape.status}/${fjWrong.status}, ok ${fjOk.status} ${JSON.stringify(fjOk.data)}, A ${fjMeA.connected}, leak ${fjLeak}, issues by ${fjMineI && fjMineI.user.login}/${fjHubI && fjHubI.user.login}, patch by ${fjPatchBy}, runs U "${fjRunU}" A "${fjRunA}" after "${fjRunU2}", anon ${fjAnon.status}`);
+  });
+  await block('pwa', async () => {
   const polish = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), swJs = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
   const polishRes = await fetch(H + '/polish.css'), polishType = polishRes.headers.get('content-type') || '';
   const fixedColours = [...polish.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/#[0-9a-f]{3,8}\b/gi)].map((m) => m[0].toLowerCase()).filter((c) => !['#fff', '#000', '#ff6ad5'].includes(c)); // only mixing helpers, never a fixed hue
@@ -3394,6 +3552,8 @@ async function run() {
     !notCached.length && !appCssHex.length && /function renderAppUser\(/.test(appJs131) && /openSettings\(\)/.test(appJs131) && /signOut\(\)/.test(appJs131) && /renderAppUser\(\)/.test(fs.readFileSync(path.join(MILLS, 'web', 'guilds.js'), 'utf8')) && /renderAppUser\(\); \/\/ the app's user panel/.test(html)
     && /VibeRoller Chat/.test(fs.readFileSync(path.join(MILLS, 'README.md'), 'utf8')) && /user panel/.test(fs.readFileSync(path.join(MILLS, 'README.md'), 'utf8')),
     `page files ${pageFiles.join(' ')}; not in the shell: ${notCached.join(' ') || 'none'}; app-mode hex: ${appCssHex.join(' ') || 'none'}`);
+  });
+  await block('semver', async () => {
   // Hub law 14: semver for every module and the project; a module changed against production moves up.
   const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)?$/;
   const semCmp = (a, b) => { const x = SEMVER.exec(a), y = SEMVER.exec(b); for (let i = 1; i <= 3; i++) { const d = Number(x[i]) - Number(y[i]); if (d) return d; } return 0; };
@@ -3426,6 +3586,8 @@ async function run() {
   check('R133', 'law 15, the changelog: every tracked file that differs from the production checkout (code, page, README, tests, workflows …) comes with a higher project version than production\'s, and the newest CHANGELOG.md section is that version with its date',
     topOk && logged && /^### (Added|Changed|Fixed|Removed|Security)$/m.test(changelog),
     `top section "${topHead}", project ${V.project}${PV ? ' vs production ' + PV.project : ''}; changed vs production: ${changedFiles.slice(0, 12).join(' ') || 'none'}${changedFiles.length > 12 ? ' …' : ''}`);
+  });
+  await block('page-static-2', async () => {
   check('R124', '[static] themed scrollbars: thumb + hover built from the theme variables (accent + line), standard scrollbar-width / scrollbar-color plus the ::-webkit-scrollbar fallback, no hard-coded scrollbar colours',
     /--sb-thumb: color-mix\(in srgb, var\(--accent\)/.test(html) && /scrollbar-color: var\(--sb-thumb\) var\(--sb-track\)/.test(html) && /scrollbar-width: thin/.test(html)
     && /::-webkit-scrollbar-thumb \{ background: var\(--sb-thumb\)/.test(html) && /::-webkit-scrollbar-thumb:hover \{ background: var\(--sb-hover\)/.test(html) && !/scrollbar-color: #/.test(html));
@@ -3463,6 +3625,8 @@ async function run() {
     /id="roomDictate"/.test(html) && /id="workDictate"/.test(html) && /window\.SpeechRecognition \|\| window\.webkitSpeechRecognition/.test(html)
     && /setTimeout\(dictStop, 3000\)/.test(html) && /const WAKE = \/\\s\*\\bsend message/.test(html) && /if \(box\.value\) d\.submit\(\)/.test(html)
     && /base: base \? base \+ ' ' : ''/.test(html) && /btn\.hidden = !SpeechRec/.test(html));
+  });
+  await block('unity-context', async () => {
   // Unity reads at most the last 6 messages: the 5 the caller sends along + the call itself
   await sleep(1500);
   const seqCtx = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
@@ -3475,7 +3639,9 @@ async function run() {
     ctxText.slice(0, 160));
   check('R57b', '[static] browsers encrypt for Unity only when a message @-mentions her (or is private to her), with the 5 previous messages',
     /if \(m\.agent && !forAgent\) continue;/.test(html) && /function callsAgent\(/.test(html) && /\.slice\(-5\)/.test(html) && /ctx: agentCtx\(currentConv\)/.test(html));
+  });
 
+  await block('team-tools', async () => {
   // Team tools in a Work run: Claude posts into the chat as "<person> · Claude" (everyone, or privately), sees presence.
   await sleep(1500);
   const seqTeam = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
@@ -3494,7 +3660,9 @@ async function run() {
     && /team-mcp\.js/.test(fs.readFileSync((RUST_ALONE ? path.join(SB, 'profiles', 't-admin', '.mcp-runtime-hub.json') : path.join(SB, '.mcp-runtime.json')), 'utf8')) && /mcp__team/.test(fs.readFileSync(path.join(SB, 'config.json'), 'utf8'))
     && /const authorOf = \(m\) => m\.as \|\| [^\n]*nickOf\(m\.from\)/.test(html), // the "<person> · Claude" label wins over any (server) nickname
     `tool ${JSON.stringify(teamOut)}, room "${roomText}", dm "${dmText}", D sees dm ${teamMsgsD.some((m) => m.to)}, Unity replied ${unityReplied}`);
+  });
 
+  await block('servers', async () => {
   // Servers, channels and groups (bridge/guilds.js): membership decides key slots, visibility, typing, seen, calls, Unity's answers.
   const g0 = (await call('/api/guilds', U)).data;
   const gSv = await call('/api/guilds/server', U, { name: 'Dev Team', members: ['t-user'] });
@@ -3504,7 +3672,7 @@ async function run() {
   const grp = await call('/api/guilds/group', U, { name: 'us two', members: ['t-admin'] });
   const grpConv = grp.data.result && 'grp:' + grp.data.result.id;
   const aView = (await call('/api/guilds', A)).data;
-  const sealConv = async (tok, priv, from, plain, conv, agent = false) => ({ ...(await seal4(tok, priv, from, { v: 2, t: plain }, '', { agent })), conv });
+  sealConv = async (tok, priv, from, plain, conv, agent = false) => ({ ...(await seal4(tok, priv, from, { v: 2, t: plain }, '', { agent })), conv });
   const chSent = await call('/api/room/send', U, await sealConv(U, restored, 't-user', 'channel hello-r113', chConv)); // wraps for everyone: the hub must keep members only
   const chDisk = chSent.status === 200 ? (fs.readFileSync(path.join(SCRATCH, 'Chat', 'messages.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.seq === chSent.data.seq) || {}) : {};
   const chSeenByA = ((await call('/api/room/messages?since=' + (chSent.data.seq - 1), A)).data.messages || []).some((m) => m.seq === chSent.data.seq);
@@ -3633,12 +3801,14 @@ async function run() {
     && !!ansCh && ansChMsg && ansChMsg.conv === chConv && teamCh.status === 200
     && gDelOther.status === 400 && gDelOwn.status === 200 && gLeave.status === 200 && !gAfterLeave.groups.some((g) => g.conv === grpConv) && rmSv.status === 200,
     `server ${gSv.status}, channel ${chn.status}, send ${chSent.status} slots ${Object.keys(chDisk.keys || {}).join('+')}, A sees ${chSeenByA}, outsider ${chOutsider.status}/${tyOutsider.status}/${seenOutsider.status}/${callOutsider.status}, group ${grpSent.status} U "${grpText && grpText.t}" D ${grpForD}, after add "${chText2 && chText2.t}", unity ${!!ansCh} in ${ansChMsg && ansChMsg.conv}, delete ${gDelOther.status}/${gDelOwn.status}`);
+  });
 
+  await block('invites', async () => {
   // Servers, Discord-shaped: invitations, roles + ranks, invite links (expiry / uses / temporary), password lock,
   // kick / ban, private + announcement channels, nicknames, audit log, ownership, the editable Mills server, groups.
-  const gq = (tok) => call('/api/guilds', tok).then((r) => r.data);
+  gq = (tok) => call('/api/guilds', tok).then((r) => r.data);
   const inviteLink23 = (code) => 'https://example.invalid/Mills/?invite=' + code; // a pasted link works like the bare code
-  const sv23 = (v, id) => (v.servers || []).find((s) => s.id === id);
+  sv23 = (v, id) => (v.servers || []).find((s) => s.id === id);
   const mk23 = await call('/api/guilds/server', U, { name: 'Friends r123', color: '#123456', description: 'just us', members: ['t-admin'] });
   const s23 = mk23.data.result && mk23.data.result.id;
   const aInv = await gq(A);
@@ -3712,7 +3882,9 @@ async function run() {
     && gRmNo.status === 400 && gRmOk.status === 200 && gXfer.status === 200 && gAfter && gAfter.owner === 't-admin' && !gAfter.members.includes('t-user')
     && /'overview', 'Overview'/.test(gs23) && /'security', 'Security'/.test(gs23) && /'audit', 'Audit log'/.test(gs23) && /function drawJoin\(/.test(gs23) && /\?invite=/.test(gs23) && /<script src="guild-settings\.js">/.test(html),
     `make ${mk23.status}, invited ${aBefore} accept ${acc23.status}, update ${updNo.status}/${updOk.status}, role ${roleM && roleM.perms}, kick owner ${kickOwner.status}, pw ${pw23.status} leak ${leak23}, preview ${JSON.stringify(pv23)}, join ${joinNoPw.status}/${joinBadPw.status}/${joinOk.status} used ${used23.status}, kick ${kickD.status} out ${dOut}, ban ${ban23.status} rejoin ${joinBanned.status} unban ${unban23.status} temp ${joinTemp.status} ${tempListed}, priv ${priv23.status} seen ${aSeesPriv}→${aSeesPriv2} send ${aPrivSend.status}, news ${aNews.status}/${uNews.status}, nick ${nickSeen}, audit ${audit23.slice(0, 8)}, D audit ${dNoAudit}, leave ${leaveOwner.status} xfer ${xfer.status} leave ${leaveAfter.status} del ${delOld.status}/${delNew.status}, mills ${millsU.status}/${millsA.status} ${millsName} inv ${millsInv.status}, group ${gRmNo.status}/${gRmOk.status}/${gXfer.status} owner ${gAfter && gAfter.owner}`);
+  });
 
+  await block('permissions', async () => {
   // Discord's permission model: levels, timeouts, slowmode, read history, pins, manage messages, channel overwrites,
   // server mute in calls, only-grant-what-you-hold, welcome lines, paused invites, ban that deletes recent messages.
   const roomMsgs = async (tok, after) => ((await call('/api/room/messages?since=' + after, tok)).data.messages || []);
@@ -3788,7 +3960,9 @@ async function run() {
     && mj.status === 200 && mjMe.mic === false && mjMe.held === 'muted' && ivPaused.status === 400 && ban25.status === 200 && ban25.data.result.deleted >= 1 && aGone && aGone.deleted === true
     && /\['Voice', \{/.test(gp25) && /MODERATE_MEMBERS/.test(gp25) && /function settings\(s\)/.test(gs25) && /'Time out'/.test(gs25) && /Mute in calls/.test(gs25) && /add an override for/.test(gs25) && /Built-in levels/.test(gs25),
     `levels ${levelsOk}, history ${histOk} welcome ${welcome25}, timeout ${to25.status} send ${toSend.status} call ${toCall.status} owner ${toKickOwner.status} after ${toAfter.status}, slow ${sl1.status}/${sl2.status} owner ${slU1.status}/${slU2.status}, pin ${pinA.status}/${pinD.status}/${pinBad.status} seen ${pinsSeen.length}, delete ${delNoMod.status}/${delMod.status}/${delDm.status}, grant ${grantNo.status}, overwrite ${owSet.status} send ${owSend.status}, hidden D ${hidD} A ${hidA}, mute ${mj.status} ${JSON.stringify(mjMe)}, paused ${ivPaused.status}, ban ${ban25.status} ${JSON.stringify(ban25.data.result)} gone ${aGone && aGone.deleted}`);
+  });
 
+  await block('levels', async () => {
   // Built-in levels + co-owners: the ladder on every server (Mills too), Member for who joins, co-owners with owner
   // rights under the owner, handing over keeps the old owner as Co-owner, custom roles sit between levels.
   const s26 = (await call('/api/guilds/server', U, { name: 'Ladder r126', members: ['t-admin', 'mills'] })).data.result.id;
@@ -3826,7 +4000,9 @@ async function run() {
     && coOn.status === 200 && coRename.status === 200 && coPw.status === 200 && coKick.status === 200 && coKickOwner.status === 400 && coMakeCo.status === 400 && coMakeAdmin.status === 200 && coDelete.status === 400 && coTransfer.status === 400
     && custom && custom.position === 11 && moved26 && moved26.position === 21 && xfer26.status === 200 && oldOwnerCo && exKick.status === 400 && coLeave.status === 200,
     `ladder ${ladderOk} member ${joinedMember} mills ${millsLadder}, builtin del ${delBuiltin.status} move ${moveBuiltin.status} sa ${permsSA.status}, co ${coOn.status} rename ${coRename.status} pw ${coPw.status} kick ${coKick.status}/${coKickOwner.status} co→co ${coMakeCo.status} co→sa ${coMakeAdmin.status} delete ${coDelete.status} transfer ${coTransfer.status}, custom ${custom && custom.position}→${moved26 && moved26.position}, handover ${xfer26.status} old owner co ${oldOwnerCo}, kick new owner ${exKick.status}, leave ${coLeave.status}`);
+  });
 
+  await block('roles', async () => {
   // Role-based features: admins + owners make coloured roles, people hold many, the highest coloured role colours the
   // name inside that server only, mentionable roles, self-assignable roles (everyday permissions only).
   const s27 = (await call('/api/guilds/server', U, { name: 'Colors r127', members: ['t-admin', 'mills'] })).data.result.id;
@@ -3860,7 +4036,9 @@ async function run() {
     && /const roleColor = \(s, u\) => \{ const r = rolesOfUser\(s, u\)\.find/.test(gj27) && /\.sort\(\(a, b\) => b\.position - a\.position\)/.test(gj27) && /GUILDS\.colorIn\(convOfMsg\(m\)/.test(html) && /GUILDS\.roleByHandle\(currentConv, h\)/.test(html) && /GUILDS\.mentionsMyRole\(c, rec\.text\)/.test(html) && /mentionableRoles\(currentConv\)/.test(html)
     && /'Your roles'/.test(gs27) && /member\/selfrole/.test(gs27),
     `multi ${multi.status} ${aRoles.length} roles, admin makes ${adminMakes.status} plain ${plainMakes.status}, order blue ${blueNow.position} red ${redNow.position}, mentionable ${redNow.mentionable}, self ${self27 && self27.selfAssign} bad ${selfBad.status} builtin ${selfBuiltin.status} pick ${pickOn.status}/${pickNot.status} off ${pickOff.status}`);
+  });
 
+  await block('profiles', async () => {
   // Profiles (user settings everyone sees) kept apart from app settings (private, follow the person to every browser).
   const pf0 = (await call('/api/profile', U)).data, prefs0 = (await call('/api/prefs', U)).data.prefs || {};
   const pfSave = await call('/api/profile', U, { nick: prefs0.nick || '', color: prefs0.color ?? null, profile: { bio: 'hello r128\nsecond line ' + 'x'.repeat(400), pronouns: 'they/them', status: 'testing r128', location: 'Somewhere', links: ['https://example.org/r128'], accent: 3, timezone: 'Europe/Berlin' } });
@@ -3884,7 +4062,9 @@ async function run() {
     && /data-settab="profile"/.test(html) && /data-settab="app"/.test(html) && /data-settab="connections"/.test(html) && /data-setpane="connections"/.test(html) && /<script src="profile\.js">/.test(html)
     && /function cardFor\(/.test(pj28) && /'follow my colour'/.test(pj28) && /'Message'/.test(pj28) && /PROFILE\.show\(m\.via \|\| m\.from, ev\)/.test(html) && /saveThemeChoice\(/.test(html) && /theme: \$\('setTheme'\)\.value/.test(html),
     `get ${JSON.stringify(pf0.profile)}, save ${pfSave.status} badLink ${pfBadLink.status} badTz ${pfBadTz.status}, seen ${JSON.stringify(pp).slice(0, 160)}, app ${appSave.status} ${appSave.data.prefs && appSave.data.prefs.theme} bad "${appBad.theme}", after profile save theme "${prefsAfter2.theme}" sound ${prefsAfter2.sound && prefsAfter2.sound.on}, leak ${leak28}`);
+  });
 
+  await block('avatars', async () => {
   // Profile pictures: upload (type checked by its bytes, size capped), everyone sees it, replace, remove.
   const avDir = path.join(SCRATCH, 'Avatars');
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 7)]);
@@ -3907,7 +4087,9 @@ async function run() {
     && /function shrink\(/.test(pj30) && /toDataURL\('image\/webp'/.test(pj30) && /'Remove picture'/.test(pj30) && /PROFILE\.avatarOf\(m\.via \|\| m\.from\)/.test(html) && /PROFILE\.avatarOf\(u\)/.test(html)
     && /^Avatars\/$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `png ${avPng.status} seen ${avSeen.slice(0, 30)} file ${pngFile}, jpg ${avJpg.status} swapped ${swapped}, svg ${avSvg.status} fake ${avFake.status} big ${avBig.status} anon ${avAnon.status}, remove ${avRm.status} gone "${avGone}"`);
+  });
 
+  await block('ai-switch', async () => {
   // The host's AI switch (bridge/ai-host.off, the heart / knife host tools): the AI hosted here pauses, nothing else.
   fs.writeFileSync(path.join(SB, 'ai-host.off'), 'paused by r136');
   const offCheck = (await call('/api/check', U)).data;
@@ -3937,7 +4119,9 @@ async function run() {
     && /exec node vr-host\.js start/.test(ht('start-viberoller-host.sh')) && /exec node vr-host\.js stop/.test(ht('stop-viberoller-host.sh')) && /exec node vr-host\.js "\$@"/.test(ht('viberoller-host-control.sh'))
     && /^bridge\/ai-host\.off$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /^bridge\/host-tools\/\*\.exe$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `off: check ${offCheck.aiHost} work "${offWork.slice(0, 60)}" v1 ${offV1.status} assistant ${offAssist.status} unity ${offUnity ? 'said paused' : 'no reply'} chat ${offChatOk} board ${offBoardOk}; on: check ${onCheck.aiHost} work "${onWork.slice(0, 40)}"`);
+  });
 
+  await block('ai-nodes', async () => {
   // AI nodes (bridge/ai-nodes.js + bridge/ai-node.js): this hub runs Unity's engines through a node process.
   const nodeList = ((await call('/api/check', U)).data.aiNodes || []);
   const nodeBad = await fetch(H + '/node/poll', { headers: { 'X-VR-Node': 'test-node', 'X-VR-Node-Token': 'wrong-secret-0123456789abcdef' } });
@@ -3945,14 +4129,16 @@ async function run() {
   const nodeReplyStray = await fetch(H + '/node/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VR-Node': 'test-node', 'X-VR-Node-Token': NODE_SECRET }, body: JSON.stringify({ id: 'nope', status: 200 }) });
   const unityState = (await call('/api/assistant/state', U)).data || {};
   const nodeLog = fs.existsSync(path.join(SCRATCH, 'ai-node.log')) ? fs.readFileSync(path.join(SCRATCH, 'ai-node.log'), 'utf8') : '';
-  const nodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), hubNodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8');
+  nodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'); const hubNodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8');
   check('R137', 'AI nodes: a machine lends Unity\'s local engines to a hub running elsewhere by connecting OUT (long poll + reply, its own name + secret); this throwaway hub runs every Unity check through such a node; wrong secret / unknown node → 401, a stray reply → 404; the hub sends only an engine name + path (the node builds the address from its own list, so nothing else on its network is reachable); the knife (ai-host.off) pauses the node; /api/check lists the nodes',
     nodeList.some((n) => n.name === 'test-node' && n.online) && nodeBad.status === 401 && nodeUnknown.status === 401 && nodeReplyStray.status === 404 && unityState.local && unityState.local.up === true && unityState.local.model === true && /engines ollama, image, voice, speech/.test(nodeLog)
     && /base = ENGINES\[job\.engine\]/.test(nodeSrc) && /PAUSE_FILE/.test(nodeSrc) && /engine: target\.engine, path: target\.path/.test(hubNodeSrc) && /timingSafeEqual/.test(hubNodeSrc)
     && /^bridge\/ai-node\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `nodes ${JSON.stringify(nodeList)}, bad ${nodeBad.status} unknown ${nodeUnknown.status} stray ${nodeReplyStray.status}, unity ${JSON.stringify(unityState.local || {})}, log "${nodeLog.split('\n')[0]}"`);
+  });
 
-  { // No AI host (own block so its names never clash): the node goes away (Gee's PC off or paused) and everything else stays reachable, Unity says so at once.
+   // No AI host (own block so its names never clash): the node goes away (Gee's PC off or paused) and everything else stays reachable, Unity says so at once.
+  await block('no-ai-host', async () => {
   const assistantSay = async (tok, message) => { // one /api/assistant/chat run, all its events
     const t0 = Date.now(), r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ message, client: { tz: 'Asia/Tokyo', locale: 'en-US' } }) });
     const events = (await r.text()).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
@@ -3966,19 +4152,21 @@ async function run() {
   const offErr = (offSay.events.find((e) => e.type === 'error') || {}).text || '';
   const seq38 = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
   await call('/api/room/send', U, await sealConv(U, restored, 't-user', '@unity hello while off r138', 'room', true));
-  const offUnity = await waitAgent(U, restored, seq38, (t) => /AI host is offline/.test(t), 12000);
+  const offUnity_138 = await waitAgent(U, restored, seq38, (t) => /AI host is offline/.test(t), 12000);
   const offChat = (await call('/api/room/send', U, await sealConv(U, restored, 't-user', 'chat without an AI host r138', 'room'))).status;
-  const offBoard = (await call('/api/board', U)).status, offNotes = (await call('/api/notes', U)).status, offWork = (await call('/api/work/current', U)).status;
+  const offBoard = (await call('/api/board', U)).status, offNotes = (await call('/api/notes', U)).status, offWork_138 = (await call('/api/work/current', U)).status;
   const offLogin = (await login('t-user', 'pw-t-user-0001', devB)).status;
   startAiNode();
   let backState = {};
   for (let i = 0; i < 60; i++) { backState = ((await call('/api/assistant/state', U)).data || {}).local || {}; if (backState.up && backState.model) break; await sleep(500); }
   check('R138', 'no AI host: when the node that lends Unity\'s engines goes away (the AI host is off or paused), the hub counts it offline within aiNodeOfflineMs, Unity\'s state shows her brain down, the Unity section answers at once with "AI host is offline" (no long wait), @unity in the chat posts the same plainly, while sending chat, the board, notes, Work\'s saved conversation and signing in all keep working; the node coming back brings Unity back without a restart',
     offNodes.some((n) => n.name === 'test-node' && n.online === false) && offState.up === false && offSay.status === 200 && /AI host is offline/.test(offErr) && offSay.ms < 15000
-    && !!offUnity && offChat === 200 && offBoard === 200 && offNotes === 200 && offWork === 200 && offLogin === 200 && backState.up === true && backState.model === true,
-    `offline listed ${offNodes.some((n) => n.online === false)}, state up ${offState.up}, unity section ${offSay.status} in ${offSay.ms} ms "${offErr.slice(0, 50)}", chat unity ${offUnity ? 'said offline' : 'no reply'}, chat ${offChat} board ${offBoard} notes ${offNotes} work ${offWork} login ${offLogin}; back: up ${backState.up} model ${backState.model}`);
+    && !!offUnity_138 && offChat === 200 && offBoard === 200 && offNotes === 200 && offWork_138 === 200 && offLogin === 200 && backState.up === true && backState.model === true,
+    `offline listed ${offNodes.some((n) => n.online === false)}, state up ${offState.up}, unity section ${offSay.status} in ${offSay.ms} ms "${offErr.slice(0, 50)}", chat unity ${offUnity_138 ? 'said offline' : 'no reply'}, chat ${offChat} board ${offBoard} notes ${offNotes} work ${offWork_138} login ${offLogin}; back: up ${backState.up} model ${backState.model}`);
+  });
 
-  { // AI hosts as providers: identity (UUID + secret + nickname), the handshake, Settings → My AI hosts, remote Work runs,
+   // AI hosts as providers: identity (UUID + secret + nickname), the handshake, Settings → My AI hosts, remote Work runs,
+  await block('ai-hosts', async () => {
     // computer access and local models through the host, caps, offline. The test host (startAiNode) belongs to t-user and
     // offers its "Claude" (the fake one) and a local model to t-admin.
     const hostHdr = (id, tok) => ({ 'Content-Type': 'application/json', 'X-VR-Host': id, 'X-VR-Host-Token': tok });
@@ -3987,8 +4175,8 @@ async function run() {
     const helloBad = await fetch(H + '/node/hello', { method: 'POST', headers: hostHdr('test-node', 'wrong-secret-0123456789abcdef'), body: JSON.stringify({ nonce: 'a'.repeat(32) }) });
     const helloNoNonce = await fetch(H + '/node/hello', { method: 'POST', headers: hostHdr('test-node', NODE_SECRET), body: JSON.stringify({}) });
     const mine0 = await call('/api/hosts', A);
-    const made = await call('/api/hosts/new', A, {});
-    const newId = made.data.host ? made.data.host.id : '';
+    const made_143 = await call('/api/hosts/new', A, {});
+    const newId = made_143.data.host ? made_143.data.host.id : '';
     const renamed = await call('/api/hosts/rename', A, { id: newId, nickname: 'brave-walrus-test' });
     const badNick = await call('/api/hosts/rename', A, { id: newId, nickname: 'Bad Name!' });
     const notMine = await call('/api/hosts/rename', U, { id: newId, nickname: 'stolen-yak' });
@@ -4010,15 +4198,17 @@ async function run() {
     const hubNodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), nodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), html2 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     check('R143', 'AI hosts: a host is a UUID + secret + nickname (adjective-animal); hello with the wrong secret → 401, without a nonce → 400; the handshake gives both sides the same e2e key (vr-… id) and the host tells the hub its user, providers (models, caps, allowed users) and engines; Settings → My AI hosts: new host (uuid, nickname), rename (bad nickname refused, only the owner), remove; that host\'s config (owner only), and a host run with it connects and shows online; [static] HKDF + AES-256-GCM on both sides, randomUUID ids, ai-hosts.json gitignored, the Settings panels exist',
       testHost.online === true && testHost.nickname === 'test-node' && /^vr-[0-9a-f]{24}$/.test(testHost.kid || '') && testHost.user === '' && (testHost.providers || []).join(',') === 'claude,codex,local' && (testHost.engines || []).length === 4
-      && helloBad.status === 401 && helloNoNonce.status === 400 && mine0.status === 200 && mine0.data.mine.length === 0 && made.status === 200 && /^[0-9a-f-]{36}$/.test(newId) && /^[a-z]+-[a-z]+(-\d+)?$/.test(made.data.host.nickname) && made.data.host.user === 't-admin'
+      && helloBad.status === 401 && helloNoNonce.status === 400 && mine0.status === 200 && mine0.data.mine.length === 0 && made_143.status === 200 && /^[0-9a-f-]{36}$/.test(newId) && /^[a-z]+-[a-z]+(-\d+)?$/.test(made_143.data.host.nickname) && made_143.data.host.user === 't-admin'
       && renamed.status === 200 && renamed.data.host.nickname === 'brave-walrus-test' && badNick.status === 400 && notMine.status === 400 && mine1.data.mine.length === 1
       && cfgZip.status === 200 && cfgJson.id === newId && cfgJson.token && cfgJson.token.length >= 24 && cfgJson.user === 't-admin' && cfgJson.hub === H && Array.isArray(cfgJson.providers) && cfgZipOther.status >= 400
       && !!h2 && h2.online === true && /^vr-[0-9a-f]{24}$/.test(h2.kid || '') && /connected to .* as "brave-walrus-test" \(t-admin\)/.test(host2Text) && removed.status === 200 && removed.data.mine.length === 0
       && /hkdfSync/.test(hubNodeSrc2) && /aes-256-gcm/.test(hubNodeSrc2) && /randomUUID/.test(hubNodeSrc2) && /hkdfSync/.test(nodeSrc2) && /aes-256-gcm/.test(nodeSrc2) && /^bridge\/ai-hosts\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /id="hostBox"/.test(html2) && /id="srcBox"/.test(html2),
-      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made.status} ${JSON.stringify(made.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${host2Text.split('\n')[0].slice(0, 100)}"`);
+      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made_143.status} ${JSON.stringify(made_143.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${host2Text.split('\n')[0].slice(0, 100)}"`);
+  });
 
+  await block('host-claude-work', async () => {
     // Work with a host's Claude: the run happens HERE (this hub's worktree), only its model calls go to the host, which adds its login
-    const remoteId = 'h:test-node/claude';
+    remoteId = 'h:test-node/claude';
     const pickBad = await call('/api/model', A, { provider: 'h:test-node/codex', model: 'gpt-test' }); // not Claude → not for Work
     const pickNo = await call('/api/model', U, { provider: 'h:test-node/nope', model: '' });
     const pick = await call('/api/model', A, { provider: remoteId, model: 'claude-haiku-5-5' });
@@ -4042,7 +4232,7 @@ async function run() {
     const stoppedCode = (slowDone.events.find((e) => e.type === 'bridge_done') || {}).code;
     const usageA = (await call('/api/usage', A)).data;
     const usRun = await chat(A, 'USAGE remote r144', { fresh: true });
-    const usageA2 = (await call('/api/usage', A)).data;
+    usageA2 = (await call('/api/usage', A)).data;
     // the relay from outside this machine, and with a made-up token: refused
     const relayBad = await fetch(H + '/llm/' + 'a'.repeat(48) + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const relayOutside = await fetch(H + '/llm/' + 'a'.repeat(48) + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '8.8.8.8', 'CF-Connecting-IP': '8.8.8.8' }, body: '{}' });
@@ -4066,7 +4256,9 @@ async function run() {
       && relayBad.status === 401 && relayOutside.status === 401 && /cfg\.allowWork === true/.test(aiNodeSrc) && /https:\/\/api\.anthropic\.com/.test(relaySrc) && /https:\/\/chatgpt\.com\/backend-api\/codex/.test(relaySrc)
       && /cap/.test(capErr) && !!ckCap.capped && /echo: after the cap/.test(texts(afterCap.events)) && /offline/.test(offErr2) && offProv.online === false,
       `pick ${pick.status}/${pickBad.status}/${pickNo.status} eff ${ckA.effectiveProvider}; info "${info1}"; run "${t1.slice(0, 200)}"; sess ${sess1 === sess2}; board ${boardOut}; pcA ${pcAOut.slice(0, 60)}; teammate "${pcUOut.slice(0, 120)}"; busy ${busyR} stop ${stoppedCode}; usage ${usageA2.of} ${JSON.stringify(usageA2.five_hour)}; relay bad ${relayBad.status} outside ${relayOutside.status}; cap "${capErr.slice(0, 80)}" ${!!ckCap.capped}; after ${/echo: after/.test(texts(afterCap.events))}; off "${offErr2.slice(0, 60)}" ${offProv.online}`);
+  });
 
+  await block('headroom', async () => {
     // R499 (5.36.0): Headroom between a relayed run and the relay. A stand-in Headroom on the configured address (it forwards
     // each call to its upstream, this hub's /llm-relay, as the real proxy does, and records what it saw); then it goes away.
     if (RUST_HUB) {
@@ -4095,24 +4287,28 @@ async function run() {
         && /relay=200:upstream ok/.test(directText) && !/Headroom/.test(directInfo),
         `listening ${listening}; via "${viaInfo}" ${(viaText.match(/relay=[^|]*/) || [''])[0]}; headroom saw ${JSON.stringify(hrSeen)}; refusals ${noTok.status}/${badTok.status}/${outside.status}; direct "${directInfo}" ${(directText.match(/relay=[^|]*/) || [''])[0]}`);
     } else skip('R499', 'Headroom on a relayed run', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('tool-output-shaping', async () => {
     if (RUST_HUB) await r740Check(A); else skip('R740', 'tool output shaped on the relay', 'the Rust hub\'s: --rust-hub runs it');
+  });
 
+  await block('usage-windows', async () => {
     // R147: a host's exact usage numbers (Anthropic's headers) are what people see, and a restart forgets nothing
     const uDir = fs.mkdtempSync(path.join(SCRATCH, 'usage-'));
     const mkUsage = () => require(path.join(BRIDGE, 'usage.js'))({ ROOT: uDir, config: {}, readJson: (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } }, writeJson: (f, v) => fs.writeFileSync(f, JSON.stringify(v)) });
     const u1 = mkUsage(), src = 'h:x/claude', in1h = Date.now() + 3600e3, in3d = Date.now() + 3 * 86400e3, acctU = { state: {} };
     u1.noteWindows(src, { five_hour: { utilization: 0.31, resetsAt: in1h, status: 'allowed' }, seven_day: { utilization: 0.64, resetsAt: in3d, status: 'allowed' } });
     u1.noteUsage(acctU, { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed_warning', resetsAt: Math.floor(in1h / 1000) } }, src); // Claude Code's event: no number
-    const st1 = u1.status(acctU, src);
+    const st1_143 = u1.status(acctU, src);
     await sleep(1300); // usage.json is written a second after a change
     const st2 = mkUsage().status(acctU, src); // a fresh start reads it back
     const nodesSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), serverSrc = fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8');
     check('R147', 'accurate 5h / 7d: the windows an AI host\'s Claude reports in Anthropic\'s usage headers (both 5h and 7d) reach /api/usage; Claude Code\'s events without a number never wipe them (only the status follows); they are kept in usage.json, so a restart shows them at once; a missing number is unknown, never 0 %; the team tools\' hub_status reads the windows of the AI the person uses',
       usageA2.seven_day && usageA2.seven_day.source === 'claude' && Math.abs(usageA2.seven_day.utilization - 0.37) < 0.01
-      && st1.five_hour.source === 'claude' && Math.abs(st1.five_hour.utilization - 0.31) < 0.001 && st1.five_hour.status === 'allowed_warning' && Math.abs(st1.seven_day.utilization - 0.64) < 0.001
+      && st1_143.five_hour.source === 'claude' && Math.abs(st1_143.five_hour.utilization - 0.31) < 0.001 && st1_143.five_hour.status === 'allowed_warning' && Math.abs(st1_143.seven_day.utilization - 0.64) < 0.001
       && Math.abs(st2.five_hour.utilization - 0.31) < 0.001 && Math.abs(st2.seven_day.utilization - 0.64) < 0.001 && st2.seven_day.resetsAt === in3d
       && /v == null \|\| v === '' \? NaN/.test(nodesSrc) && /onUsage: usage\.noteWindows, savedUsage: usage\.windows/.test(serverSrc) && /usageStatus: \(a\) => usage\.status\(a, usageSourceOf\(a\)\)/.test(serverSrc),
-      `api 7d ${JSON.stringify(usageA2.seven_day)}; unit ${JSON.stringify(st1.five_hour)} / ${JSON.stringify(st1.seven_day)}; after restart ${JSON.stringify(st2.five_hour)} / ${JSON.stringify(st2.seven_day)}`);
+      `api 7d ${JSON.stringify(usageA2.seven_day)}; unit ${JSON.stringify(st1_143.five_hour)} / ${JSON.stringify(st1_143.seven_day)}; after restart ${JSON.stringify(st2.five_hour)} / ${JSON.stringify(st2.seven_day)}`);
     // R710 (T-448): the weekly window's readings reach the window ledger too, named by window (live had none: Claude
     // Code names only the window that binds, and only the 5-hour one was written)
     if (RUST_HUB) {
@@ -4145,17 +4341,39 @@ async function run() {
     const rsRoutes550 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'unity_routes.rs'), 'utf8');
     check('R550', "the team chat's Unity is the team's go-between: her room instructions (JavaScript and Rust hub, local and Claude brain) tell her to do exactly what she is asked, never refuse, and send any picture or selfie asked for, here or in private messages (production bug 2026-11-10: she refused a badge selfie and posted a note to herself)",
       serverSrc.includes("You are the team's go-between: do exactly what they ask") && (rsRoutes550.match(/You are the team's go-between: do exactly what they ask/g) || []).length === 2, 'static check of both hubs');
+  });
 
+  await block('gateway-keys', async () => {
     if (RUST_HUB) await r560Check(); else skip('R560', 'the API gateway keys, routing and concurrency (T-369)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-anthropic', async () => {
     if (RUST_HUB) await r575Check(); else skip('R575', 'the API gateway passes Anthropic requests through raw (T-369, G2)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-openai', async () => {
     if (RUST_HUB) await r580Check(); else skip('R580', 'the API gateway passes OpenAI requests through raw and translates between the formats (T-369, G3)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('openrouter', async () => {
     if (RUST_HUB) await r591Check(); else skip('R591', 'OpenRouter as a provider (pairs, routing, the key never shown) and the month budget (T-370)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('browser-signin', async () => {
     await r600Check(); // R600-R605 (T-371): the browser sign-in for Jcode PGM (the hub flow with --rust-hub; the page's files always)
+  });
+  await block('own-openrouter-key', async () => {
     if (RUST_HUB) await r606Check(); else skip('R606', 'a person\'s own OpenRouter key next to the team\'s (T-372)', 'the Rust hub\'s: --rust-hub runs it')
+  });
+  await block('team-openrouter', async () => {
     if (RUST_HUB) await r647Check(); else for (const [id, l] of Object.entries(L647)) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('pgm-server', async () => {
     if (RUST_HUB) await r620Check(); else skip('R620', 'the hub side of the Jcode PGM Server: /__pgm/*, the /pgm/ forward, pgmServer in /api/check (T-376)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('pgm-sessions', async () => {
     if (RUST_HUB) await r627Check(); else skip('R627', 'Work on a PGM session goes through the Jcode PGM Server, and its sessions are in the list (T-376 stage 3)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-responses', async () => {
     if (RUST_HUB) await r586Check(); else skip('R586', 'the API gateway serves the Responses API (Codex) and shows each key\'s usage by day and model (T-369, G5)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('pictures', async () => {
     // R551-R553: pictures (write on them, real web images), the engine that starts itself, Unity on the desktop
     const N551 = (...p) => fs.readFileSync(path.join(MILLS, 'native', 'crates', ...p), 'utf8');
     const asrc551 = fs.readFileSync(path.join(BRIDGE, 'assistant.js'), 'utf8'), eng551 = fs.readFileSync(path.join(BRIDGE, 'image-engine.py'), 'utf8');
@@ -4176,7 +4394,9 @@ async function run() {
       clips553 && ['async fn companion(', '.transparent(true)', 'set_ignore_cursor_events(true)', '.parent(&main)', 'fn fit_companion', 'companion_arg(&args)', 'allow-companion'].every((x) => dm553.includes(x))
       && ["case 'walk_left'", "case 'sit'", "case 'come_here'", "T.event.listen('companion'"].every((x) => dj553.includes(x))
       && page553.includes("ev.type === 'companion'") && page553.includes("NATIVE.call('companion'") && asrc551.includes("tool('companion'"), 'static check of the desktop app, the page and the hubs');
+  });
 
+  await block('old-hosts', async () => {
     // R152: older AI hosts keep working, and hosts update themselves from the hub
     const oh = { 'X-VR-Host': 'old-node', 'X-VR-Host-Token': OLD_NODE_SECRET, 'Content-Type': 'application/json' };
     // a 2.x host: hello without caps, offering its Claude as "claude-cli"; it knows no login relays (404 "does not lend")
@@ -4231,7 +4451,9 @@ async function run() {
       && /CAPS = \['relay', 'update'\]/.test(nodeSrc152) && /cfg\.autoUpdate !== false/.test(nodeSrc152) && /t\.starts <= 3/.test(nodeSrc152) && /selftest\(UPD\.stage\)/.test(nodeSrc152) && /timingSafeEqual\(got, want\)/.test(nodeSrc152)
       && /if errorlevel 3 goto run/.test(bat) && /if errorlevel 4 goto crashed/.test(bat) && /3\) ;;/.test(nsh) && /sleep 10/.test(nsh),
       `old hello ${oldHello.status} probed "${probed}" old ${oldProv.remoteKind} new ${newProv.remoteKind}; not owner "${notOwnerErr.slice(0, 80)}"; manifest ${manR.status} sig ${sigOk} files ${(man.files || []).map((f) => f.name).join(',')}; file ${fileR.status} ok ${fileOk}; other ${notHost}/${sneaky} anon ${anon}; selftest ${selfT.status} "${String(selfT.stdout || selfT.stderr).trim().slice(0, 120)}"; self-update ${JSON.stringify(upd)}`);
+  });
 
+  await block('host-control', async () => {
     // R157: the heart & knife control app (bridge/vr-host.js) and what the host does for it
     {
       const vh = (dir, ...a) => spawnSync(process.execPath, [path.join(dir, 'vr-host.js'), ...a], { cwd: dir, encoding: 'utf8', timeout: 30000 });
@@ -4268,7 +4490,9 @@ async function run() {
         && /SEC\.engineGuard !== false/.test(host157) && /\/api\\\/\(delete\|pull\|push\|create\|copy\|blobs\)/.test(host157) && /\['service', 'sign-in', 'off'\]/.test(app157) && /\['service', 'user', 'off'\]/.test(app157) && /control\(HERE\)/.test(setup157),
         `status ${JSON.stringify({ c: stFile.connected, pid: stFile.pid })} out "${stOut.split('\n').slice(2, 6).join(' | ').slice(0, 200)}"; sets ${sets.map((r) => r.status).join('')} bad ${badN}/${badHub}/${badKey} mode ${mode.toString(8)}; pause ${pausedFile}/${resumed}; restart ${restartCode} back ${back1}; stop ${stopCode} back ${back2}; insecure ${refused.status}; group u ${seesU} a ${seesA}`);
     }
+  });
 
+  await block('api-through-host', async () => {
     // local models and the host's Claude through the API (bridge/openai.js → providers → the host)
     const keyR = await call('/api/apikey/rotate', A, {});
     const setLocal = await call('/api/apikey/settings', A, { provider: 'h:test-node/local', model: 'tiny-local' });
@@ -4282,17 +4506,21 @@ async function run() {
     const v1Codex = await fetch(H + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + keyR.data.key }, body: JSON.stringify({ model: 'gpt-test', messages: [{ role: 'user', content: 'codex r145' }] }) }).then((r) => r.json());
     const codexStream = await fetch(H + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + keyR.data.key }, body: JSON.stringify({ model: 'gpt-test', stream: true, messages: [{ role: 'user', content: 'codex stream r145' }] }) }).then((r) => r.text());
     const codexPieces = (codexStream.match(/"content":"[^"]+"/g) || []).length;
-    const streamed = v1LocalStream.split('\n').filter((l) => l.startsWith('data: {')).map((l) => { try { return ((JSON.parse(l.slice(6)).choices || [])[0] || {}).delta?.content || ''; } catch { return ''; } }).join('');
+    const streamed_143 = v1LocalStream.split('\n').filter((l) => l.startsWith('data: {')).map((l) => { try { return ((JSON.parse(l.slice(6)).choices || [])[0] || {}).delta?.content || ''; } catch { return ''; } }).join('');
     const streamPieces = (v1LocalStream.match(/"content":"[^"]+"/g) || []).length;
     const setOther = await call('/api/apikey/settings', U, { provider: 'h:test-node/local' }); // t-user is allowed; t-admin (the owner) sees it too
     const ownerSees = ((await call('/api/check', A)).data.providers || []).some((p) => p.id === 'h:test-node/local');
     await call('/api/apikey/revoke', A, {}); await call('/api/model', A, { provider: 'host', model: '' }); await call('/api/model', U, { provider: 'host', model: 'claude-opus-5-5' }); // back to what the restart check (R9) expects for t-user
     check('R145', 'the API through a host, streaming: its local model (OpenAI-compatible endpoint) answers plain and streamed piece by piece; its Claude login answers through the relay (Messages API, the Claude Code identity block first, the host\'s token only) plain and streamed; its ChatGPT / Codex login answers through the relay (Responses API, the host\'s token + account) plain and streamed; models listed; the owner and the allowed teammate may use them',
-      keyR.status === 200 && setLocal.status === 200 && (v1Models.data || []).some((m) => m.id === 'tiny-local') && /oai says: through the host r145/.test(((v1Local.choices || [])[0] || {}).message?.content || '') && /oai says: stream r145/.test(streamed) && streamPieces >= 3 && /\[DONE\]/.test(v1LocalStream)
+      keyR.status === 200 && setLocal.status === 200 && (v1Models.data || []).some((m) => m.id === 'tiny-local') && /oai says: through the host r145/.test(((v1Local.choices || [])[0] || {}).message?.content || '') && /oai says: stream r145/.test(streamed_143) && streamPieces >= 3 && /\[DONE\]/.test(v1LocalStream)
       && /upstream ok: sandbox r145 \[cc\]/.test(((v1Claude.choices || [])[0] || {}).message?.content || '') && /upstream/.test(v1ClaudeStream) && (v1ClaudeStream.match(/"content":"[^"]+"/g) || []).length >= 3
       && setCodex.status === 200 && /codex says: codex r145/.test(((v1Codex.choices || [])[0] || {}).message?.content || '') && codexPieces >= 3 && setOther.status === 200 && ownerSees === true,
       `models ${(v1Models.data || []).map((m) => m.id).join(',')}; local "${(((v1Local.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Local).slice(0, 80)}"; streamed ${streamPieces} pieces; claude "${((((v1Claude.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Claude).slice(0, 120)).slice(0, 120)}"; codex "${((((v1Codex.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Codex).slice(0, 120)).slice(0, 80)}" ${codexPieces} pieces`);
-  }
+  });
+  await block('native-launchers', async () => {
+  await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
+  });
+  await block('move-kit', async () => {
   // The move kit: everything a person runs on the server / the old host, checked for shape (they cannot run here).
   const dk = (f) => fs.readFileSync(path.join(MILLS, 'deploy', f), 'utf8');
   const setupSh = dk('setup-server.sh'), restoreSh = dk('restore-data.sh'), packCmd = dk('pack-data.cmd'), packSh = dk('pack-data.sh'), deployYml = fs.readFileSync(path.join(MILLS, '.forgejo', 'workflows', 'deploy.yml'), 'utf8');
@@ -4324,7 +4552,6 @@ async function run() {
     check('R743', 'the handoff to the server moves every data path deploy/pack-data packs (Rules, the hub signing key and the release key too), and nothing else',
       packList.length >= 20 && !missing.length && !extra.length, `pack-data ${packList.length} paths; handoff missing: ${missing.join(',') || '-'}; extra: ${extra.join(',') || '-'}`);
   }
-  if (!process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
   check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart starts the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
@@ -4344,6 +4571,8 @@ async function run() {
       exTools.includes('Bash') && !/^NoNewPrivileges=yes/m.test(hubUnit) && !/^NoNewPrivileges=yes/m.test(devUnit)
       && /id -u\)" = 0/.test(grant) && /visudo -cf/.test(grant) && /--scoped/.test(grant) && /"busy":true/.test(grant) && /install -m 0440/.test(grant),
       `example tools ${exTools.join(',')} · units ${/^NoNewPrivileges=yes/m.test(hubUnit)}/${/^NoNewPrivileges=yes/m.test(devUnit)} · script ${grant.length}b`);
+  });
+  await block('build-sweep', async () => {
     // R689 (5.83.1): the build law's sweep, run for real on a scratch kept folder (on the team's server, where it lives)
     const sweep = path.join(path.dirname(BUILD_ENV), 'build-sweep.sh');
     if (WIN || !fs.existsSync(sweep)) check('R689', 'a kept build folder is emptied on a new major version, kept on the same one, and nothing outside the kept folders is ever swept (not this server: no build-sweep.sh)', true, 'skipped');
@@ -4363,8 +4592,9 @@ async function run() {
       } finally { fs.rmSync(path.dirname(kept), { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
       check('R689', 'a kept build folder is emptied on a new major version (1.x → 2.x), kept as it is on the same major version, and the sweep refuses any folder outside the kept build folders', same && major && refused, d689);
     }
-  }
+  });
 
+  await block('downloads', async () => {
   // The Download panel (the native programs only, for people with an account; the Rust hub's alone since 4.0.0), and the
   // page served by the hub itself.
   {
@@ -4387,7 +4617,9 @@ async function run() {
       && !/data-settab="downloads"|data-setpane="downloads"|PROFILE\.tab\('downloads'\)/.test(html) && /<div id="downloads" class="modal" hidden>[\s\S]*?id="dlBody"[\s\S]*?id="appBox"/.test(html) && /function openDownloads\(\) \{\s*\$\('downloads'\)\.hidden = false;/.test(html),
       `anon ${anon.status} native ${anonNative.status} pub ${pubGone.join(',')} signed ${pubSigned}; list ${dl.status} ${items.map((x) => x.id + ':' + x.bytes).join(' ')}; old package ${unknown.status}; page served ${/'hub' === 'hub'/.test(page)}; menu order ${html.indexOf('data-downloads') < html.indexOf('id="goSettings"')}`);
   }
+  });
 
+  await block('handoff', async () => {
   { // The hand-off (bridge/handoff.js): the running hub packs its own data, pauses writes, and can turn this machine into an AI host.
     const hoJs = path.join(SB, 'handoff.js');
     const ho = (...a) => spawnSync(process.execPath, [hoJs, ...a], { cwd: SB, encoding: 'utf8' });
@@ -4435,7 +4667,9 @@ async function run() {
       && /^bridge\/\.handoff$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /^bridge\/\.maintenance$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
       `pack ${packed.status} ${tarNames.length} entries (${tarNames.slice(0, 4).join(', ')}…); maint ${maintOn} blocked ${blockedSend}/${blockedBoard}/${blockedLogin} read ${stillRead} chat ${stillChat}; undo ${undone.status} off ${maintOff} after ${afterUndo}; dry "${dry.stdout.split('\n')[0].slice(0, 60)}" nocfg ${noCfg.status}; run2 lock ${lockSeen} log "${run2Log.split('\n')[0].slice(0, 80)}"`);
   }
+  });
 
+  await block('dm-place', async () => {
   // R148: Direct messages are their own place in the chat, not part of a server
   {
     const gj = fs.readFileSync(path.join(MILLS, 'web', 'guilds.js'), 'utf8'), page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -4446,7 +4680,9 @@ async function run() {
       && /<div id="convList"><\/div><div id="grpList"><\/div><div id="keyList"><\/div>/.test(page) && /\$\('keyList'\)\.append\(det\)/.test(page) && /GUILDS\.isDmConv\(conv\) \? GUILDS\.DM/.test(page) && /data-server-badge/.test(page) && /const isDmConv = \(c\) => \/\^\(dm\|grp\):\//.test(gj),
       `rail dms ${railSrc.indexOf("'srv dms'")} servers ${railSrc.indexOf('for (const s of G.data.servers)')}; channels groups ${/G\.data\.groups/.test(chanSrc)}`);
   }
+  });
 
+  await block('page-update', async () => {
   // R156: the web page updates itself: every 5 minutes (and on every answer) it compares builds; it saves the session
   // and hard-reloads with every cache busted
   {
@@ -4477,6 +4713,8 @@ async function run() {
       && /if \(u\.searchParams\.has\('v'\)\) \{ u\.searchParams\.delete\('v'\); history\.replaceState\(/.test(page),
       hdrs173.join(' '));
   }
+  });
+  await block('rust-spec', async () => {
   // ---- the full-Rust hub spec (team note plans/full-rust-hub.md): what the hub SHOULD do, checked before it is built.
   // spec() = SPEC (not built yet) until it passes; then it is a plain check. R174 FR1 · R176 FR3 · R177 FR4 · R178 FR5 ·
   // R179 FR6 here; R175 FR2 after the restart (R9).
@@ -4493,6 +4731,8 @@ async function run() {
       && /a request failed inside the hub: GET \/__vr-test\/panic/.test(log174) && /VR_TEST_HOOKS/.test(mod174) && /^panic = "unwind"/m.test(cargo174),
       `panic ${pan.status} ${JSON.stringify(pan.j).slice(0, 80)} · in the gateway lock ${panLock.status} · status ${st174.status} pid ${pid0}→${st174.data.pid} · gateway ${gw174.status} · logged ${/failed inside the hub/.test(log174)} · unwind ${/^panic = "unwind"/m.test(cargo174)}`);
   } else skip('R174', 'FR1 a bad request never takes the Rust hub down', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('keep-builds', async () => {
   if (!WIN) { // R176 (FR3): kept builds per commit: native/keep-builds.sh keeps the current build + the 2 newest good ones
     const kb = path.join(MILLS, 'native', 'keep-builds.sh'), dist176 = path.join(SCRATCH, 'dist176');
     for (const c of ['c1', 'c2', 'c3', 'c4', 'c5']) { fs.mkdirSync(path.join(dist176, c), { recursive: true }); fs.writeFileSync(path.join(dist176, c, 'vr-hub'), c); }
@@ -4510,6 +4750,8 @@ async function run() {
       r176.status === 0 && left176.join(',') === 'c3,c4,c5' && cur176 === 'c5' && u176.status === 0 && top176 === 'c4' && cur176b === 'c4' && /use-build\.sh/.test(build176) && /VR_STAGE_ONLY/.test(build176) && /use-build\.sh/.test(ad176),
       `keep exit ${r176.status} ${String(r176.stderr || '').trim().slice(0, 100)} · left ${left176.join(',')} · current ${cur176 || 'none'} · use exit ${u176.status} ${String(u176.stderr || '').trim().slice(0, 100)} top-level now ${top176 || 'none'} current ${cur176b || 'none'} · build.sh uses ${/use-build\.sh/.test(build176)} · autodeploy restores ${/use-build\.sh/.test(ad176)}`);
   }
+  });
+  await block('deploy-snapshot', async () => {
   if (!WIN) { // R695 (5.86.1): the auto-deploy's data snapshot step, run as it is in deploy/autodeploy.sh with a stand-in tar
     const ad = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
     const step = ad.slice(ad.indexOf('# a snapshot of the data before anything changes'), ad.indexOf('ls -1t "$SNAP"/data-*.tar.gz'));
@@ -4524,6 +4766,8 @@ async function run() {
     check('R695', 'the auto-deploy\'s data snapshot counts as made when tar says a file changed while it was read (exit 1: the running hub writes chat and activity meanwhile) and is reported as failed only when tar really fails (exit 2): the step as it is in deploy/autodeploy.sh, with a stand-in tar',
       step.length > 100 && r.ok === '' && r.changed === '' && /data snapshot failed/.test(r.broken), JSON.stringify(r));
   }
+  });
+  await block('vr-run', async () => {
   if (!WIN) { // R177 (FR4): the Rust supervisor vr-run: crash-loop → the previous good build; a hang → killed, the previous good build; exit 75 → started again
     const native = path.join(MILLS, 'native'), home177 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
     const env177 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home177, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home177, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
@@ -4626,6 +4870,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       built177.status === 0 && r195.before === 'n1' && r195.backBefore && r195.after === 'n1 --alone' && !r195.backAfter && r195.back === 'n1' && r195.backBack,
       `before: ${r195.before}, JavaScript hub behind ${r195.backBefore} · after the restart: ${r195.after}, JavaScript hub behind ${r195.backAfter} · rolled back: ${r195.back || 'nobody'}, JavaScript hub behind ${r195.backBack}`);
   }
+  });
+  await block('fallback-fill', async () => {
   if (!WIN) { // R194: the chain fills up the way the auto-deploy runs it (5.13.3: no build was ever marked good, so every deploy deleted the previous builds)
     const dist194 = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-r194-')), nat194 = path.join(MILLS, 'native'), seen194 = [];
     for (const c of ['c1', 'c2', 'c3', 'c4']) { // one deploy each: staged, tried, marked good, put in service
@@ -4640,6 +4886,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen194.join(' / ') === 'c1 / c1,c2 / c1,c2,c3 / c2,c3,c4' && serves194 === 'c4' && /trial\.sh[^\n]*then sh '\$APP\/native\/mark-good\.sh'[^\n]*use-build\.sh/.test(ad194),
       `builds after each deploy: ${seen194.join(' / ')} · in service ${serves194}`);
   }
+  });
+  await block('presence', async () => {
   // ---- presence + activity (team note plans/presence.md, T-259) and multi-session Work (plans/multi-session.md, T-283):
   // written as spec() first, plain checks since the Rust hub built them (T-259 5.14.0, T-284 / T-285 5.15.0). New routes are the Rust hub's.
   if (RUST_HUB) { // R196: presence per device (most active wins) × working / accepting work, the label, override, text with expiry
@@ -4676,7 +4924,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R196', 'presence and activity (plans/presence.md): a person is as present as their most active device (one active + one idle → online, both idle → away, the last one gone → offline); a run of theirs makes them Working; the accept-work switch makes them Available for work (Working + available during a run); appear offline shows Offline to everyone (also in the old presence list) while they see their real presence, and it ends at its until; the custom text (profile.status) ends at its until; bad override / too-long text → 400; a change reaches pages through the room long poll (status, ver)',
       ok196, has196 ? `mixed ${l196(seen.mixed)} (${seen.mixed.devices} devices) · both idle ${l196(seen.bothIdle)} · one gone ${l196(seen.oneGone)} · run ${l196(seen.run)} · run+accept ${l196(seen.runAccept)} · accept ${l196(seen.accept)} · bad ${seen.badOverride}/${seen.badText} · appear offline: others ${l196(seen.off)} text "${seen.off.text || ''}", old list online ${seen.oldList.online}, self real ${seen.meReal} · room ver moved ${seen.verMoved} status ${seen.inRoom} · after until ${l196(seen.back)} text "${seen.back.text || ''}" · all gone ${l196(seen.allGone)}` : 'GET /api/presence does not exist yet');
   } else skip('R196', 'presence and activity (plans/presence.md)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('presence-page', async () => {
   if (RUST_HUB) await r488Check(); else skip('R488', 'the page shows everyone\'s status (web/presence.js, T-261)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('time-accounting', async () => {
   if (RUST_HUB) { // R205-R209: time accounting (plans/presence.md section 6, T-263); the scratch hub's config has presence.workGapMs = 1500
     const day205 = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
     const time205 = async (tok, q = '') => (await call(`/api/presence/time${q}`, tok)).data || {};
@@ -4716,6 +4968,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       typeof j209.activeMs === 'number' && typeof j209.awayMs === 'number' && typeof j209.aiMs === 'number' && typeof j209.agentMs === 'number' && Array.isArray(j209.spans) && typeof j209.updatedAt === 'number'
         && /inputSince && Date\.now\(\) - sentActive >= 60000/.test(page209) && /body\.active = true/.test(page209), `file ${fs.existsSync(f209)} keys ${Object.keys(j209).join(',')}`);
   } else for (const id of ['R205', 'R206', 'R207', 'R208', 'R209']) skip(id, 'time accounting and the activity log (plans/presence.md section 6)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('where-working', async () => {
   if (RUST_HUB) { // R230-R234: where a person works (T-260): project, branch, held task, from Work runs, the board and other sources
     const st230 = async (tok, u) => (((await call('/api/presence', tok)).data.people || []).find((p) => p.user === u)) || {};
     const wh230 = async (u = 'mills', tok = U) => (await st230(tok, u)).where;
@@ -4764,6 +5018,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       long && long.source.length <= 20 && /^[A-Za-z0-9_-]+$/.test(long.source) && long.project.length === 80 && long.branch === 'branch' && long.task.title.length === 160 && junk.every((r) => r.status === 200) && !afterJunk && /function whereText/.test(page234) && /' · on '/.test(page234),
       `source "${long && long.source}" project ${long && long.project.length} branch "${long && long.branch}" title ${long && long.task && long.task.title.length} · junk ${junk.map((r) => r.status)} · after ${JSON.stringify(afterJunk)}`);
   } else for (const id of ['R230', 'R231', 'R232', 'R233', 'R234']) skip(id, 'where a person works (T-260)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('ai-presence', async () => {
   if (RUST_HUB) { // R250-R254 (T-264): presence for AIs and tools: the full status in the team tools, notify_when_available / notify_list / notify_cancel, the status event. t-user's Claude (fake "NOTIFYTOOL") asks about mills (D)
     const keep250 = (tok, dev) => { let on = true; (async () => { let ver = -1; while (on) { const r = await call(`/api/room/messages?rev=0&wait=1&ver=${ver}&device=${dev}`, tok); if (r.status === 200 && r.data.ver !== undefined) ver = r.data.ver; else await sleep(300); } })(); return () => { on = false; }; };
     const stop250 = keep250(D, 'r250'); await sleep(400); await call('/api/presence', D, { device: 'r250', idle: false });
@@ -4843,6 +5099,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     await call('/api/presence/me', D, { override: 'auto', acceptingWork: false, text: '' });
     stop250(); await call('/api/presence', D, { device: 'r250', gone: true });
   } else for (const [id, l] of [['R250', 'the team tools carry the whole status'], ['R251', 'notify_when_available tells the asker'], ['R252', 'back / free / online waits'], ['R253', 'appear offline hides the change'], ['R254', 'notify tools: limits, cancel, privacy, the status event']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('agent-talk', async () => {
   // R480 to R484 (T-295 = T-294 · 1/6): agent-to-agent, spec() until T-296 … T-300 build it (team note plans/agent-talk.md
   // § 11). Each probes the routes of § 6 as the person; what is not there yet answers 404 and the check says SPEC.
   {
@@ -5064,6 +5322,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const k of kept480) await call('/api/work/current', k.tok, { session: k.sid, transcript: k.cur.transcript || [], archiveId: k.cur.archiveId || null, archiveTitle: k.cur.archiveTitle || null });
     } else { for (const id of Object.keys(L480)) skip(id, L480[id], 'the Rust hub\'s: --rust-hub runs it'); skip('R525', 'agent talk end to end (T-300, T-294\'s done-when list)', 'the Rust hub\'s: --rust-hub runs it'); }
   }
+  });
+  await block('start-work', async () => {
   if (RUST_HUB) { // R245-R249 (T-238 = T-193 · 1/4): one start-work flow; the fake Forgejo (this runner) answers as tuser-fj and takes pushes over smart HTTP
     const PR238 = path.join(SCRATCH, 'projects'), FR = (fakeForgejo.repos = fakeForgejo.repos || new Map()), gitq238 = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
     const cwd238 = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
@@ -5165,6 +5425,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /id="startPanel"/.test(html238) && /id="startProjects"/.test(html238) && /id="startUrl"/.test(html238) && /id="startRepoQ"/.test(html238) && /id="startNewName"/.test(html238) && /id="startNoneGo"/.test(html238) && /id="spNew"/.test(html238) && /\/api\/projects\/repos\?q=/.test(html238) && /\/api\/projects\/create/.test(html238) && /'session=' \+ encodeURIComponent\(SESSION\)/.test(html238),
       `unknown ${unk.status}/${unkNone.status} · hub project ${hubS.status} ${hubS.data.project} ${hubS.data.dir} · seen by another ${seenByA} · Forgejo calls "${repoCalls.slice(0, 160)}"`);
   } else for (const id of ['R245', 'R246', 'R247', 'R248', 'R249', 'R486']) skip(id, 'one start-work flow (T-238), deploy keys (T-249)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-archive', async () => {
   if (RUST_HUB) { // R487 (T-190): the board's archive, for people, for Claude, and still readable by the JavaScript hub
     const nb487 = await call('/api/board/new', A, { name: 'R487 Board' }), B487 = 'r487-board'; // its own board: "archive all done" touches nobody else's checks
     const mk = async (title, extra) => (await call('/api/board/create', A, { title, board: B487, ...extra })).data.task.id;
@@ -5203,6 +5465,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && jsGet.status === 200 && jsGet.body.task.status === 'done' && jsUpd.status === 200 && jsDisk.archivedAt > 0 && /from the JavaScript hub r487/.test(jsDisk.body || ''),
       `open ${openTry.status} · archive ${arch1.status} on board ${onView(view1, a1)} info ${JSON.stringify(view1.archive)} · found ${JSON.stringify(found1.tasks && found1.tasks.map((t) => t.id))} delete ${f1.deleteAt - f1.archivedAt} · restore ${rest.status} ${rest.data.task && rest.data.task.status} again ${restAgain.status} · all ${JSON.stringify(all.data).slice(0, 80)} · agent ${JSON.stringify(agent)} · mcp ${mcpList.filter((n) => /archiv|restore/.test(n))} · js ${jsGet.status}/${jsUpd.status} kept ${jsDisk.archivedAt}`);
   } else skip('R487', 'the board\'s archive (T-190)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-assess', async () => {
   if (RUST_HUB) { // R490 (T-280): the planner re-assesses the board, as proposals only
     const mk = async (title, extra) => (await call('/api/board/create', A, { title, ...extra })).data.task.id;
     const base = await mk('engine r490 groundwork'); await call('/api/board/complete', A, { id: base });
@@ -5219,6 +5483,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && !has('unblock', still) && !!has('unowned', lonely) && props.every((p) => p.reason) && before === after,
       `${props.length} proposals · unblock ${JSON.stringify(un).slice(0, 200)} · still ${!!has('unblock', still)} · unowned ${!!has('unowned', lonely)} · unchanged ${before === after} ${got.error || ''}`);
   } else skip('R490', 'the planner re-assesses the board (T-280)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('setup-dev', async () => {
   // R494 (T-323): deploy/setup-dev.sh installs the dev hub beside a live one (here a stand-in live base with a bare origin),
   // copying live's data but never its sign-in sessions, and never writing live's files except `pair`
   if (WIN) skip('R494', 'the dev hub install (deploy/setup-dev.sh)', 'a server script (sh): Linux only');
@@ -5261,6 +5527,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && fs.existsSync(path.join(app, 'bridge', '.restart')) && fs.existsSync(path.join(D, 'bridge', '.restart')),
       `install ${run1.status} ${(run1.stdout + run1.stderr).trim().split('\n').slice(-2).join(' / ')} · branch ${branch} · sessions copied ${has('bridge/front-sessions.json')} · cfg ${JSON.stringify(cfg).slice(0, 160)} · worktree live ${wtLive.status} ${wtLive.stdout.trim()}${wtLive.stderr.trim()} dev ${wtDev.status} ${wtDev.stdout.trim()}${wtDev.stderr.trim().split('\n').pop()} · again ${run2.status} kept ${kept} live unchanged ${liveSame} · pair ${pair.status} ${JSON.stringify(lc.sync)} ${JSON.stringify(dc.sync)} secret private ${secretMode}`);
   }
+  });
+  await block('multi-session', async () => {
   if (RUST_HUB) { // R197: many Work sessions per person: concurrent runs, each in its own worktree; states with their precedence; open / hide / folders / delete (force-stops)
     const ss197 = async () => (await call('/api/work/sessions', U)).data;
     const one197 = async (id) => ((await ss197()).sessions || []).find((s) => s.id === id) || {};
@@ -5309,6 +5577,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R197', 'many Work sessions per person (plans/multi-session.md): a new session in the background leaves the current one current; two sessions run at the same time (both "working", the counter says 2), each in its own worktree on its own work/<user>.<sid> branch, while a second message to the same session is still 409; opening another session is allowed while they run; a finished run is done-unseen until seen, which beats a draft; seen + draft → draft; no draft → ready; each session has its own conversation; closing hides (still listed, unhide brings it back); the person\'s own folders hold sessions and deleting one moves them out; delete force-stops a running session and removes it',
       ok197, has197 ? `a ${seen.a.state} b ${seen.b.state} counter ${seen.working} · same session again ${seen.again} · open while running ${seen.openBusy} (current ${seen.openedB}) · worktrees ${seen.cwdA || '?'} (${seen.brA || '?'}) vs ${seen.cwdB || '?'} (${seen.brB || '?'}) · after the run ${seen.aDone} · + draft ${seen.aDraftUnseen} · seen ${seen.aDraft} · no draft ${seen.aReady} · own conversation ${seen.aOwn} · hide ${seen.hidden} unhide ${seen.unhidden} · folder ${seen.inFolder} (seen by others ${seen.othersFolders}) folder deleted ${seen.folderGone} · delete while running ${seen.del} stopped ${seen.delStopped} gone ${seen.bGone}` : 'GET /api/work/sessions does not exist yet');
   } else skip('R197', 'many Work sessions per person (plans/multi-session.md)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('session-limits', async () => {
   if (RUST_HUB) { // R198: the limits: only working sessions count, 3 per provider on a host (5 per host) by default; over the limit → 429 with what limit
     const has198 = (await call('/api/work/sessions', U)).status === 200;
     const seen = {}; let ok198 = false;
@@ -5326,7 +5596,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R198', 'session limits (plans/multi-session.md § 6): with the defaults (5 per person per host, 3 per provider) a 4th working session on the same provider answers 429 (idle sessions cost nothing: the 4th exists, only its run is refused) with {error "… 3 of 3", limit {host, used, max, provider}}; /api/work/sessions counts what each host has running',
       ok198, has198 ? `4th run ${seen.status} "${seen.error}" limit ${JSON.stringify(seen.limit)} · perHost ${JSON.stringify(seen.perHost)}` : 'GET /api/work/sessions does not exist yet');
   } else skip('R198', 'session limits (plans/multi-session.md § 6)', 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r533')) await r533Check(); } else for (const id of Object.keys(L533)) skip(id, L533[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('delete-session', async () => {
+  if (RUST_HUB) { await r533Check(); } else for (const id of Object.keys(L533)) skip(id, L533[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
   // R533 to R537 (T-341 / T-342, plans/multi-session.md § 4a): every session, the first one too, can be deleted. An account of
   // its own (t-r533), so t-user's first session, which many checks use, stays as it is.
   // R637 to R640 (T-379): see L637
@@ -5499,18 +5772,43 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const id of Object.keys(L533)) check(id, L533[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen).slice(0, 400));
     }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r489')) await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  await block('session-list', async () => {
+  if (RUST_HUB) { await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('queue-panel', async () => {
   await r526Check();
+  });
+  await block('api-access-page', async () => {
   await r565Check(); // T-369 G4: Settings → API access page side (both modes)
+  });
+  await block('theme-menu', async () => {
   await r527ThemeCheck(); // T-291: the Theme menu on top (both modes)
-  if (!process.argv.includes('--only-r546')) await r546Check(); // T-318: Settings in groups, Find a setting, the ways back (both modes)
-  if (!process.argv.includes('--only-r528')) await r528r529Check();
-  if (RUST_HUB) { if (!process.argv.includes('--only-r532')) { await r532Check(); await r545Check(); } } else { skip('R532', R532_LABEL, 'the Rust hub\'s: --rust-hub runs it'); skip('R545', R545_LABEL, 'the Rust hub\'s: --rust-hub runs it'); }
-  if (!process.argv.includes('--only-r532')) await r532bCheck();
-  if (!process.argv.includes('--only-r530')) await r530Check(); // T-223 / T-224: R530 and R531 (node only: both modes)
-  if (RUST_HUB) { if (!process.argv.includes('--only-r491')) await r491Check(); } else { skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)'); skip('R667', 'the rules travel between live and dev', 'the Rust hub\'s: --rust-hub runs it (in R491\'s two hubs)'); }
-  if (!process.argv.includes('--only-r492')) await r492Check(); // T-326: the live gate (node only: both modes)
-  if (RUST_HUB) { if (!process.argv.includes('--only-r493')) await r493Check(); } else skip('R493', R493_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('settings-groups', async () => {
+  await r546Check(); // T-318: Settings in groups, Find a setting, the ways back (both modes)
+  });
+  await block('tool-calls-page', async () => {
+  await r528r529Check();
+  });
+  await block('agent-threads', async () => {
+  if (RUST_HUB) { await r532Check(); await r545Check(); } else { skip('R532', R532_LABEL, 'the Rust hub\'s: --rust-hub runs it'); skip('R545', R545_LABEL, 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('agent-threads-old-hub', async () => {
+  await r532bCheck();
+  });
+  await block('menus', async () => {
+  await r530Check(); // T-223 / T-224: R530 and R531 (node only: both modes)
+  });
+  await block('live-dev-sync', async () => {
+  if (RUST_HUB) { await r491Check(); } else { skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)'); skip('R667', 'the rules travel between live and dev', 'the Rust hub\'s: --rust-hub runs it (in R491\'s two hubs)'); }
+  });
+  await block('live-gate', async () => {
+  await r492Check(); // T-326: the live gate (node only: both modes)
+  });
+  await block('dev-hub', async () => {
+  if (RUST_HUB) { await r493Check(); } else skip('R493', R493_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('enhancer', async () => {
   if (RUST_HUB) { // R497 (5.35.0): the prompt enhancer, driven like the page drives it, against the fake Claude
     const seen = {};
     await chat(U, 'r497 earlier talk SECRETCTX497');
@@ -5555,8 +5853,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R510', 'the prompt enhancer gets the session\'s conversation to understand the draft: its first message and its newest turns (tools left out, older middle turns skipped and said so, about 12 000 characters at most) before the draft, marked as context only; with context: false it gets none',
       Object.values(seen.ctx).every(Boolean) && seen.off, JSON.stringify(seen));
   } else skip('R510', 'the prompt enhancer with the session\'s context', 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r614')) await r614Check(); } else for (const [n, what] of Object.entries(L614)) if (n !== 'R619') skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('transfer', async () => {
+  if (RUST_HUB) { await r614Check(); } else for (const [n, what] of Object.entries(L614)) if (n !== 'R619') skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('transfer-page', async () => {
   r619Check(); // T-375: the page's /transfer (static: both modes)
+  });
+  await block('security-log', async () => {
   // T-271: the security log (bridge/security/audit.jsonl, pgm-core-internal audit.rs): append-only, hash-chained, admins read it
   const AUDIT_FILE = path.join(SB, 'security', 'audit.jsonl');
   const loginFrom = (ip, body) => fetch(H + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
@@ -5633,6 +5937,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R524', 'admins see a read-only Security log next to Health (shield icon, newest first, whether the chain is intact or where it broke), loaded with the admin screen; the log\'s folder is gitignored data; the JavaScript hub has no such route and keeps answering [static: no browser in the suite]',
       Object.values(seen).every(Boolean), JSON.stringify(seen));
   }
+  });
+  await block('gpu-keepalive', async () => {
   { // R512 (5.43.0): the GPU is not held: the brain's keep_alive is short by default (both hubs), the app's tray frees it
     const rd = (p) => { try { return fs.readFileSync(path.join(MILLS, p), 'utf8'); } catch { return ''; } };
     const asJs = rd('bridge/assistant.js'), ub = rd('native/crates/pgm-ai-internal/src/unity_brain.rs'), gpu = rd('native/crates/vr-desktop/src/gpu.rs'), dm = rd('native/crates/vr-desktop/src/main.rs');
@@ -5647,6 +5953,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R512', 'the GPU is not held when nothing asks: Unity\'s local brain asks Ollama for a short keep_alive (assistant.brainKeepAlive, default 2 minutes, both hubs); the desktop app\'s tray frees the GPU (image engine /unload + every Ollama model keep_alive 0) and turns the image engine off (/shutdown) / on (engines-start.json), also as vr-desktop --gpu; its AI host switches find the installed host',
       Object.values(seen).every(Boolean), JSON.stringify(seen));
   }
+  });
+  await block('app-stays-signed-in', async () => {
   { // R511 (5.43.0): the desktop app stays signed in: the page approves a device sign-in for the app itself and keeps it (the app only)
     const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
     seen.page = {
@@ -5670,6 +5978,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R511', 'the desktop app stays signed in across restarts: after a password sign-in in the app the page approves a device sign-in for the app and keeps its token in the app only (never a browser); a start uses it; signing out revokes it; a 401 forgets it' + (RUST_HUB ? '' : ' (page only; the hub flow runs with --rust-hub)'),
       Object.values(seen.page).every(Boolean) && (!RUST_HUB || seen.hubOk), JSON.stringify(seen));
   }
+  });
+  await block('page-rail', async () => {
   { // R498 (5.35.0): the page: the DEV band drifts, Sessions is in the left rail, the sparkle (SVG) button sits under + in the composer with its switch in
     // Settings, and the genie (the page's own genieIn / genieOut, run with stand-in elements) hides only once the element is in its button
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sj = fs.readFileSync(path.join(MILLS, 'web', 'sessions.js'), 'utf8');
@@ -5697,6 +6007,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R498', 'the page: the DEV band\'s stripes drift left (one seamless tile a loop), the Sessions button is in the left rail (with its working count) and no longer in the header, the sparkle (prompt enhancer) button sits under + in the composer with its switch in Settings → App, and the genie pulls a hiding pane into its button and hides it only when it is there, bursts a showing one out of its button, and hides at once for reduced motion or a button that is not on screen; the sessions list uses it from its rail button',
       !!G && Object.entries(seen).every(([k, v]) => k === 'load' || v === true), JSON.stringify(seen));
   }
+  });
+  await block('header-buttons', async () => {
   { // R500 (5.37.0, T-330): fewer header buttons, one New session flow, the Commands panel. The page's own commandNeeds and SLASH
     // list run on their own (vm); the rest is the page's structure (there is no browser here).
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -5724,6 +6036,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R500', 'the Work page (T-330): the header has no New session, New chat, New planner session, Save session, project picker or Open folder any more; Open folder is in the Folder pane, a planner session starts from the New session panel, and the left rail has Commands: every command says what it does, /clear and /new ask first, /compact takes optional words for its summary ("remove everything about X, keep all about Y and Z"), /model offers a pick, /fix needs its words, /stop runs at once, and the asking is a modal of the page (no browser pop-up)',
       !!C && Object.entries(seen).every(([k, v]) => k === 'load' || v === true), JSON.stringify(seen));
   }
+  });
+  await block('run-journal', async () => {
   if (RUST_HUB) { // R501 (5.38.0, T-331 § 1): a session's runs are journalled as they stream, so a run that left the hub's memory
     // (here: a graceful restart) is shown again from where the page was, and a deleted session's journal goes with it
     const seen = {};
@@ -5759,6 +6073,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.run && seen.liveCount > 2 && seen.restarted && seen.back.run && seen.back.busy === false && seen.back.journal && seen.sameEvents && seen.fromMid && seen.otherCannot && seen.userLine && seen.noPcTool && seen.ownJournal && seen.del === 200 && seen.goneWithIt,
       JSON.stringify(seen));
   } else skip('R501', 'Work runs journalled, shown again after a restart', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('restart-waits', async () => {
   if (RUST_HUB) { // R712: a restart asked for while a Work run goes says what it waits for in /api/status, then happens
     const s712 = {};
     const idle = (await call('/api/status')).data; s712.idleNone = idle.restartPending === undefined;
@@ -5777,6 +6093,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && s712.answered && s712.restarted && s712.after === undefined,
       JSON.stringify(s712).slice(0, 500));
   } else skip('R712', 'a pending restart says what it waits for', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('observability', async () => {
   if (RUST_HUB) { // R502 (5.38.0, T-331 § 4): logs, metrics, traces, driven over HTTP
     const seen = {};
     const st = await fetch(H + '/api/status'); seen.requestId = /^[0-9a-f]{16}$/.test(st.headers.get('x-request-id') || '');
@@ -5806,6 +6124,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.logs.lines > 0 && !seen.logs.secretKeys && !seen.logs.workSecret && !seen.logs.nodeSecret && seen.logs.ignored,
       JSON.stringify(seen));
   } else skip('R502', 'logs, metrics, traces', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('search-index', async () => {
   if (RUST_HUB) { // R503 (5.39.0, T-331 § 3): searching Past sessions is a lookup in a word index, not a read of every saved session
     const seen = {}, ids = [];
     for (let i = 0; i < 6; i++) ids.push((await call('/api/archive/save', U, { title: 'r503 notes ' + i, transcript: [{ cls: 'me', text: 'r503 common words about the hub ' + i }, { cls: 'claude', text: i === 3 ? 'the zephyrine deployment needs a restart' : 'nothing special here' }] })).data.id);
@@ -5833,6 +6153,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.one.found && seen.one.opened === 1 && seen.one.snippet && seen.prefix && seen.all.n === 6 && seen.all.opened === 6 && seen.newFound && seen.deletedGone && seen.notMine && seen.notAnEntry && seen.indexFile && seen.rebuilt,
       JSON.stringify(seen));
   } else skip('R503', 'the Past sessions word index', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('code-find', async () => {
   if (RUST_HUB) { // R504 (5.39.0, T-331 § 3): code_find, as a run calls it (the fake Claude through its run's own team relay)
     const enc = (spec) => 'MACHTOOL=' + Buffer.from(JSON.stringify(spec)).toString('hex');
     const mach = (r) => { const l = texts(r.events).split('\n').find((x) => x.startsWith('MACH:')); try { return JSON.parse(l.slice(5)); } catch { return []; } };
@@ -5859,6 +6181,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.first.ok && seen.first.def && seen.first.limit && seen.first.indexed > 30 && seen.first.worktree && seen.fresh.ok && seen.fresh.found && seen.fresh.readNow === 1 && seen.gone && seen.empty && seen.clean && seen.indexFile && listed,
       JSON.stringify(seen));
   } else skip('R504', 'code_find', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('work-chunks', async () => {
   if (RUST_HUB) { // R505 (5.40.0): a long Work conversation loads in chunks: the newest ~10 000 characters first, older ones as asked
     const seen = {};
     const sid = (await call('/api/work/sessions/new', U, { project: 'VibeRoller' })).data.id;
@@ -5898,6 +6222,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.archive.saved && seen.archive.openN === 1 && seen.archive.openFrom === 61 && seen.archive.openTotal === 62 && seen.archiveWhole && seen.oldPage && seen.pageAsks,
       JSON.stringify(seen));
   } else skip('R505', 'the Work conversation in chunks', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('chat-chunks', async () => {
   if (RUST_HUB) { // R506 (5.41.0): the team chat loads per conversation: its newest ~10 000 characters and everything unread first,
     // older chunks as the person scrolls up (DMs, channels, groups and # Everyone alike: one rule)
     const seen = {}, b64 = (n) => crypto.randomBytes(n).toString('base64');
@@ -5939,6 +6265,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !seen.sendFailed && seen.first.ours === 15 && seen.first.older && seen.first.lastIsNewest && seen.history.chunks >= 3 && seen.history.all && seen.history.ordered && !seen.history.twice && seen.other === 404 && seen.bad === 404 && seen.oldWay === 200 && seen.pageAsks,
       JSON.stringify(seen) + ' seqs ' + Object.keys(bySeq).length);
   } else skip('R506', 'the team chat in chunks', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('away-badge', async () => {
   { // R507 (5.41.1): the hub being away is a badge at the top, never lines in the chat. The page's own badge code runs on a
     // stand-in page and clock (vm); the request helper is read for what it no longer writes into the chat.
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -5964,6 +6292,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R507', 'the hub being away never writes into the chat: a blip shorter than 4 s shows nothing (only the browser console logs it), a longer outage shows a "Reconnecting" badge at the top, "Back" when it answers again and then nothing, each outage logged with how long it took; the page updating itself is a short note in the same badge; the request helper writes no restarting / back lines into the chat any more',
       !!C && seen.blip && seen.outage && seen.back && seen.gone && seen.note && seen.noteGone && seen.notInChat, JSON.stringify(seen));
   }
+  });
+  await block('work-look', async () => {
   { // R508 (5.42.0, plans/visual-refresh.md): the Work conversation's refreshed look. [static] no browser runs in the suite, so
     // the stylesheet is read for what the look needs (screenshots were taken by hand with a headless Chrome when it was made)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -5981,6 +6311,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R508', 'the Work conversation reads like a document (plans/visual-refresh.md): one centred reading column, the assistant\'s answers without a bubble, serif headings in answers, quiet tool chips, the composer as a floating card, code blocks tinted from the theme (readable on light themes too), the person\'s bubble from the theme\'s colours only, and a Warm theme in the menu [static: no browser in the suite]',
       Object.values(seen).every(Boolean), JSON.stringify(seen));
   }
+  });
+  await block('theme-picker', async () => {
   { // R509 (5.42.1): the theme picker is a real dropdown that opens on top of everything. [static] no browser in the suite
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     const seen = {
@@ -5993,7 +6325,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R509', 'the theme picker is a real dropdown: the header button shows the current theme (swatch + name + caret) and says it opens a list; the list is a listbox of options that opens on top of everything (fixed, moved out of the header), works from the keyboard (arrows preview, Escape goes back) and the button follows every theme change [static: no browser in the suite]',
       Object.values(seen).every(Boolean), JSON.stringify(seen));
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r495')) await r495Check(); } else skip('R495', R495_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)');
+  });
+  await block('device-lock-sync', async () => {
+  if (RUST_HUB) { await r495Check(); } else skip('R495', R495_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)');
+  });
+  await block('settings-page', async () => {
   { // R642 (T-380): Settings is a page from the main menu and the modal from everywhere else, one Settings moved between the two
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), seen = {};
     // settingsAs, run on stand-ins: it moves the one #settings into the page's body or back beside the modals, and marks it
@@ -6021,6 +6357,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R642', 'Settings opens as its own page (← Menu, the whole page scrolls, the tabs stay on top and Save at the bottom, no Close) only from the main menu; Settings in Work, the chat app, a profile card or /settings is the modal; both are the same Settings (the one element moves between the page and the modal, so the options are always the same)',
       seen.moves === 'page+asPage page+asPage modal modal page+asPage' && seen.menuPage && seen.screen && seen.pageWaysOut && seen.pageScroll && !seen.err, JSON.stringify(seen));
   }
+  });
+  await block('menu-admin', async () => {
   { // R641 (T-379): the menu's Settings / Downloads beside My status; Site admin and AI Admin on the page; who sees what
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8');
     const sa = fs.readFileSync(path.join(MILLS, 'web', 'siteadmin.js'), 'utf8'), aa = fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8'), seen = {};
@@ -6073,6 +6411,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.siteCan === 'true/true false/false true/true false/false' && seen.screens && !seen.saErr && !seen.aaErr && !seen.scErr,
       JSON.stringify(seen));
   }
+  });
+  await block('settings-tabs', async () => {
   { // R635 (T-378): Settings in five tabs about your own account; Downloads a window of its own with Jcode PGM; Desktop Unity off by default
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), pjs = fs.readFileSync(path.join(MILLS, 'web', 'profile.js'), 'utf8');
     const duJs = fs.readFileSync(path.join(MILLS, 'web', 'deskunity.js'), 'utf8'), seen = {};
@@ -6123,6 +6463,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.offByDefault && seen.orderShow && seen.onWhenTurnedOn && seen.offAgain && seen.hint && !seen.duErr && !seen.planErr,
       JSON.stringify(seen));
   }
+  });
+  await block('main-menu', async () => {
   { // R634 (T-377): the main menu in four sections; Settings and Download inside one; "Also here" as buttons
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), seen = {};
     const menu = (page.match(/<div id="menu" hidden>[\s\S]*?\n<\/div>\n/) || [''])[0];
@@ -6148,6 +6490,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
   }
+  });
+  await block('blank-page-guard', async () => {
   { // R682 (5.82.6): every screen of the page is known to the "never a blank page" guard and to sign-out. The MCP screen
     // was in neither: on it the guard thought nothing was showing and put the sign-in box over it ("did not open: it took
     // too long"), and signing out left it showing under the sign-in box
@@ -6170,6 +6514,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       screens.length >= 12 && screens.includes('mcp') && !seen.blankOn.length && !seen.leftAfterSignOut.length && !seen.err,
       `screens ${seen.screens} · guard thinks nothing shows on: ${seen.blankOn.join(',') || 'none'} · left after sign-out: ${seen.leftAfterSignOut.join(',') || 'none'} ${seen.err || ''}`);
   }
+  });
+  await block('desktop-bridge', async () => {
   { // R613 (T-373): the hub page in Jcode PGM Desktop's VibeRoller window uses that app's own bridge (window.__PGM_DESKTOP__)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
     const line = (re) => (page.match(re) || [''])[0];
@@ -6185,7 +6531,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R613', 'in Jcode PGM Desktop\'s VibeRoller window the hub page finds the app\'s own bridge (window.__PGM_DESKTOP__ with exitToMenu; not a look-alike), shows an "Exit to menu" tile that calls it, and sends its notifications through it; in a browser or the Tauri app nothing changes',
       Object.values(seen).every(Boolean) && !withB.err, JSON.stringify({ ...seen, err: withB.err || '', calls }));
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r527')) await r527Check(); } else for (const id of Object.keys(L527)) skip(id, L527[id], 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own and a stand-in AI host)');
+  });
+  await block('dev-borrows-live', async () => {
+  if (RUST_HUB) { await r527Check(); } else for (const id of Object.keys(L527)) skip(id, L527[id], 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own and a stand-in AI host)');
+  });
+  await block('device-id', async () => {
   { // R496: the page keeps one device id for the live host and its dev host (portal.x and dev.portal.x), through a cookie on
     // the live host. The page's own deviceIdFor, run with a stand-in browser: one cookie jar for both hosts, a storage each.
     const page496 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -6218,6 +6568,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R496', 'one browser is one device on the live hub and its dev hub: a browser that signed in on portal.x brings the same device id to dev.portal.x (a cookie for portal.x, which dev.portal.x reads too), a browser that saw dev first keeps that id on live, live\'s own id always stays live\'s, a dev-only browser keeps its own, and other sites, IP addresses and localhost get no shared cookie',
       !!pick && seen.liveThenDev && seen.devFirstLiveAfter && seen.liveKeepsOwn && seen.devAlone && seen.otherSitesApart && seen.noCookieOnIpOrLocal && !!seen.cookieShape, JSON.stringify(seen));
   }
+  });
+  await block('tool-sessions', async () => {
   if (RUST_HUB) { // R285 to R289 (T-289): other tools (Jcode PGM) report their sessions; the person's list shows them as `external`
     const s285 = {}, now285 = Date.now();
     const rep = (tok, body) => call('/api/work/sessions/report', tok, body);
@@ -6263,6 +6615,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R289', 'T-289 the report changes nothing of the hub\'s own list: sessions, folders and counts.working / waiting are as before, and a page that ignores `external` sees the same shape',
       JSON.stringify((await ext(U)).sessions.map((x) => x.id)) === JSON.stringify(base.sessions.map((x) => x.id)) && typeof (g4.counts || {}).working === 'number' && (g4.counts || {}).working === (base.counts || {}).working && Array.isArray(g4.folders) && typeof g4.current === 'string', `sessions ${(g4.sessions || []).length} vs ${(base.sessions || []).length} · working ${(g4.counts || {}).working}`);
   } else for (const [id, what] of [['R285', 'external session report'], ['R286', 'report validation'], ['R287', 'reports per person'], ['R288', 'report expiry'], ['R289', 'report leaves the list alone']]) skip(id, 'T-289 ' + what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-tools', async () => {
   if (RUST_HUB) { // R300 to R304 (T-276, T-277, T-278): the planner's exact helpers as team tools: parse, existing, roles, owner, glossary
     const plan = async (calls) => { const r = await chat(U, 'NOTIFYTOOL ' + JSON.stringify(calls) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1]); } catch { return []; } };
     const excerpt = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-plan-internal', 'src', 'planner-example.md'), 'utf8');
@@ -6339,6 +6693,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     await call('/api/notes/delete', U, { path: 'plans/glossary.md' });
     for (const id of [pid304, nid304]) await call('/api/work/sessions/delete', U, { id });
   } else for (const [id, what] of [['R300', 'plan_parse'], ['R301', 'plan_existing'], ['R302', 'plan_roles'], ['R303', 'plan_owner'], ['R304', 'plan_glossary and the planner prompt']]) skip(id, 'T-276/277/278 ' + what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('local-ollama', async () => {
   { // R310 to R314 (T-208): the person's own local Ollama, found by the page (browser) or the desktop app, listed as "Local (this computer)"
     const page208 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), main208 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'main.rs'), 'utf8');
     const blk208 = fs.readFileSync(path.join(MILLS, 'web', 'localai.js'), 'utf8'); // T-209: the probe lives in the shared module, not in the page
@@ -6360,6 +6716,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R314', 'T-208 a person without a local Ollama sees nothing change: /api/check lists no provider for it (the page\'s probe adds nothing on the hub), and the default provider / model fields keep their shape',
       Array.isArray(ck208.providers) && !ck208.providers.some((p) => /local-ollama/.test(p.id || '')) && 'defaultProvider' in ck208 && Array.isArray(ck208.models), `providers ${(ck208.providers || []).length} · defaultProvider ${'defaultProvider' in ck208}`);
   }
+  });
+  await block('own-ai-signs', async () => {
   if (RUST_HUB) { // R315 (T-301): a person's own AI outside a Work run (Jcode PGM's planner) signs its board writes "<person> · Claude"
     const t315 = ((await call('/api/board/create', U, { title: 'agent write r315', status: 'todo', asAgent: true })).data || {}).task || {};
     const c315 = ((await call('/api/board/claim', U, { id: t315.id, asAgent: true })).data || {}).task || {};
@@ -6371,6 +6729,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // leave the board as it was: the planner checks after this one weigh owners by their open workload
     for (const t of [t315, p315]) if (t.id) { await call('/api/board/release', U, { id: t.id, asAgent: t === t315 }); await call('/api/board/delete', U, { id: t.id }); }
   } else skip('R315', 'asAgent board writes', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('link-machine', async () => {
   if (RUST_HUB) { // R325 and R326 (T-309): linking a machine by device code, its key, the owner's list, the admin's count, revoke, re-link
     const mc = async (method, p, tok, body) => { // (call() does GET and POST only)
       try { const r = await fetch(H + p, { method, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; } catch (e) { return { status: 0, data: { error: e.message } }; }
@@ -6490,9 +6850,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       if (created.password) await call('/api/admin/delete', A, { username: 't-r325' });
     }
   } else { skip('R325', 'linked machines: link by device code', 'the Rust hub\'s: --rust-hub runs it'); skip('R326', 'linked machines: revoke and re-link', 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('machine-scope', async () => {
   // R327 and R338 (T-310, linked machines 4/8): who may reach a linked machine, and compatibility. The hub half runs here (the Rust hub's);
   // the unit tests, the check calls and the JavaScript hub's half are in the cargo block further down (r327hub / r338hub carry the results).
-  let r327hub = null, r338hub = null;
+  r327hub = null, r338hub = null;
   if (RUST_HUB) {
     const mc = async (method, p, tok, body) => { try { const r = await fetch(H + p, { method, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; } catch (e) { return { status: 0, data: {} }; } };
     const hostHdr = (id, tok) => ({ 'Content-Type': 'application/json', 'X-VR-Host': id, 'X-VR-Host-Token': tok });
@@ -6610,6 +6972,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     r327hub = { ok: ['scope', 'watch', 'planner', 'behalf', 'own', 'behalfBrowser', 'away'].every((k) => o[k] === true), o, detail: d.join(' · ') };
     r338hub = { ok: ['own', 'hello', 'scopeDoc'].every((k) => o[k] === true), o, detail: d.join(' · ') };
   }
+  });
+  await block('re-containers', async () => {
   // R316 to R320 (T-303): RE containers, the manager of throw-away copies of the base image. A tiny local image (reTestSetup),
   // the real Podman; every container this block starts is removed again, whatever happens
   if (RE_T.ok) {
@@ -6701,6 +7065,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const left = ctrs(); if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
     }
   } else for (const id of ['R316', 'R317', 'R318', 'R319', 'R320']) skip(id, 'RE containers (T-303: cap of 3 + queue, put / exec / get, stop deletes everything, owner rules, restart adoption)', RE_T.why);
+  });
+  await block('rea-mcp', async () => {
   // R341 to R345 (T-254): REA's MCP tools inside a container, through three proxy tools (re_skill, re_tools, re_call). The test image
   // carries a fake MCP stdio server (native/crates/pgm-sandbox-internal/tests/fake-mcp.sh, plain sh) and a two-file skill folder,
   // and the hub's re.mcpCommand / re.skillDir point at them: the real 2.25 GB image is not needed
@@ -6774,8 +7140,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const left = ctrs(); if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
     }
   } else for (const id of ['R341', 'R342', 'R343', 'R344', 'R345']) skip(id, 'REA tools inside a container (T-254: re_tools, re_call, re_skill, owner only, closes on stop)', RE_T.why);
+  });
+  await block('mcp-connectors', async () => {
   if (RUST_HUB) await mcpConnectorChecks(U, A);
   else for (const id of ['R673', 'R674', 'R675', 'R676', 'R677', 'R678', 'R679']) skip(id, 'MCP connectors (T-412)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('rea-workflow', async () => {
   // R485 (T-255): a workflow's `rea` node is REA through the same RE containers as the re_* tools (no second way in): the
   // run starts its owner's copy, puts a file in, calls REA's tool, takes the file out, and the copy is gone afterwards
   const L485 = 'a workflow with a rea node runs a REA step as its owner: a copy of the RE image starts, the file goes in, REA\'s tool answers with the run\'s arguments, the file comes back out, and no container is left afterwards; the owner\'s RE list is empty again';
@@ -6800,6 +7170,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `save ${sv.status} publish ${pub.status} run ${go.status} → ${m.status} ${JSON.stringify(m.error || '')} · result ${result.slice(0, 160)} · file out ${JSON.stringify(outFile)} · containers ${before} → ${ctrs().length} · own copies left ${mine.length}`);
     for (const left of ctrs().slice(before)) podman(['rm', '-f', '-t', '0', left], RE_T.env);
   } else skip('R485', L485, RE_T.why);
+  });
+  await block('session-worktree', async () => {
   if (RUST_HUB && !WIN) { // R200: a session's worktree follows the worktree law (it builds on the person's work/<user>) and its work comes home
     const wt200 = path.join(SB, 'worktree.js'), own200 = path.join(SCRATCH, 'worktrees', 't-user');
     const run200 = (...args) => spawnSync(process.execPath, [wt200, ...args], { cwd: SB, encoding: 'utf8', timeout: 60000 });
@@ -6829,6 +7201,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R200', 'a session\'s own worktree follows the worktree law: worktree.js check --session says FRESH with its own commit not yet in work/<user>, STALE (exit 3) once the person\'s work/<user> moved on, update --session brings that in; the session menu\'s "Merge into my work" (/api/work/sessions/home) merges the session\'s commits into work/<user>',
       ok200, `commits: session ${seen.c1 || '?'}, own ${seen.c2 || '?'} · fresh ${seen.fresh} "${(seen.freshText || '').slice(0, 160)}" · stale ${seen.stale} "${(seen.staleText || '').slice(0, 120)}" · update ${seen.update} brought own ${seen.hasOwn} · after ${seen.after} · home ${seen.home} "${(seen.homeText || '').slice(0, 120)}" came ${seen.came}`);
   } else skip('R200', 'a session\'s worktree follows the worktree law', 'the Rust hub\'s (and not on Windows): --rust-hub runs it');
+  });
+  await block('git-glance', async () => {
   if (RUST_HUB) { // R225-R229: git at a glance on the Work page (T-240): the person's own worktree of the open session
     const own225 = path.join(SCRATCH, 'worktrees', 't-user');
     const gitq = (dir, ...args) => spawnSync('git', ['-c', 'user.name=r225', '-c', 'user.email=r225@test.invalid', ...args], { cwd: dir, encoding: 'utf8' });
@@ -6877,6 +7251,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       sc.status === 200 && sa.data.behind >= 1 && sa.data.ahead === 1 && su.status === 200 && sa2.data.behind === 0 && sa2.data.ahead >= 1 && sm.status === 200 && came && typeof pm.data.text === 'string' && /Merged|Nothing to merge|Not merged|CONFLICT|Forgejo|develop/.test(pm.data.text) && foreign === 404,
       `session commit ${sc.status} · behind/ahead ${sa.data.behind}/${sa.data.ahead} · update ${su.status} → ${sa2.data.behind}/${sa2.data.ahead} · merge ${sm.status} "${(sm.data.text || '').slice(0, 90)}" came ${came} · own merge ${pm.status} "${(pm.data.text || '').slice(0, 140)}" · other person on this session ${foreign}`);
   } else { for (const [id, what] of [['R225', 'git at a glance: status of the own / session worktree'], ['R226', 'git panel: stage / unstage'], ['R227', 'git panel: commit as the person'], ['R228', 'git panel: refused (409) while the session works'], ['R229', 'git panel: update / merge only through worktree.js']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('pc-tool-routing', async () => {
   if (RUST_HUB) { // R201: a PC tool call reaches the page of the session that asked, not another running session of the same person
     const b201 = (await call('/api/work/sessions/new', U, { title: 'r201', background: true })).data.id;
     let txt201 = '', slow201 = null;
@@ -6889,6 +7265,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R201', 'a PC tool call of a session\'s run reaches that session\'s page (its MCP relay names the session) while another session of the same person runs',
       /fake-listing: a\.txt/.test(txt201), `answer "${txt201.slice(0, 160)}"`);
   } else skip('R201', 'a PC tool call reaches the asking session', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('refused-tool-waits', async () => {
   if (RUST_HUB) { // R202 (T-288): a run that was refused a tool leaves its session waiting on its person (yellow) until they answer; presence counts working sessions
     const c202 = (await call('/api/work/sessions/new', U, { title: 'r202', background: true })).data.id;
     const one202 = async () => ((((await call('/api/work/sessions', U)).data.sessions) || []).find((x) => x.id === c202)) || {};
@@ -6904,6 +7282,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       /ev\.permission_denials/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8')) && seen.state === 'waiting' && seen.kind === 'permission' && seen.tools === 'Bash' && seen.count === 2 && seen.after === 'done-unseen' && seen.cleared,
       `after the refusal ${seen.state} (${seen.kind}: ${seen.tools}) · two running: workingSessions ${seen.count} · after answering ${seen.after}, cleared ${seen.cleared}`);
   } else skip('R202', 'a refused tool leaves the session waiting', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('share-session', async () => {
   if (RUST_HUB) { // R203: a share shows the session that is shared (not always the first one); sharing another moves it
     const c203 = (await call('/api/work/sessions/new', U, { title: 'r203', background: true })).data.id;
     const seen = {};
@@ -6919,6 +7299,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R203', 'a shared Work session shows the session that was shared (POST /api/work/share {session}): its lines reach the watchers, another session\'s do not; the watch answer names it',
       seen.share === c203 && seen.has && !seen.leak && seen.session === c203, `shared ${seen.share} · watcher sees it ${seen.has}, the first session\'s ${seen.leak} · watch names ${seen.session}`);
   } else skip('R203', 'a share shows the shared session', 'the Rust hub\'s: --rust-hub runs it');
+  });
   async function r280Check() { // R280-R284 (T-290 = T-282 · 8/8): several people, two native hosts, many sessions: limits, restarts, a share and an older page, in one run
     const until280 = async (fn, ms = 20000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { v = await fn(); if (v) return v; await sleep(100); } return v; };
     const list280 = async (tok) => (await call('/api/work/sessions', tok)).data || {};
@@ -7093,7 +7474,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !S.err && S.oldSees && S.oldAttach && S.oldBusy === 409 && S.states === 'working/working' && S.oldStop === 200 && S.oldStopped && S.otherLeft === 'working' && S.otherRan,
       `sees its own ${S.oldSees} · attach ${S.oldAttach} · second message ${S.oldBusy} · states ${S.states} · stop ${S.oldStop} ended without an answer ${S.oldStopped} · the other still ${S.otherLeft}, finished ${S.otherRan}${E}`);
   }
-  if (RUST_HUB && NATIVE_BIN.host) { if (!process.argv.includes('--only-r280')) await r280Check(); } else for (const [id, what] of [['R280', 'three people on two native hosts: caps and owners'], ['R281', 'a hub restart mid-run keeps every session'], ['R282', 'a host restart mid-run'], ['R283', 'a shared session across a restart'], ['R284', 'an older page next to the sessions']]) skip(id, what + ' (T-290)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+  await block('many-people', async () => {
+  if (RUST_HUB && NATIVE_BIN.host) { await r280Check(); } else for (const [id, what] of [['R280', 'three people on two native hosts: caps and owners'], ['R281', 'a hub restart mid-run keeps every session'], ['R282', 'a host restart mid-run'], ['R283', 'a shared session across a restart'], ['R284', 'an older page next to the sessions']]) skip(id, what + ' (T-290)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+  });
+  await block('ai-asks', async () => {
   if (RUST_HUB) { // R210-R214 (T-245 = T-195 · 1/4): the AI asks its person (team note plans/question-protocol.md); the fake Claude's "ASKTOOL" calls ask_user like the team MCP relay
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const sessionsOf = async () => ((await call('/api/work/sessions', U)).data.sessions) || [];
@@ -7152,6 +7536,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         !!q && seen.during === 'waiting' && seen.after !== 'waiting' && !seen.waiting && seen.open === 0 && seen.late === 404 && jsTools.includes('ask_user') && nativeTools.includes('ask_user') && /bridge_question/.test(page) && /\/api\/work\/answer/.test(page),
         `while open ${seen.during} · after the stop ${seen.after} waiting ${JSON.stringify(seen.waiting)} · open ${seen.open} · late answer ${seen.late} · js tool ${jsTools.includes('ask_user')} native tool ${nativeTools.includes('ask_user')}`); }
   } else for (const [id, l] of [['R210', 'a question series reaches the page and the answers come back'], ['R211', 'an unanswered question takes the recommended answers'], ['R212', 'a question is asked in the session that asked'], ['R213', 'a long question polls; activity restarts the timeout'], ['R214', 'a stopped run ends its question']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
   async function r660Check() { // R660-R666 (T-396): the team's rules and knowledge as hub data; the fake Claude's "RULETOOL" calls the rules tools like the team MCP relay
     const ruleRun = async (tok, spec, opts = {}) => { const r = await chat(tok, 'RULETOOL ' + JSON.stringify(spec), opts); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return { ...v, events: r.events }; };
     const rulesOf = async (tok, q = '') => (await call('/api/rules' + q, tok)).data || {};
@@ -7583,6 +7968,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
         `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
   }
+  await block('autodoc-wiring', async () => {
     // R758: [static] the auto-documentation's wiring: a live-only job, the merge's nudge, the eight projects, the run prompt
     { const src = (...p) => { try { return fs.readFileSync(path.join(MILLS, ...p), 'utf8'); } catch { return ''; } };
       const modRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'mod.rs'), docsRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'docs.rs'), workRs = src('native', 'crates', 'pgm-ai-internal', 'src', 'work.rs'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
@@ -7592,8 +7978,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         /DEV_JOBS: \[&str; \d+\] = \[[^\]]*"autodoc"/.test(modRs) && /allows\("autodoc"\)/.test(docsRs) && /function nudgeDocs/.test(wtSrc) && /'Docs', 'merged'/.test(wtSrc)
         && eight.every((p) => dflt.includes(`"${p}"`)) && /docs_gaps/.test(workRs),
         `job ${/"autodoc"/.test(modRs)} gate ${/allows\("autodoc"\)/.test(docsRs)} · nudge ${/function nudgeDocs/.test(wtSrc)} · default [${dflt}] · prompt ${/docs_gaps/.test(workRs)}`); }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('docs-wiki', async () => {
+  if (RUST_HUB) { await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('rules', async () => {
+  if (RUST_HUB) { await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('question-ui', async () => {
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const askOnce = async (msg, after) => { let q = null; const seen = {};
@@ -7632,6 +8024,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && /ask: \[0, 0\.95\]/.test(page) && /id="volAsk"/.test(page) && /id="setAskMin"/.test(page) && /When the AI asks/.test(page) && /User action required/.test(page) && /if \(dndOn\(\)\) return;\s*\n\s*if \(P\.sound\.on\) playTone\('ask'/.test(page) && /nativeNotify\('User action required', title\)/.test(page) && /now - lastPoke < 15000/.test(page),
         'page checked'); }
   } else for (const [id, l] of [['R240', 'the question settings are saved'], ['R241', 'a question waits the person\'s minutes'], ['R242', 'off = never; the tool\'s own timeout wins'], ['R243', 'activity restarts the wait'], ['R244', 'the question UI on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('project-index', async () => {
   if (RUST_HUB) { // R255-R259 (T-239): the person's project index, pin / hide, remove my worktree, admin delete (to the trash)
     const PR = path.join(SCRATCH, 'projects'), TRASH = path.join(PR, '_trash');
     const gg = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -7694,6 +8088,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R259', 'T-239 [static] Settings has a "My projects" section (id projBox) that lists the index from /api/projects/mine and offers Pin / Hide, Remove my worktree and (admins) Delete project, each destructive one asking twice, shows what the trash does, and lists the Forgejo repos only when asked',
       /id="projBox"/.test(page259) && /function renderMyProjects/.test(page259) && /\/api\/projects\/mine/.test(page259) && /\/api\/projects\/pin/.test(page259) && /\/api\/projects\/hide/.test(page259) && /\/api\/projects\/remove-worktree/.test(page259) && /\/api\/projects\/delete/.test(page259) && /Remove my worktree/.test(page259) && /Delete project/.test(page259) && /List my Forgejo repos/.test(page259) && /nothing is erased/.test(page259), 'page checked');
   } else for (const [id, l] of [['R255', 'the person\'s project index'], ['R256', 'pin and hide'], ['R257', 'remove my worktree'], ['R258', 'delete a project (admin, to the trash)'], ['R259', 'the My projects section on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-presence', async () => {
   if (RUST_HUB) { // R215 to R219 (T-262): presence on the task board. mills (D) holds claims; t-user (U) looks; T-Admin (A) makes tasks
     const find215 = async (tok, id) => ((await call('/api/board', tok)).data.tasks || []).find((t) => t.id === id) || {};
     const keep215 = (tok, dev) => { let on = true; (async () => { let ver = -1; while (on) { const r = await call(`/api/room/messages?rev=0&wait=1&ver=${ver}&device=${dev}`, tok); if (r.status === 200 && r.data.ver !== undefined) ver = r.data.ver; else await sleep(300); } })(); return () => { on = false; }; };
@@ -7746,6 +8142,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !!t215 && h(seen.gone).presence === 'offline' && seen.gone.holderOffline === true && h(seen.work).working === true && h(seen.work).label === 'Working' && !seen.work.holderOffline && !!seen.self.holder,
       `offline, idle: ${h(seen.gone).label} stale ${seen.gone && seen.gone.holderOffline} · running: ${h(seen.work).label} stale ${seen.work && seen.work.holderOffline}`);
   } else for (const [id, what] of [['R215', 'a card shows its holder\'s live status'], ['R216', 'a claim whose holder is offline is marked'], ['R217', 'the assign picker lists who is available'], ['R218', 'the board tools carry presence'], ['R219', 'a working holder is not a stale claim']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('device-code', async () => {
   if (RUST_HUB) { // R235 to R239 (T-236): device-code sign-in for tools (Jcode PGM): per-device tokens, approve / refuse / revoke
     const s235 = {};
     const start = async (extra) => (await call('/api/device/start', null, { client: 'jcodepgm', device: 'r235 laptop', ...(extra || {}) }));
@@ -7805,9 +8203,17 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R239', 'T-236 only a hash of a device token is kept (device-tokens.json holds neither the token nor the device code); [static] the page has the user-code box (approve) and the Signed-in devices list with Revoke',
       s.hashed && s.page, `hashed ${s.hashed} · page ${s.page}`);
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('releases', async () => {
   await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
+  });
+  await block('installs', async () => {
   await installChecks(U); // R720-R727: one-command installs and updates with a single-use install code
+  });
+  await block('pgm-setup', async () => {
   await setupChecks(U); // R770-R779: PGM Setup, the native installer (T-454), the real binary in text mode
+  });
+  await block('co-view', async () => {
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
@@ -7876,6 +8282,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       s298.leave.status === 200 && s298.afterLeave.viewers.length === 0 && s298.rejoin.status === 200 && s298.end.status === 200 && s298.uState.mine === null && (s298.uState.available || []).length === 0 && s298.uPost.status === 409 && s298.joinEnded.status === 404,
       `viewers after leave ${s298.afterLeave.viewers.length} · after end: mine ${JSON.stringify(s298.uState.mine)} listed ${(s298.uState.available || []).length} · post ${s298.uPost.status} · join ${s298.joinEnded.status}`);
   } else for (const [id, what] of [['R295', 'a sharer\'s views reach a viewer in order'], ['R296', 'a non-member cannot join'], ['R297', 'take-over moves the lead'], ['R298', 'stop ends a co-view'], ['R299', 'nothing a viewer could not read is carried']]) skip(id, what, '--rust-hub only');
+  });
+  await block('reopen-pref', async () => {
   { // R260 (T-241): "Reopen what I had open after a reload": a per-person pref, absent = on, kept with the other prefs; the page honours it
     const html260 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     const c0 = (await call('/api/check', U)).data || {};
@@ -7887,6 +8295,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       (c0.prefs || {}).reopen === undefined && off.status === 200 && (off.data.prefs || {}).reopen === false && (afterOff.prefs || {}).reopen === false && (kept.prefs || {}).reopen === false && (on.data.prefs || {}).reopen === true && page,
       `default ${(c0.prefs || {}).reopen} · off ${(off.data.prefs || {}).reopen} · kept ${(kept.prefs || {}).reopen} · on ${(on.data.prefs || {}).reopen} · page ${page}`);
   }
+  });
+  await block('download-platform', async () => {
   if (RUST_HUB) { // R261 (T-251): the Downloads list carries a `platform` hint from the User-Agent; the page puts the person's own platform first
     const ua = async (s) => ((await call('/api/downloads', U, undefined, { 'User-Agent': s })).data || {}).platform;
     const got = [await ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120'), await ua('Mozilla/5.0 (X11; Linux x86_64) Firefox/121'), await ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/605'), await ua('Mozilla/5.0 (Linux; Android 14) Chrome/120'), await ua('curl/8.0')];
@@ -7895,6 +8305,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R261', 'T-251 /api/downloads says which platform the asker\'s User-Agent names (windows, linux, mac, android; empty when it says nothing); [static] the Downloads panel shows the person\'s own platform first and the others under "Other platforms"',
       got.join(',') === 'windows,linux,mac,android,' && page, `hints ${JSON.stringify(got)} · page ${page}`);
   } else skip('R261', 'the Downloads platform hint and own-platform-first panel', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-mode', async () => {
   if (RUST_HUB) { // R265 to R269 (T-275): planner mode in Work: a session kind whose tools only plan, enforced by the tools and by the hub
     const probe = (sid, msg) => chat(U, msg, { session: sid }).then((r) => { const m = (texts(r.events).match(/PLANNER:(\{.*\})/) || [])[1]; try { return JSON.parse(m); } catch { return {}; } });
     const readNote = async (p) => (await call('/api/notes/read?path=' + encodeURIComponent(p), U)).data || {};
@@ -7929,6 +8341,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       /id="startPlannerGo"[^>]*>Start a planner session/.test(pg) && /id="plannerBadge"/.test(pg) && /id="leavePlanner"/.test(pg) && /mode: 'planner'/.test(pg) && /planSession/.test(pg), 'index.html');
     for (const x of ['planner-outside-r265.md', 'plans/planner-inside-r265.md', 'planner-tricky-r265.md']) await call('/api/notes/delete', U, { path: x });
   } else for (const [id, l] of [['R265', 'a planner session\'s run gets no Edit / Write and no pc server'], ['R266', 'a notes_write outside plans/ is refused for a planner session, inside works'], ['R267', 'a pc tool is refused for a planner session'], ['R268', 'a normal session is unchanged'], ['R269', 'the page has New planner session and the Planner badge']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-drafts', async () => {
   if (RUST_HUB) { // R305 to R309 (T-279 / T-281): a planner session drafts, the person approves, the HUB writes; the fake Claude's "PLANDRAFT" calls plan_draft through the team relay
     const planSid = (await call('/api/work/sessions/new', U, { title: 'r305 planner', background: true, mode: 'planner' })).data.id;
     const boardTasks = async () => (await call('/api/board', U)).data.tasks || [];
@@ -8015,6 +8429,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     for (const x of ['plans/plan-r305-original.md', 'plans/plan-r307-original.md', 'plans/plan-r307-plan.md']) await call('/api/notes/delete', U, { path: x });
     await call('/api/work/sessions/delete', U, { id: planSid });
   } else for (const [id, l] of [['R305', 'a planner session\'s direct task_create is refused'], ['R306', 'plan_draft makes the session waiting and shows the draft'], ['R307', 'approve some writes only those parents'], ['R308', 'approve all, blocked, changes, source appended'], ['R309', 'a change request, a reject, another person']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('cache-build', async () => {
   if (RUST_HUB) { // R199: an answer the browser may keep (Unity's pictures: private, max-age) never names the build. 2026-10-25 a page
     // showed a picture cached under 5.13.2 after 5.13.3 went live, read its X-VR-Version and said "5.13.2 is running"
     const img199 = path.join(SCRATCH, 'Images', 'room'); fs.mkdirSync(img199, { recursive: true });
@@ -8028,6 +8444,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `picture ${pic199 ? pic199.status : 'no answer'} cache "${hd(pic199, 'cache-control')}" build "${hd(pic199, 'x-vr-version')}" · /api/check build "${hd(chk199, 'x-vr-version')}" · page checks ${/cacheable\(res\)/.test(page199)}`);
     fs.rmSync(path.join(img199, 'r199-test.png'), { force: true });
   } else skip('R199', 'a cacheable answer does not name the build', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('trial-deploy', async () => {
   if (RUST_HUB && !WIN) { // R178 (FR5): deploy/trial.sh tries a build on a side port against a copy of the data before it is swapped in
     const tr = path.join(MILLS, 'deploy', 'trial.sh');
     const before178 = fs.readdirSync(require('os').tmpdir()).filter((d) => /^vr-trial-/.test(d)).length;
@@ -8039,7 +8457,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       ok178.status === 0 && bad178.status === 1 && badMs < 35000 && left178 <= 0 && /trial\.sh/.test(ad178) && /VR_STAGE_ONLY=1/.test(ad178),
       `good build exit ${ok178.status} ${String(ok178.stdout || ok178.stderr || '').trim().split('\n').pop().slice(0, 120)} · /bin/false exit ${bad178.status} in ${badMs} ms · copies left ${Math.max(0, left178)} · autodeploy runs it ${/trial\.sh/.test(ad178)}`);
   }
+  });
 
+  await block('app-updates', async () => {
   // R155: updates need an account too (4.0.0): the desktop app updates itself with the session its hub page hands it
   {
     const target = WIN ? 'x86_64-pc-windows-gnu' : 'x86_64-unknown-linux-gnu';
@@ -8056,7 +8476,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /NATIVE\.call\('set_session', \{ token \}\)/.test(html) && /NATIVE\.call\('set_session', \{ token: '' \}\)/.test(html),
       `anon release ${anonRel} file ${anonFile}; signed ${signedRel}`);
   }
+  });
 
+  await block('auto-deploy', async () => {
   // R149: the server's auto-deploy restarts the hub only for a really new main (production bug 2026-10-19: commits made
   // on the server and not on Forgejo made it "deploy" the same commit every minute, and every AI host lost its line)
   {
@@ -8083,7 +8505,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       /git merge-base --is-ancestor "\$REMOTE" "\$LOCAL" && exit 0/.test(ad) && (!runnable || (ahead === '0 restart false' && fresh === '0 restart true')),
       `${runnable ? '' : 'sh not available, source check only; '}ahead → ${ahead}; new main → ${fresh}`);
   }
+  });
 
+  await block('deploy-rollback', async () => {
   // R151: a deploy that does not come up rolls itself back; the data is snapshotted first and never touched
   {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-rollback-')), g = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
@@ -8137,7 +8561,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /VR_AUTODEPLOY_COPY=1 exec sh/.test(ad) && /commit: RUNNING_COMMIT/.test(srv151) && /\.rolled-back/.test(srv151) && /process\.on\('uncaughtException'/.test(srv151),
       runnable ? JSON.stringify(out) : 'sh / curl not available: source checks only');
   }
+  });
 
+  await block('deploy-waits', async () => {
   // R711: a deploy whose restart waits for long runs says so in the auto-deploy log every 10 minutes, with how long and
   // for how many runs (the hub's /api/status restartPending); the restart itself is never forced
   {
@@ -8170,7 +8596,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       JSON.stringify(out).slice(0, 600));
     else skip('R711', 'the auto-deploy log says what a pending restart waits for', 'needs sh and curl (not on Windows)');
   }
+  });
 
+  await block('server-owners', async () => {
   // Host-set owners + co-owners (bridge/server-owners.json), applied once at start; the Mills server's named owner.
   const seedV = (await gq(U)).servers || [], seedS = seedV.find((s) => s.id === 'seedtest') || {}, millsS = seedV.find((s) => s.id === 'mills') || {};
   const seedCo = (seedS.roles || []).find((r) => r.builtin === 'coowner') || {};
@@ -8186,7 +8614,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seedOwnerOk && seedApplied && seedAudit && coCanEdit.status === 200 && coCannotDelete.status === 400 && millsOwnerShown
     && /db\.seeds\[id\] === key/.test(gu34) && /if \(s\.everyone\) return; \/\/ the VibeRoller server is everyone's/.test(gs34) && /^bridge\/server-owners\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `seedtest owner ${seedS.owner} co ${JSON.stringify((seedS.memberRoles || {})['t-user'])}, applied ${seedApplied}, audit ${seedAudit}, co edit ${coCanEdit.status} delete ${coCannotDelete.status}, mills owner "${millsS.owner}"`);
+  });
 
+  await block('shared-work', async () => {
   // Shared Work sessions: watch-only windows with live typing / queue, summaries as context
   const shA = await call('/api/work/share', A, { conv: 'room', transcript: [{ cls: 'me', text: 'seed-hello-r58' }, { cls: 'claude', text: 'seed-reply-r58' }] });
   const shareListU = (await call('/api/room/messages?rev=0', U)).data.shares || [], shareListA = (await call('/api/room/messages?rev=0', A)).data.shares || [];
@@ -8213,6 +8643,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     && seedOk && liveRun && waited58 >= 500 && ranA.status === 200 && wa3.live && wa3.live.typing === 'typing-r58' && (wa3.live.queue || [])[0] === 'queued-r58'
     && texts(ctxRun.events).includes('CTX-SUMMARY-R58') && !ctxMirrored && dmShare.status === 400 && !dmD.stopped && !dmU.stopped && selfWatch.stopped === true && afterStop.stopped === true,
     `seed ${seedOk}, live ${liveRun} (${waited58} ms), per-person share ${dmShare.status}, D watches ${!dmD.stopped}, U watches ${!dmU.stopped}`);
+  });
+  await block('page-static-3', async () => {
   check('R58b', '[static] share button (Share with everyone / Stop sharing, no per-person choice), Join work banner, watch-only windows with live typing + queue, summaries in Work messages',
     /id="shareBtn"/.test(html) && !/id="shareSel"/.test(html) && /'Stop sharing' : 'Share with everyone'/.test(html) && /const conv = myShare \? '' : 'room'/.test(html) && /id="shareBanner"/.test(html) && /function openWatch\(/.test(html) && /\/api\/work\/watch\?user=/.test(html)
     && /function watchContext\(/.test(html) && /context \? \{ context \} : \{\}/.test(html) && /\/api\/work\/live/.test(html));
@@ -8230,14 +8662,16 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     && /new RTCPeerConnection/.test(html) && /setCodecPreferences/.test(html) && /'video\/VP9', 'video\/AV1'/.test(html) && /useinbandfec=1/.test(html)
     && /noiseSuppression: a\.noise/.test(html) && /audio: audioConstraints\(\)/.test(html) && /<use href="#i-camera"\/><\/svg>Camera off<\/button>/.test(html) && /const SNAPS = /.test(html)
     && /crypto\.subtle\.encrypt\(\{ name: 'AES-GCM', iv \}, k, enc\.encode\(JSON\.stringify\(\{ conv: call\.conv/.test(html), ids48.filter((id) => !html.includes(`id="${id}"`)).join(', '));
+  });
 
-  { // Unity section (assistant): own block so its names never clash with other checks
-  async function uchat(tok, message, client = { tz: 'Asia/Tokyo', locale: 'en-US' }) {
+   // Unity section (assistant): own block so its names never clash with other checks
+  await block('unity', async () => {
+  uchat = async function uchat(tok, message, client = { tz: 'Asia/Tokyo', locale: 'en-US' }) {
     const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ message, client }) });
     if (r.status !== 200) return { status: r.status, events: [] };
     const events = (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     return { status: 200, events, final: (events.find((e) => e.type === 'final') || {}).text || '', err: (events.find((e) => e.type === 'error') || {}).text || '' };
-  }
+  };
   const us = (await call('/api/assistant/state', U)).data;
   check('R61', 'Unity section state: local brain default and loaded, Claude models offered', us.brain === 'local' && us.local && us.local.model === true && us.brains.some((b) => b.id === 'local') && us.brains.some((b) => b.id === 'claude-opus-5-5'), JSON.stringify(us.local || us));
   // R473 (T-293): the brain is not on the host's Ollama: Unity answers on a stand-in chat model (never the embedder) and
@@ -8287,7 +8721,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `stand-in: "${sm.final || sm.err}" state ${JSON.stringify(st473)}; back: "${back.final || back.err}" ${JSON.stringify(st473b)}; page ${page473}; two hosts: ${pref}${why473 ? ' (' + why473 + ')' : ''}; log ${nbLog.split('\n').filter((l) => /Modelfile|Ollama/.test(l)).join(' | ').slice(0, 300)}`);
   } else skip('R473', L473, 'the Rust hub\'s Unity: --rust-hub runs it');
   const ua0 = ((await call('/api/usage', U)).data.answers || {});
-  const t1 = await uchat(U, 'TASK buy regress milk');
+  const t1_61 = await uchat(U, 'TASK buy regress milk');
   const ua1 = ((await call('/api/usage', U)).data.answers || {});
   if (RUST_HUB) { // R186: Unity's local-brain answer (three model rounds: the tool call, the spoken line, the closing text) is one turn in the ledger under `ollama`
     const o0 = (ua0.by && ua0.by.ollama) || {}, o1 = (ua1.by && ua1.by.ollama) || {};
@@ -8295,16 +8729,16 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       (o1.turns || 0) - (o0.turns || 0) === 1 && (o1.input || 0) - (o0.input || 0) === 300 && (o1.output || 0) - (o0.output || 0) === 30 && (o1.cached || 0) === (o0.cached || 0), `ollama ${JSON.stringify(o0)} -> ${JSON.stringify(o1)}`);
   } else skip('R186', 'Unity answers through the usage ledger', 'the Rust hub\'s: --rust-hub runs it');
   const dataU = (await call('/api/assistant/data', U)).data, dataA = (await call('/api/assistant/data', A)).data;
-  const said = t1.events.find((e) => e.type === 'say');
-  check('R62', 'local brain: tool call adds a task for that person only; reply spoken via say; name + their time zone in the prompt', t1.events.some((e) => e.type === 'tool' && e.name === 'add_task')
-    && (dataU.tasks || []).some((t) => t.title === 'buy regress milk') && !(dataA.tasks || []).length && !!said && /sys-has-name=true tz=Asia\/Tokyo/.test(t1.final), t1.err || t1.final);
-  const tid = ((dataU.tasks || [])[0] || {}).id;
-  const t2 = await uchat(U, 'DELETE ' + tid);
-  const waiting = (await call('/api/assistant/state', U)).data.pending;
-  const stillThere = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid);
-  const ans = await call('/api/assistant/answer', U, { yes: true });
-  const gone = !((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid);
-  check('R63', 'destructive tool waits for Yes: confirm event, nothing deleted until the answer', t2.events.some((e) => e.type === 'confirm') && waiting && waiting.tool === 'delete_task' && stillThere && ans.data.ok && gone);
+  const said = t1_61.events.find((e) => e.type === 'say');
+  check('R62', 'local brain: tool call adds a task for that person only; reply spoken via say; name + their time zone in the prompt', t1_61.events.some((e) => e.type === 'tool' && e.name === 'add_task')
+    && (dataU.tasks || []).some((t) => t.title === 'buy regress milk') && !(dataA.tasks || []).length && !!said && /sys-has-name=true tz=Asia\/Tokyo/.test(t1_61.final), t1_61.err || t1_61.final);
+  const tid_61 = ((dataU.tasks || [])[0] || {}).id;
+  const t2 = await uchat(U, 'DELETE ' + tid_61);
+  const waiting_61 = (await call('/api/assistant/state', U)).data.pending;
+  const stillThere = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid_61);
+  const ans_61 = await call('/api/assistant/answer', U, { yes: true });
+  const gone_61 = !((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid_61);
+  check('R63', 'destructive tool waits for Yes: confirm event, nothing deleted until the answer', t2.events.some((e) => e.type === 'confirm') && waiting_61 && waiting_61.tool === 'delete_task' && stillThere && ans_61.data.ok && gone_61);
   const t3 = await uchat(U, 'TIME please', { tz: 'America/Chicago', locale: 'en-US' });
   const timeRes = (t3.events.find((e) => e.type === 'tool_result' && e.name === 'get_time') || {}).result || {};
   check('R64', "get_time answers in the person's own time zone (from their browser)", timeRes.timezone === 'America/Chicago' && /\d/.test(timeRes.now || ''));
@@ -8318,7 +8752,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const viaClaude = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.title === 'from claude brain');
   await call('/api/assistant/brain', U, { brain: 'local' });
   check('R66', 'brain dropdown: unknown → 400; Claude brain uses the same tools through the relay', badBrain.status === 400 && toClaude.status === 200 && t4.status === 200 && viaClaude, t4.err);
-  const look = (readJson(path.join(BRIDGE, 'config.json'), {}).assistant || {}).selfieLook || '';
+  look = (readJson(path.join(BRIDGE, 'config.json'), {}).assistant || {}).selfieLook || '';
   const sf = await uchat(U, 'SELFIE now');
   const imgEv = sf.events.find((e) => e.type === 'image');
   const ownImg = imgEv ? await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(imgEv.ref), { headers: { Authorization: 'Bearer ' + U } }) : null;
@@ -8359,9 +8793,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const upOther = up.data.ref ? (await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(up.data.ref), { headers: { Authorization: 'Bearer ' + A } })).status : 0;
   check('R76', 'photo upload (webcam / file): stored as that person\'s private picture; non-images refused', /^t-user\/[a-z0-9-]+$/.test(up.data.ref || '') && upBad.status === 400 && upOther === 404, JSON.stringify(up.data));
   fakeSawPhoto = false;
-  const ed = await (async () => { const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'EDITME please', photo: up.data.ref, client: { tz: 'UTC' } }) }); return (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); })();
+  const ed_61 = await (async () => { const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'EDITME please', photo: up.data.ref, client: { tz: 'UTC' } }) }); return (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); })();
   const e1 = fakeEdits.find((e) => e.route === '/img2img') || {};
-  const edFinal = ed.find((e) => e.type === 'final') || {};
+  const edFinal = ed_61.find((e) => e.type === 'final') || {};
   check('R77', 'sent photo: the brain sees it (vision) and edit_image works from it, keeping the face; result attached', fakeSawPhoto && e1.prompt === 'regress edit scene' && e1.face === true
     && e1.image === dot.split(',')[1] && (edFinal.images || []).length === 1, JSON.stringify({ fakeSawPhoto, face: e1.face, images: edFinal.images }));
   await uchat(U, 'PAINTME now');
@@ -8372,13 +8806,13 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const ws = toolRes(await uchat(U, 'SEARCHME'), 'web_search');
   check('R80', 'web_search: results with the real address unwrapped, title and snippet as text', (ws.results || [])[0] && ws.results[0].url === 'https://example.org/regress' && ws.results[0].title === 'Regress result' && ws.results[0].snippet === 'snippet & more', JSON.stringify(ws).slice(0, 150));
   const gf = await uchat(U, 'GIFME send me a gif'), gfFind = toolRes(gf, 'find_gif'), gfPost = toolRes(gf, 'post_gif'), gfFinal = gf.events.find((e) => e.type === 'final') || {};
-  const gq = fakeGifQueries[0] || {}, asrc = fs.readFileSync(path.join(BRIDGE, 'assistant.js'), 'utf8');
+  const gq_61 = fakeGifQueries[0] || {}, asrc = fs.readFileSync(path.join(BRIDGE, 'assistant.js'), 'utf8');
   check('R548', 'GIFs and emojis: find_gif searches Bing Images with the animated-GIF filter (keyless) and lists the candidates by number (titles unescaped); post_gif downloads only from public addresses (a private one is refused, nothing attached) and must really be a GIF; a vision brain sees the first frames of the candidates; "send me a gif" never falls back to a selfie; her prompt invites emojis and GIFs; her voice skips emojis; GIFs are served as image/gif',
-    gfFind.ok === true && (gfFind.candidates || []).length === 2 && gfFind.candidates[0].title === 'Eye & roll' && gfFind.candidates[1].n === 2 && gq.q === 'eye roll' && /animatedgif/.test(gq.qft || '') && gq.first === '1'
+    gfFind.ok === true && (gfFind.candidates || []).length === 2 && gfFind.candidates[0].title === 'Eye & roll' && gfFind.candidates[1].n === 2 && gq_61.q === 'eye roll' && /animatedgif/.test(gq_61.qft || '') && gq_61.first === '1'
       && gfPost.ok === false && /private network|port is not allowed/.test(gfPost.error || '') && !(gfFinal.images || []).length
       && ["images: look.map((x) => x.b)", "vision: (r.capabilities || []).includes('vision')", '!/gif/i.test(text)', 'use emojis whenever you feel like it, and post GIFs',
         'Extended_Pictographic', "=== 'GIF8' ? 'image/gif'", 'g.isGif ? !isGif : !isPic'].every((s) => asrc.includes(s)),
-    `find ${JSON.stringify(gfFind).slice(0, 200)}; post ${JSON.stringify(gfPost)}; q ${JSON.stringify(gq)}; images ${JSON.stringify(gfFinal.images)}`);
+    `find ${JSON.stringify(gfFind).slice(0, 200)}; post ${JSON.stringify(gfPost)}; q ${JSON.stringify(gq_61)}; images ${JSON.stringify(gfFinal.images)}`);
   const pl = await uchat(U, 'PLAYME');
   const plr = toolRes(pl, 'play_youtube'), plf = pl.events.find((e) => e.type === 'final') || {};
   check('R81', 'play_youtube: finds the video and attaches the player to the reply', plr.video === 'abcdefghijk' && plr.playing === 'Regress Song' && (plf.media || []).includes('abcdefghijk'));
@@ -8410,9 +8844,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const pyRes = (pyEv.find((e) => e.type === 'tool_result' && e.name === 'run_code') || {}).result || {};
   const stray = await call('/api/assistant/pc-result', A, { id: 'nope', ok: true, result: 'x' });
   check('R85', "run_code runs in the person's browser sandbox (not on the host); stray answers refused", pyRes.ok && pyRes.result === '42' && stray.status === 404, JSON.stringify(pyRes));
-  const dl = await uchatLive(U, 'DELME', () => ({ ok: true, result: 'deleted' }));
+  const dl_61 = await uchatLive(U, 'DELME', () => ({ ok: true, result: 'deleted' }));
   const dlAns = await call('/api/assistant/answer', U, { yes: true });
-  check('R86', 'pc_delete asks Yes / No first; Yes hands the delete to the page', dl.some((e) => e.type === 'confirm' && e.tool === 'pc_delete') && dlAns.data.browser && dlAns.data.browser.name === 'delete' && dlAns.data.browser.args.path === 'old.txt', JSON.stringify(dlAns.data));
+  check('R86', 'pc_delete asks Yes / No first; Yes hands the delete to the page', dl_61.some((e) => e.type === 'confirm' && e.tool === 'pc_delete') && dlAns.data.browser && dlAns.data.browser.name === 'delete' && dlAns.data.browser.args.path === 'old.txt', JSON.stringify(dlAns.data));
   const notAdmin = await call('/api/admin/unity-tools', U, { username: 't-user', pc: false });
   const off = await call('/api/admin/unity-tools', A, { username: 't-user', pc: false, code: false });
   const stOff = (await call('/api/assistant/state', U)).data.tools || {};
@@ -8423,12 +8857,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const stOn = (await call('/api/assistant/state', U)).data.tools || {};
   check('R87', 'admin switches per account: non-admin 403; off → tools refused for that person; on again', notAdmin.status === 403 && off.data.pc === false && off.data.code === false && stOff.pc === false && sumOff.unityPc === false
     && offRes.ok === false && /switched/.test(offRes.error || '') && !offEv.some((e) => e.type === 'pc_tool') && stOn.pc === true && stOn.code === true, JSON.stringify(offRes));
-  { // R171: admins make other admins (the founders), never remove themselves; the default account's flag stays its own
+   // R171: admins make other admins (the founders), never remove themselves; the default account's flag stays its own
     const sum = async () => ((await call('/api/admin/accounts', A)).data.accounts || []);
     const notAdm = await call('/api/admin/set-admin', U, { username: 't-user', admin: true });
     const mk = await call('/api/admin/set-admin', A, { username: 't-user', admin: true });
     const uSees = await call('/api/admin/accounts', U), uPw = await call('/api/admin/unlock', U, { username: 'nobody-r171' }); // past the admin check (no such account), nothing changed
-    const self = await call('/api/admin/set-admin', A, { username: 't-admin', admin: false });
+    const self_171 = await call('/api/admin/set-admin', A, { username: 't-admin', admin: false });
     const local = path.join(SB, 'config.local.json'), hadLocal = fs.existsSync(local), before = hadLocal ? fs.readFileSync(local) : null;
     if (hadLocal) fs.chmodSync(local, 0o600);
     const dflt = (await sum()).find((x) => !['t-admin', 't-user'].includes(x.username)) || {};
@@ -8438,27 +8872,29 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const leak = afterD.filter((x) => x.admin).map((x) => x.username).sort().join(',');
     await call('/api/admin/set-admin', A, { username: dflt.username, admin: false });
     if (hadLocal) fs.writeFileSync(local, before);
-    const rm = await call('/api/admin/set-admin', A, { username: 't-user', admin: false });
-    const uAfter = await call('/api/admin/accounts', U);
+    const rm_171 = await call('/api/admin/set-admin', A, { username: 't-user', admin: false });
+    const uAfter_171 = await call('/api/admin/accounts', U);
     // the Rust hub (T-379): set-admin gives the site role Admin / Member, and nobody acts on the hub's own account (the owner)
     const dfltOk = RUST_HUB ? mkD.status === 403 && localSame && leak === [...new Set([...adminsBefore, 't-user'])].sort().join(',')
       : mkD.status === 200 && mkD.data.admin === true && leak === [dflt.username, 't-admin', 't-user'].sort().join(',') && (!hadLocal || localMode === 0o600);
     check('R171', 'Admin → Make admin / Remove admin: non-admin 403; the new admin can use Admin at once (both hubs); nobody removes their own admin; the default account\'s flag goes into config.local.json (its permissions kept) and never makes the profiles admins (on the Rust hub nobody changes the default account, the owner: refused, its file untouched); removed again → 403',
-      notAdm.status === 403 && mk.status === 200 && mk.data.admin === true && uSees.status === 200 && uPw.status !== 403 && uPw.status < 500 && self.status === 400
+      notAdm.status === 403 && mk.status === 200 && mk.data.admin === true && uSees.status === 200 && uPw.status !== 403 && uPw.status < 500 && self_171.status === 400
       && dfltOk
-      && rm.status === 200 && rm.data.admin === false && uAfter.status === 403 && /set-admin/.test(html),
-      `${notAdm.status} ${mk.status} ${uSees.status}/${uPw.status} self ${self.status} default ${dflt.username} ${mkD.status} admins ${leak} mode ${localMode.toString(8)} rm ${rm.status} after ${uAfter.status}`);
-  }
+      && rm_171.status === 200 && rm_171.data.admin === false && uAfter_171.status === 403 && /set-admin/.test(html),
+      `${notAdm.status} ${mk.status} ${uSees.status}/${uPw.status} self ${self_171.status} default ${dflt.username} ${mkD.status} admins ${leak} mode ${localMode.toString(8)} rm ${rm_171.status} after ${uAfter_171.status}`);
+  });
+  await block('site-roles', async () => {
   // R637-R640 (T-379): Site admin (site roles on the chat's ladder, custom roles, the site-wide settings) and AI Admin. The Rust
   // hub's: the JavaScript hub has none of these routes. Each check makes its own accounts / roles and takes them away again.
   if (RUST_HUB) await siteRolesCheck(); else for (const id of Object.keys(L637)) skip(id, L637[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('unity-page', async () => {
   check('R88', '[static] page: code sandbox workers + the Unity switches (AI Admin, web/aiadmin.js since T-379)', /function jsWorkerMain/.test(html) && /function pyWorkerMain/.test(html) && /\/api\/admin\/unity-tools/.test(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8')));
-  { // 5.46.1: the @ picker wrote Unity's account name (@claude), which calls nobody (R36), so a picked or Tab / Enter-completed mention never reached her
+   // 5.46.1: the @ picker wrote Unity's account name (@claude), which calls nobody (R36), so a picked or Tab / Enter-completed mention never reached her
     const pickerUsesHandle = /b\.dataset\.user = h;/.test(html) && /insertMention\(h\)/.test(html) && !/insertMention\(m\.username\)/.test(html) && !/b\.dataset\.user = m\.username;/.test(html);
     const handleFn = /const mentionHandleOf = \(m\) => m\.agent \? \(m\.display \|\| 'unity'\)\.toLowerCase\(\)\.replace\(\/\\s\+\/g, ''\) : m\.username;/.test(html);
     const listUsesHandle = /\(m\.agent \? 'BOT · ' : 'private · '\) \+ '@' \+ mentionHandleOf\(m\)/.test(html);
     check('R527', '[static] the @ picker writes @unity for Unity (never her account name @claude, which calls nobody): picking her, or Tab / Enter while the list is open, inserts the handle that calls her; the conversation list shows the same handle', pickerUsesHandle && handleFn && listUsesHandle, `picker ${pickerUsesHandle} handle ${handleFn} list ${listUsesHandle}`);
-  }
   check('R106', '[static] every message you send shows its status: Work (queued / working / done / stopped / failed), Unity section, @unity in Chat (waiting / answering / answered)',
     /function msgStatus\(/.test(html) && /msgStatus\(el, 'queued'/.test(html) && /msgStatus\(mine, 'working'/.test(html) && /msgStatus\(mineU, 'working'/.test(html) && /function refreshAgentWaits/.test(html) && /'Unity answered'/.test(html));
   const nImg = fakeImagePrompts.length;
@@ -8470,8 +8906,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const wx = await uchat(U, 'whats up with you today');
   check('R108', 'no picture when none was asked for', !((wx.events.find((e) => e.type === 'final') || {}).images || []).length && fakeImagePrompts.length === nImg2);
   check('R67', '[static] menu has the Unity button and Unity screen', /id="goAssist">(<svg[^]*?<\/svg>)?Unity</.test(html) && /<b>Unity<\/b>/.test(html));
-  }
+  });
 
+  await block('admin', async () => {
   // Admin
   check('R25', 'non-admin → 403 on admin endpoints', (await call('/api/admin/accounts', U)).status === 403 && (await call('/api/admin/create', U, { username: 'x' })).status === 403);
   const cr = (await call('/api/admin/create', A, { username: 't-new', display: 'Tnew' })).data;
@@ -8491,14 +8928,16 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   check('R29', 'delete moves the folder aside; self and default account protected', delSelf.status === 400 && delDef.status === 400 && del.status === 200 && moved);
   await call('/api/admin/room/clear', A, {});
   check('R30', 'clear chat empties history', ((await call('/api/room/messages?since=0', U)).data.messages || []).length === 0);
+  });
 
+  await block('work-state', async () => {
   // Work state (bridge/work-state.js) set before the restart, checked after it (R135)
-  const ws0 = (await call('/api/work/current', U)).data;
-  const wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
-  const wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
-  const wsBad = await call('/api/work/queue', U, { queue: 'nope' });
-  const wsOther = (await call('/api/work/current', A)).data;
-  const wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
+  ws0 = (await call('/api/work/current', U)).data;
+  wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
+  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
+  wsBad = await call('/api/work/queue', U, { queue: 'nope' });
+  wsOther = (await call('/api/work/current', A)).data;
+  wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
   { // R169: a page that reloads during a Work reply joins it again (the Rust hub's GET /api/work/attach), and the page
     // never reloads itself in front of you, never stays black, and a copy no hub serves says to open it from its hub (5.83.0)
     const page169 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -8522,6 +8961,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `mid busy ${mid.busy} run ${mid.run}; events ${all.map((e) => e.type).join(',')}; answer "${String((all.find((e) => e.type === 'result') || {}).result || '').slice(0, 120)}"; end busy ${d.busy}; again ${(again.events || []).length}/${again.busy}; none "${none.run}"; current keeps run ${cur}; static ${stat}`);
     } else check('R169', 'the page follows a Work run after a reload, offers updates instead of reloading in front of you, never stays black, a copy no hub serves says to open VibeRoller from its hub\'s address [static; joining a run is the Rust hub\'s: --rust-hub runs it]', stat, `static ${stat}`);
   }
+  });
+  await block('send-now', async () => {
   { // R347 to R349 (T-319): "Done in 0s" four times in a row after Send now
     const results = (evs) => evs.filter((e) => e.type === 'result'), uuids = (evs) => results(evs).map((e) => e.uuid);
     const sidOf = async (title) => (await call('/api/work/sessions/new', U, { title, background: true })).data.id;
@@ -8569,6 +9010,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !!why && why[0] === 'Done in 0s · Opus 5.5' && why[1] === 'Ended at once: interrupted by Send now' && why[2] === 'Ended at once: you stopped it' && why[3] === 'Ended at once: error_during_execution'
       && why[4] === 'Ended at once: boom no conversation found' && why[5] === 'Ended at once: nothing to resume or answer' && why[6] === 'Done in 0s · 3 turns' && why[7] === 'Claude stopped with an error: bad', `${JSON.stringify(why)}`);
   }
+  });
+  await block('screen-share', async () => {
   { // R350 to R354 (T-320): screen sharing in calls. The hub half runs on the real hub; the page half runs web/calls.js on its own source with
     // stubs (a browser cannot run here), so the share logic is exercised for real: double click, leaving while the picker is open, the browser's
     // "Stop sharing" bar, the tile rule, the quiet re-join, a quick leave + join, and the sa gating between an old page and a new one.
@@ -8674,6 +9117,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R354', 'T-320 old page and new page together: the share-audio line stays inactive after an answer from a page that does not say sa, and is turned on (one more offer) after an answer that does; the page\'s own signal code ran on a real AES-GCM message',
       saRes.oldPage === true && saRes.newPage === true, JSON.stringify(saRes));
   }
+  });
+  await block('pgm-gateway', async () => {
   { // R170 (5.1.0): PGM Gateway: an admin registers a product (its secret only in a private file), the product's signed
     // requests (pgm-net-internal's product link) check a VibeRoller login (the sign-in limits apply), link that person,
     // and use the AI hosts / providers as them; unsigned, replayed, re-pathed, proxied, unlinked and non-admin all refused
@@ -8781,6 +9226,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `static ${stat170}; served ${served} (${withPort.status} ${JSON.stringify(withPort.data).slice(0, 100)} badPort ${badPort.status} noSlash ${noSlash.status} ${noSlash.headers.get('location')} get ${viaGet.status} ${JSON.stringify(viaGetBody).slice(0, 300)} post ${JSON.stringify(viaPost).slice(0, 120)} internal ${viaInternal} front ${viaFront} unknown ${unknownProd} noPort ${noPortProd} down ${prodDown}); notAdmin ${notAdmin.status} made ${made.status} ${JSON.stringify(made.data).slice(0, 120)} badId ${badId.status} secret ${secret.length} mode ${mode.toString(8)}; status ${status.status} unsigned ${unsigned} once ${once.status} twice ${twice.status} moved ${moved.status} proxied ${proxied.status} old ${old.status} wrongKey ${wrongKey.status}; before ${beforeLink.status}/${aiBefore.status} wrongPw ${wrongPw.status} verified ${verified.status} ${verified.text.slice(0, 80)} blocked ${blocked.status}; profile ${profile.status} provs ${provs.status} ${provs.text.slice(0, 120)}; ai ${ai.status} "${aiText.slice(0, 80)}" ${ai.text.slice(0, 120)}; links ${JSON.stringify(links).slice(0, 80)}; oldSecret ${oldSecret.status} removed ${removed.status} gone ${gone} ignored ${ignored}`);
     } else check('R170', 'PGM Gateway: product data stays out of git; [static] the admin\'s products box, the board kit\'s options (VibeRoller keeps its Claude buttons) [the gateway is the Rust hub\'s: --rust-hub runs it]', spawnSync('git', ['check-ignore', '-q', 'bridge/gateway/products.json'], { cwd: MILLS }).status === 0 && stat170, `static ${stat170}`);
   }
+  });
+  await block('gateway-tools', async () => {
   { // R346 (T-317): PGM Gateway carries tools: a product's chat completion with `tools` reaches the provider as it is, the provider's
     // tool call comes back as tool_calls (finish_reason tool_calls), the follow-up with the assistant's call and a tool message
     // gets the final text; streamed too; a request without tools is the old one; a provider that cannot carry tools says 400
@@ -8835,17 +9282,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `made ${made.status} verified ${verified.status} set ${setP.status}; plain ${plain.status} ${plainText.slice(0, 60)}; first ${first.status} ${first.text.slice(0, 300)}; second ${second.status} ${second.text.slice(0, 200)}; provider got ${gotTools.length}; stream ${streamed.status} ${streamed.text.slice(0, 300)}; bad ${bad.status}; noTools ${noTools.status} ${noTools.text.slice(0, 120)}; text ${textStill.status}`);
     } else skip('R346', 'PGM Gateway carries tools (T-317)', 'the gateway is the Rust hub\'s: --rust-hub runs it');
   }
+  });
+  await block('restart', async () => {
   // Persistence & restart (scratch restart.js: graceful flag only)
-  const authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
-  const pid1 = (await call('/api/status')).data.pid;
+  authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
+  pid1 = (await call('/api/status')).data.pid;
   spawnSync(process.execPath, [path.join(SB, 'restart.js')], { cwd: SB });
-  let pid2 = pid1;
+  pid2 = pid1;
   for (let i = 0; i < 60 && (pid2 === pid1 || !pid2); i++) { await sleep(250); pid2 = (await call('/api/status')).data.pid; }
   const after = await call('/api/check', U);
   const lockedOut = (await login('t-user', 'pw-t-user-0001', 'device-eeeeeeeeeeeeeeee')).status;
   check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && after.data.model === 'claude-opus-5-5'
     && lockedOut === 403 && !fs.existsSync(path.join(SB, '.restart')), // (devA joined t-user's devices in R168)
     `pid ${pid1}→${pid2} check ${after.status} model ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
+  });
+  await block('bad-data-file', async () => {
   if (RUST_HUB) { // R175 (FR2): an unreadable data file never stops the hub starting: moved aside as .bad-<time> (kept), defaults, said in the team chat
     const pf175 = path.join(SB, 'gateway', 'products.json'), garbage = '{"products": garbage';
     fs.mkdirSync(path.dirname(pf175), { recursive: true }); fs.writeFileSync(pf175, garbage);
@@ -8867,6 +9318,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !!pidB && pidB !== pidA && kept175 && fresh175 && gw175.status === 200 && said175,
       `restart ${pidA}→${pidB} · moved aside ${bad175.join(',') || 'no'} kept ${kept175} · fresh ${fresh175} · gateway ${gw175.status} · said in chat ${said175}`);
   }
+  });
+  await block('host-session-restart', async () => {
   // R154: a hub restart keeps every AI host's session: an older host that never says hello again (the "old-node" played
   // in R152, a 2.x host) still offers its Claude right after the restart, the way it did before it; a host the hub has
   // no session for is asked to say hello again (428 for hosts that send their version, 401 for older ones: they re-hello
@@ -8887,6 +9340,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /X-VR-Version/.test(fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8')) && /function pageUpdateAvailable\(build, path\)/.test(page154) && /last\.build === build && Date\.now\(\) - last\.at < 10 \* 60e3/.test(page154) && /sessionStorage\.setItem\(UPDATE_LAST/.test(page154) && /hubBuild !== \(me\.build \|\| me\.version\)/.test(page154),
       `old ${oldAfter.remoteKind} new ${!!newAfter.id}; no session: ${askNew.status} / ${askOld.status}; 1.x ${legacyNoHello}; sessions file ${Object.keys(sessFile).join(',')}; ignored ${ign}`);
   }
+  });
+  await block('native-programs', async () => {
   // R163 / R164: the native (Rust) programs, built here when this machine has a Rust toolchain (else skipped)
   {
     const L163 = 'native core (native/crates/vr-core) against the JavaScript side, both ways: the AI host session key id + envelope (Rust seals → Node opens, Node seals → Rust opens) and the update HMAC as bridge/ai-nodes.js makes them; the chat as the page does it with WebCrypto: a page message (format 4) opened by Rust, Rust messages (formats 3 and 4) opened by the page, the uploader\'s own seal and a chat file opened by Rust';
@@ -9108,6 +9563,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `cargo test ${ut636.status} "${String(ut636.stdout || ut636.stderr || '').replace(/\s+/g, ' ').slice(-200)}"`);
     }
   }
+  });
+  await block('machine-lib', async () => {
   // R321, R322, R340 (T-307, linked machines 1/8): the library core pgm-net-internal::machine (scope model + evaluator,
   // path canonicaliser, safety floor), pure logic: its unit tests run once (Linux real temp dirs and symlinks; the Windows
   // rules are pure-logic tests that run on any host)
@@ -9170,9 +9627,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `cargo test ${ct310.status}: units ${u338.length}/${units338.length} · JavaScript hub alone: ${js338.why.slice(0, 160)} · ${RUST_HUB ? (r338hub ? (r338hub.ok ? 'hub ok' : 'hub FAILED ' + Object.entries(r338hub.o).filter(([, v]) => v !== true).map(([k]) => k).join(',')) : 'no hub run') : 'plain mode: the Rust hub\'s half is skipped'}`);
     }
   }
+  });
+  await block('run-secret', async () => {
   // R323 (T-308, linked machines 2/8, the Rust hub's): the per-run secret and the owner check on the hub (plans/linked-machines.md 4.3)
   if (!RUST_HUB) skip('R323', 'per-run MCP secret and the owner check for machines (the Rust hub\'s; --rust-hub runs it)', 'the Rust hub is not in front: run with --rust-hub');
   else await r323Check();
+  });
   // R560-R565 (T-369, G1 of the API gateway): several named keys, model routing across providers, a concurrency limit per
   // key, the security log. Two OpenAI-style providers of the admin's (one private, one shared) answer through the fake
   // endpoint, which tells which provider key (Authorization) and model it was asked.
@@ -12422,14 +12882,19 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && keyMode === 0o600,
       detail323);
   }
+  await block('machine-tools', async () => {
   // R328, R329, R330 (T-311, linked machines 5/8): the machine's tools, over the wire, with a REAL machine runner (`vr-host machine`, the
   // library's runner) linked by device code to this scratch hub, called through a Work run's pc-tool relay like the AI does.
   if (!RUST_HUB) { for (const [id, l] of [['R328', 'machine tools: files (the pc_* mapping) and machine_info'], ['R329', 'machine tools: shell, jobs and processes'], ['R330', 'machine tools: big-file transfer by ticket']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it'); }
   else if (WIN) { for (const [id, l] of [['R328', 'machine tools: files and machine_info'], ['R329', 'machine tools: shell, jobs and processes'], ['R330', 'machine tools: big-file transfer by ticket']]) skip(id, l, 'the shell and process checks use sh and /proc; run on Linux'); }
   else await machineToolsCheck();
+  });
+  await block('my-machines', async () => {
   // R337 (T-314, linked machines 8/8): the My machines panel and the in-use bar, with a REAL machine runner linked to this scratch hub
   if (RUST_HUB && !WIN) await r337Check();
   else skip('R337', 'the My machines panel lists only the owner\'s machines and the Work bar says what a run uses', RUST_HUB ? 'the run uses sh (shell_run); run on Linux' : 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('machine-apps', async () => {
   // R334, R335, R336, R339 (T-313, linked machines 7/8): the apps use the library: the service install and the state folder check
   // (one template, a systemd user unit and a per-user Windows task, .sh and .cmd twins), pc_job retired for the library's door, vr-desktop
   // links this computer, jcodepgm machine, and the cross-test. Windows can't be built or run here: its half is marked pending.
@@ -12540,6 +13005,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `Jcode PGM at ${jc}: mirror stale files ${stale.join(',') || 'none'}; fake-hub tests ${hasTests.length}/${names.length}; CLI ${cli}; wiring ${wiring};${ran || ' the tests run with: cargo test -p jcode-machine (VR_RUN_JCODE_TESTS=1 runs them here)'}`);
     }
   }
+  });
   async function machineToolsCheck() {
     const mdir = fs.mkdtempSync(path.join(SCRATCH, 'r328-'));
     const procs = [], cleanups = [];
@@ -12970,6 +13436,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const keys = ['linked', 'ownerCard', 'othersSeeNone', 'inUse', 'calls', 'oneLine', 'noLineWithout', 'served', 'helpers', 'barFollows'];
     check('R337', L337, keys.every((k) => o[k] === true), `${keys.filter((k) => o[k] !== true).map((k) => 'FAILED ' + k).join(', ')} · ${Object.entries(detail).map(([k, v]) => k + ': ' + v).join(' · ')}`);
   }
+  await block('workflows', async () => {
   // R401 to R406 (T-199): the Hyper Workflows library (native/crates/pgm-workflow-internal): one `cargo test` run, its
   // tests named r401_ ... r406_ map back to the checks (a check passes when every test of its id ran and passed)
   {
@@ -13218,6 +13685,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `hook ${wh.status}; signed ${signed.status} ${m472.status} ${JSON.stringify(m472.result).slice(0, 60)}; unsigned ${unsigned.status}; event ${evOk.status} ${mEv.status}, wrong secret ${evBad.status}; failing ${mFail.status}, alert ${!!alert472}; listed runs ${(hook472.runs || []).length}`);
     }
   }
+  });
+  await block('editor', async () => {
   // R447 to R453 (T-205): the editor foundation (web/editor/core.js, view.js, the workflow plugin, a stub page-elements
   // plugin, the Workflows screen). The logic checks run in Node in both suite modes (bridge/test/editor-check.js, with a
   // fake DOM for the view and a stub hub for the screen); R451 also goes through the real Rust hub under --rust-hub.
@@ -13302,6 +13771,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R451', L447.R451, ec.R451.ok && hub451.ok, ec.R451.detail + hub451.detail);
     skip('R453', 'editor core: the same fixture (a document and a list of user commands) gives the same result on the web build and the native build', 'there is no native build of editor-core yet (the Rust port, pgm-editor, comes after the web page; open question 11); the web build\'s checks R447 to R452 are the results a native build is held to');
   }
+  });
+  await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });
   check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
@@ -13311,7 +13782,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     && /function saveQueue\(\)/.test(html) && /x\.onclick = \(\) => \{[^\n]*saveQueue\(\)/.test(html) && /next\.el\.remove\(\); saveQueue\(\); send\(next\.message\)/.test(html) && /sendNowMessage = text;[^\n]*saveQueue\(\)/.test(html)
     && /restoreFolder\(\); restoreWork\(\);/.test(html) && /function restoreWork\(/.test(html) && /function record\(cls, text\) \{ transcript\.push\(\{ cls, text \}\); saveCurrentSoon\(\); \}/.test(html) && /transcript = items;[^\n]*saveCurrentSoon\(\)/.test(html),
     `after restart (pid ${pid1}→${pid2}): ${JSON.stringify(ws1).slice(0, 220)}`);
+  });
 
+  await block('restart-pids', async () => {
   const pid3 = (await call('/api/status')).data.pid;
   const slow2 = chat(U, 'SLOW during restart');
   await sleep(600);
@@ -13324,7 +13797,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   for (let i = 0; i < 60 && (pid4 === pid3 || !pid4); i++) { await sleep(250); pid4 = (await call('/api/status')).data.pid; }
   check('R10', 'restart waits for an active run, then happens', midPid === pid3 && pid4 && pid4 !== pid3);
   check('R89', 'while a restart is pending no NEW run starts (503, the page retries), so queued messages cannot hold it off', heldOff.status === 503 && heldOffU.status === 503);
+  });
 
+  await block('route-owners', async () => {
   if (RUST_HUB) { // R179 (FR6): who answers each route; the list of routes still answered by the JavaScript hub must shrink to none
     // Every /api/ path the JavaScript hub names (bridge/server.js: `p === '…' && req.method === '…'`, and the modules it
     // routes to), probed as the admin with the method the JavaScript hub expects (GET; a POST with {} where the path is
@@ -13352,10 +13827,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       unmarked179.length === 0 && node179.length === 0 && broken179.length === 0,
       `${by179.length} routes probed · still node (${node179.length}): ${node179.join(' ') || 'none'} · unmarked: ${unmarked179.join(' ') || 'none'} · broken: ${broken179.join(' ') || 'none'}`);
   }
+  });
 
+  await block('account-files', async () => {
   check('R11', 'account password files unchanged (scratch and production)', sha(path.join(SB, 'profiles', 't-admin', 'auth.json')) === authBefore
     && prodAccountFiles().every((f) => prodBefore[f] === sha(f)));
+  });
 
+  await block('windows-console', async () => {
   // R643: a program started in the background on Windows gets a hidden console of its own, never none (DETACHED_PROCESS): with
   // none, every console program it starts (Ollama's llama-server / gpu-discover, nvidia-smi, Python helpers) opens a window
   // that flashes up and takes the keyboard and mouse (production bug 2026-11-16)
@@ -13371,7 +13850,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       detached.length === 0 && /CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD),
       `DETACHED_PROCESS uses: ${detached.join(', ') || 'none'}; spawn_detached hidden console + own group ${/CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD)}`);
   }
+  });
 
+  await block('ship-hygiene', async () => {
   // Ship hygiene (real repo, read-only)
   const terms = fs.existsSync(path.join(MILLS, 'docs', 'hygiene-terms.txt'))
     ? fs.readFileSync(path.join(MILLS, 'docs', 'hygiene-terms.txt'), 'utf8').split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#')) : [];
@@ -13392,7 +13873,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     }
   })(MILLS);
   check('R32', 'no temp / scratch / test leftovers in the Mills folder', !junk.length, junk.slice(0, 5).join(', '));
+  });
 
+  await block('production', async () => {
   // Production (read-only)
   if (NO_PROD) { skip('R33', 'production hub', '--no-prod'); skip('R34', 'production accounts', '--no-prod'); skip('R35', 'account files survive git', '--no-prod'); return; }
   const prodPort = readJson(path.join(PROD, 'config.json'), {}).port || 7777;
@@ -13404,6 +13887,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const tracked = spawnSync('git', ['ls-files', 'bridge/profiles', 'bridge/auth.json', 'bridge/state.json', 'bridge/hub-state.json'], { cwd: MILLS, encoding: 'utf8' }).stdout.trim();
   const configs = accts.filter(Boolean).every((p) => fs.existsSync(path.join(prodDir(p), 'config.json')));
   check('R35', 'account files are untracked (git cannot delete them on merge) and every account has its config.json', !tracked && configs, tracked || (configs ? '' : 'a profile is missing config.json'));
+  });
 }
 
 // R790 to R799 (T-455): the people-facing scripts became native programs. vr-data packs and restores a hub's data
@@ -13642,7 +14126,9 @@ async function nativeLaunchersCheck() {
   try {
     if (process.argv.includes('--install-vendor')) { console.log('Installing vendored libraries (bridge/vendor.js)…'); await require(path.join(BRIDGE, 'vendor.js')).installAll(); console.log(''); }
     await setup();
-    console.log(`Throwaway hub: ${SCRATCH} on port ${PORT} (no tunnel). Production is only read.\n`);
+    TRACE.info = () => ({ mode: MODE, port: PORT, scratch: SCRATCH, root: MILLS, blocksRan: blockLog.ran });
+    console.log(`Throwaway hub: ${SCRATCH} on port ${PORT} (no tunnel). Production is only read.`);
+    console.log(`Running ${SUITE.why}: ${SUITE.pick.size} of ${BLOCKS.length} blocks, ${MODE === 'rust' ? 'Rust' : 'JavaScript'} mode${ARCHIVE ? ', with the archive' : ''}.\n`);
     if (!(await startHub())) throw new Error('throwaway hub did not start; see ' + path.join(SCRATCH, 'hub.log'));
     await run();
     // R656 (T-388): everything the scratch hub made in its own folder is tracked or ignored by git; a data file it writes
@@ -13658,6 +14144,7 @@ async function nativeLaunchersCheck() {
       check('R656', 'every file the hub makes in its own folder while it works (the suite\'s whole run on a scratch hub) is tracked or ignored by git, so a hub\'s checkout never shows the hub\'s own data as a change and its auto-deploy is never stopped by it (the OpenRouter keys\' ledger and limits stopped dev\'s, T-388)',
         loose.length === 0, loose.length ? 'neither tracked nor ignored: ' + loose.join(', ') : made.length + ' entries, each tracked or ignored');
     }
+    suiteIntegrity(); // R800
   } catch (e) { if (e.stopAfter) console.log(e.message); else { console.log('RUNNER ERROR: ' + e.stack); code = 2; results.push({ id: 'RUNNER', label: 'runner crashed; every check after the last PASS above never ran', status: 'FAIL', detail: e.message }); } }
   stopHub();
   reTestCleanup();
@@ -13665,6 +14152,8 @@ async function nativeLaunchersCheck() {
   await sleep(800);
   const failed = results.filter((r) => r.status === 'FAIL'), skipped = results.filter((r) => r.status === 'SKIP'), pending = results.filter((r) => r.status === 'SPEC');
   console.log(`\n${results.length - failed.length - skipped.length - pending.length} passed, ${failed.length} failed, ${skipped.length} skipped${pending.length ? `, ${pending.length} spec pending (not built yet: ${pending.map((r) => r.id).join(' ')})` : ''}.`);
+  const slow = blockLog.ran.slice().sort((a, b) => b.ms - a.ms).slice(0, 5).map((r) => `${r.id} ${(r.ms / 1000).toFixed(1)} s`);
+  if (blockLog.ran.length) console.log(`${blockLog.ran.length} blocks ran (slowest: ${slow.join(', ')})${blockLog.notSelected.length ? `, ${blockLog.notSelected.length} not selected` : ''}${blockLog.otherMode.length ? `, ${blockLog.otherMode.length} left to the other mode (${blockLog.otherMode.reduce((n, b) => n + b.ids.length, 0)} checks: ${MODE === 'rust' ? 'they touch no hub route and run in JavaScript mode only' : 'the Rust hub only, --rust-hub runs them'})` : ''}.`);
   if (failed.length) code = code || 1;
   if (SCRATCH && !KEEP) { try { fs.rmSync(SCRATCH, { recursive: true, force: true }); } catch (e) { console.log('Could not delete scratch folder: ' + e.message); } }
   else if (SCRATCH) console.log('Scratch kept at ' + SCRATCH);
