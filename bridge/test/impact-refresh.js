@@ -103,7 +103,8 @@ for (const f of traceFiles) {
   for (const [id, b] of Object.entries(t.blocks || {})) { if (!out.blocks[id]) continue; out.blocks[id][t.mode] = mapBlock(b, t); n++; }
 }
 // a block also depends on what the blocks it needs made (their files, transitively; not core's, which every block
-// needs), and a block that reads the page through core's `html` / `indexHtml` depends on the page's files
+// needs), and a block that reads the page through core's `html` / `indexHtml` (or the csp and static facts core works
+// out from it) depends on the page's files
 const src = fs.readFileSync(path.join(__dirname, 'regress.js'), 'utf8');
 const bodies = new Map(); { const re = /^  await block\('([^']+)', async \(\) => \{$/gm; let m, prev = null; while ((m = re.exec(src))) { if (prev) bodies.set(prev.id, src.slice(prev.at, m.index)); prev = { id: m[1], at: m.index }; } if (prev) bodies.set(prev.id, src.slice(prev.at)); }
 const byId = new Map(blocks.map((b) => [b.id, b]));
@@ -115,7 +116,7 @@ for (const mode of ['js', 'rust']) {
     const e = m[mode]; if (!e) continue;
     const add = (k, xs) => { e[k] = [...new Set([...e[k], ...xs])].sort(); };
     for (const n of needsAll(id)) { const o = own.get(n); if (o) { add('files', o.files); add('rs', o.rs); add('crates', o.crates); } }
-    if (/\b(html|indexHtml)\b/.test(bodies.get(id) || '')) add('files', page);
+    if (/\b(html|indexHtml|csp|missing66)\b/.test(bodies.get(id) || '')) add('files', page); // core's page text and what it works out from it
   }
 }
 for (const id of Object.keys(out.blocks)) if (!Object.keys(out.blocks[id]).length) delete out.blocks[id];
