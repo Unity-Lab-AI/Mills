@@ -8,33 +8,72 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
-// a change to one of these runs everything: the hub's router and build, the JavaScript hub's core, the suite itself
+// a change to one of these runs everything: the hub's router and build, the JavaScript hub's core, the suite's runner and
+// fakes (a change to regress.js or blocks.js runs the blocks it touched, or everything: suiteChange below)
 const CENTRAL = [
   'native/crates/vr-hub/src/modules/mod.rs', 'native/crates/vr-hub/src/main.rs', 'native/crates/vr-hub/src/front.rs', 'native/Cargo.toml', 'native/Cargo.lock',
   'bridge/server.js', 'bridge/common.js', 'bridge/run.js', 'bridge/config.json',
-  'bridge/test/regress.js', 'bridge/test/blocks.js', 'bridge/test/select.js', 'bridge/test/fake-claude.js', 'bridge/test/fake-jcode.js', 'bridge/test/js-fallback.js',
+  'bridge/test/select.js', 'bridge/test/trace.js', 'bridge/test/fake-claude.js', 'bridge/test/fake-jcode.js', 'bridge/test/js-fallback.js',
 ];
 // files that are never read by a check: a change there selects nothing beyond the smoke tier
-const INERT = [/^CHANGELOG\.md$/, /^versions\.json$/];
+const INERT = [/^CHANGELOG\.md$/, /^versions\.json$/, /^bridge\/test\/(regress|blocks)\.js$/];
 
 function git(args) { const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' }); return r.status === 0 ? r.stdout : null; }
 
 // the files a range changed. No range: since the merge base with origin/develop, plus what is not committed yet.
-// A range is anything `git diff` takes (A..B, A...B); a single commit means that commit's own change.
+// A range is anything `git diff` takes (A..B, A...B); a single commit means that commit's own change (against its first
+// parent: for a merge, what it brought in). `diff` are the arguments that give the same diff, `newRev` the side it
+// ends at ('' = the working tree).
 function changedFiles(range) {
-  let out;
+  let diff, newRev = '';
   if (!range) {
     const base = (git(['merge-base', 'HEAD', 'origin/develop']) || '').trim();
     if (!base) return { error: 'no merge base with origin/develop (fetch it, or name a range)' };
-    out = (git(['diff', '--name-only', base]) || '') + (git(['ls-files', '--others', '--exclude-standard']) || '');
-    range = base.slice(0, 10) + '..(working tree)';
-  } else if (!range.includes('..')) {
-    out = git(['diff', '--name-only', range + '^!']);
-  } else out = git(['diff', '--name-only', range]);
+    diff = [base]; range = base.slice(0, 10) + '..(working tree)';
+  } else if (!range.includes('..')) { diff = [range + '^1', range]; newRev = range; }
+  else { diff = [range]; newRev = range.split(/\.\.\.?/)[1] || 'HEAD'; }
+  let out = git(['diff', '--name-only', ...diff]);
   if (out === null) return { error: 'git diff could not read the range ' + range };
-  return { range, files: [...new Set(out.split('\n').map((s) => s.trim()).filter(Boolean))] };
+  if (!newRev) out += git(['ls-files', '--others', '--exclude-standard']) || '';
+  return { range, diff, newRev, files: [...new Set(out.split('\n').map((s) => s.trim()).filter(Boolean))] };
 }
 
+// A change to the suite itself: a hunk inside a block's body selects that block; inside a function or a constant (a
+// label table) that blocks call or name, those blocks; anywhere else (the runner, setup, the fakes, the shared lets)
+// everything. A changed entry of blocks.js selects that block.
+function suiteChange(ch) {
+  const blocks = new Set(); let everything = '';
+  const show = (f) => { if (!ch.newRev) { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { return ''; } } return git(['show', ch.newRev + ':' + f]) || ''; };
+  const hunks = (f) => { const d = git(['diff', '-U0', ...ch.diff, '--', f]) || ''; return [...d.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => { const a = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]); return [a, Math.max(a, a + n - 1)]; }); };
+  if (ch.files.includes('bridge/test/regress.js')) {
+    const lines = show('bridge/test/regress.js').split('\n');
+    // regions: block bodies (by id), and top-level declarations (by name) of the file and of run()
+    const regions = []; let cur = null;
+    const open = (r) => { if (cur) cur.to = r.from - 1; cur = r; regions.push(r); };
+    lines.forEach((l, i) => {
+      const n = i + 1; let m;
+      if ((m = /^  await block\('([^']+)'/.exec(l))) open({ kind: 'block', id: m[1], from: n });
+      else if ((m = /^(?:  )?(?:async )?function (\w+)/.exec(l)) || (m = /^(?:const|let) (\w+)/.exec(l))) open({ kind: 'name', id: m[1], from: n });
+      else if (/^\S/.test(l) && !/^\/\/|^}|^\)/.test(l)) open({ kind: 'other', id: '', from: n });
+    });
+    if (cur) cur.to = lines.length;
+    const bodies = regions.filter((r) => r.kind === 'block').map((r) => ({ id: r.id, text: lines.slice(r.from - 1, r.to).join('\n') }));
+    for (const [a, b] of hunks('bridge/test/regress.js')) {
+      for (const r of regions.filter((x) => x.from <= b && x.to >= a)) {
+        if (r.kind === 'block') { blocks.add(r.id); continue; }
+        const users = r.kind === 'name' ? bodies.filter((x) => new RegExp('\\b' + r.id + '\\b').test(x.text)).map((x) => x.id) : [];
+        if (users.length) users.forEach((u) => blocks.add(u)); else { everything = `bridge/test/regress.js line ${a}${r.id ? ' (' + r.id + ')' : ''}: outside any block`; break; }
+      }
+      if (!regions.some((x) => x.from <= b && x.to >= a)) everything = `bridge/test/regress.js line ${a}: outside any block`;
+      if (everything) break;
+    }
+  }
+  if (!everything && ch.files.includes('bridge/test/blocks.js')) {
+    const lines = show('bridge/test/blocks.js').split('\n');
+    for (const [a, b] of hunks('bridge/test/blocks.js')) for (let n = a; n <= b; n++) { const m = /^\s*\{ id: '([^']+)'/.exec(lines[n - 1] || ''); if (m) blocks.add(m[1]); }
+  }
+  return { blocks, everything };
+}
 // the Rust module graph of the tree as it is now: which source files a change of one file reaches inside the hub
 let rustGraph = null;
 function crateMod(p) { const m = /^native\/crates\/([^/]+)\/src\/(?:bin\/)?(modules\/[^/.]+|[^/.]+)/.exec(p); return m ? [m[1], m[2]] : [null, null]; }
@@ -88,17 +127,21 @@ function dependents(crates) { // crates and everything that depends on them (dir
 }
 function onlyModLines(range, f) { // a lib.rs / main.rs change that only adds or removes `mod` / `use` lines and comments
   if (!range || /working tree/.test(range)) return false;
-  const d = git(['diff', '-U0', range.includes('..') ? range : range + '^!', '--', f]) || '';
+  const d = git(['diff', '-U0', ...(range.includes('..') ? [range] : [range + '^1', range]), '--', f]) || '';
   const ch = d.split('\n').filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l));
   return ch.length > 0 && ch.every((l) => /^[+-]\s*(\/\/.*|pub (\(crate\) )?(mod|use) .*|mod .*|use .*|)$/.test(l));
 }
 
 // blocks whose mapped files a change reaches, in one mode ('js' | 'rust'), with the reason for each
-function affected(files, mode, blocks, map, range) {
+function affected(ch, mode, blocks, map) {
+  const files = ch.files, range = ch.range;
   const reasons = new Map(); const add = (id, why) => { if (!reasons.has(id)) reasons.set(id, why); };
   const all = (why) => { for (const b of blocks) add(b.id, why); return { reasons, everything: why }; };
   const central = files.filter((f) => CENTRAL.includes(f));
   if (central.length) return all('central file changed: ' + central.join(', '));
+  const own = suiteChange(ch);
+  if (own.everything) return all(own.everything);
+  for (const id of own.blocks) if (blocks.some((b) => b.id === id)) add(id, 'its own code changed');
   if (!map || !map.blocks) return all('no impact map (bridge/test/impact-map.json): everything');
   const live = files.filter((f) => !INERT.some((r) => r.test(f)));
   const reach = new Set(), crates = new Set(); let hubRoot = '';
@@ -137,7 +180,7 @@ if (require.main === module) {
   const mode = argv.includes('--rust-hub') ? 'rust' : 'js';
   const ch = changedFiles(range); if (ch.error) { console.error(ch.error); process.exit(2); }
   const blocks = require('./blocks.js'); let map = null; try { map = JSON.parse(fs.readFileSync(path.join(__dirname, 'impact-map.json'), 'utf8')); } catch {}
-  const r = affected(ch.files, mode, blocks.filter((b) => !b.archive), map, ch.range);
+  const r = affected(ch, mode, blocks.filter((b) => !b.archive), map);
   console.log(`${ch.range}: ${ch.files.length} files changed; ${mode} mode: ${r.everything ? 'everything (' + r.everything + ')' : r.reasons.size + ' blocks'}`);
   if (!r.everything) for (const [id, why] of r.reasons) console.log(`  ${id.padEnd(24)} ${why}`);
 }

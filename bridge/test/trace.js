@@ -21,7 +21,7 @@ if (out) {
     try { fs.writeFileSync(out, JSON.stringify({ ...t.info(), blocks: Object.fromEntries(Object.entries(t.blocks).map(([k, v]) => [k, { fetch: [...v.fetch], read: [...v.read], spawn: [...v.spawn], ids: v.ids }])) })); } catch { /* nothing to write to */ }
   });
 }
-t.enter = (id) => { t.cur = id; };
+t.enter = (id) => { t.cur = id; cur(); }; // a block that ran and touched nothing still gets its (empty) entry
 t.leave = () => { t.cur = null; };
 t.mark = (id) => { const c = cur(); if (c) c.ids.push(id); };
 module.exports = t;

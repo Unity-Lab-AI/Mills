@@ -153,7 +153,7 @@ const SUITE = (() => {
     if (ch.error) problems.push('--affected: ' + ch.error);
     else {
       let map = null; try { map = JSON.parse(fs.readFileSync(path.join(__dirname, 'impact-map.json'), 'utf8')); } catch { /* none: everything */ }
-      const r = sel.affected(ch.files, MODE, BLOCKS.filter((b) => !b.archive), map, ch.range);
+      const r = sel.affected(ch, MODE, BLOCKS.filter((b) => !b.archive), map);
       reasons = r.reasons;
       pick = new Set([...r.reasons.keys(), ...BLOCKS.filter((b) => (b.tiers || []).includes('smoke')).map((b) => b.id)]);
       why = `--affected ${ch.range}: ${ch.files.length} files changed, ${r.everything ? 'everything (' + r.everything + ')' : r.reasons.size + ' blocks reached, plus smoke'}`;

@@ -120,7 +120,7 @@ for (const mode of ['js', 'rust']) {
 for (const id of Object.keys(out.blocks)) if (!Object.keys(out.blocks[id]).length) delete out.blocks[id];
 // ids the table lists that no trace saw (a stale entry, or an id only one mode reports and only one trace was given)
 const seenIds = new Set(); for (const f of traceFiles) { try { for (const b of Object.values(JSON.parse(fs.readFileSync(f, 'utf8')).blocks || {})) b.ids.forEach((x) => seenIds.add(x)); } catch {} }
-const never = blocks.filter((b) => !b.archive).flatMap((b) => b.ids).filter((x) => !seenIds.has(x));
+const never = blocks.filter((b) => !b.archive && b.id !== 'final').flatMap((b) => b.ids).filter((x) => !seenIds.has(x));
 if (never.length) console.log(`ids in blocks.js no trace reported (stale, or a mode not traced): ${never.join(' ')}`);
 // one line per block and mode, so a refresh's diff shows which block's map changed
 const lines = Object.entries(out.blocks).map(([id, m]) => `  ${JSON.stringify(id)}: {\n${Object.entries(m).map(([mode, e]) => `    ${JSON.stringify(mode)}: ${JSON.stringify(e)}`).join(',\n')}\n  }`);
