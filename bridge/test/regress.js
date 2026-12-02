@@ -14404,9 +14404,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // ---- R336 (Jcode PGM): its tests live in the Jcode PGM repo; here, the files, the mirror and the test list
     // taken out (testing law: a red check that cannot be fixed today gets a board task): Jcode PGM's mirror of
     // pgm-net-internal is behind VibeRoller's (board task T-458); --only R336 runs it
-    const jc = archived('R336', 'Jcode PGM\'s mirror of pgm-net-internal lags VibeRoller\'s (5 machine files): board task T-458 re-mirrors it, then this wrapper goes') ? jcodePgmCheckout() : false;
-    if (jc === false) { /* archived: the SKIP says why */ }
-    else if (!jc) skip('R336', L336, 'no Jcode PGM checkout with crates/jcode-machine here: none in ' + path.join(require(path.join(BRIDGE, 'worktree.js')).PROJECTS_ROOT, 'Jcode-PGM') + ' (_repo or a person\'s worktree) nor beside this repo (JCODE_PGM_DIR=<dir> points at one); its tests: cargo test -p jcode-machine');
+    const jc = jcodePgmCheckout();
+    if (!jc) skip('R336', L336, 'no Jcode PGM checkout with crates/jcode-machine here: none in ' + path.join(require(path.join(BRIDGE, 'worktree.js')).PROJECTS_ROOT, 'Jcode-PGM') + ' (_repo or a person\'s worktree) nor beside this repo (JCODE_PGM_DIR=<dir> points at one); its tests: cargo test -p jcode-machine');
     else {
       const jr = (...p) => fs.readFileSync(path.join(jc, ...p), 'utf8');
       const mirrorDir = path.join(jc, 'pgm', 'libs', 'pgm-net-internal', 'src'), srcDir = path.join(MILLS, 'native', 'crates', 'pgm-net-internal', 'src');

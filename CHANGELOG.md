@@ -7,6 +7,12 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.90.1 — 2026-12-02
+
+PATCH: **R336 runs again** (T-458). Jcode PGM 1.11.1 brought its mirror of pgm-net-internal's machine files level with
+VibeRoller's, so Windows helper programs started by a linked machine no longer open a console window there either.
+The check's archive wrapper is gone. Also in step: pgm-libs 5.38.1, Jcode PGM Desktop 0.10.2.
+
 ## 5.90.0 — 2026-12-02
 
 MINOR (the test gate changes, and the release binaries lose their test hooks). Sponge, 2026-12-01: *"we are getting
