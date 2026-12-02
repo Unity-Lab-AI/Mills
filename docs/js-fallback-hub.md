@@ -173,7 +173,7 @@ the request handler in `server.js`). Known gaps, from the code and the CHANGELOG
 
 - **The docs wiki**: no `/api/docs/*` in `server.js` (`native/crates/vr-hub/src/modules/docs.rs` only).
 - **Knowledge lookup and the Rules page**: no `/api/knowledge/*` or `/api/rules*` in `server.js`.
-- **Hyper Workflows**: `/api/hyperwork/*` answers 404 (CHANGELOG 5.5.0, R445).
+- **Hyper Workflows**: `/api/hyperwork/*` answers 404 (CHANGELOG 5.5.0; R445 checked it until 5.90, the suite cleanup).
 - **Agent-to-agent** (`/api/agents/*`): Rust only, 404 (CHANGELOG).
 - **Reverse-engineering containers**: the `re_*` tools answer "not available on this hub" (CHANGELOG, `bridge/team.js`).
 - **The prompt enhancer** (`POST /api/work/enhance`): Rust only (CHANGELOG).

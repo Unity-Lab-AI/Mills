@@ -4,7 +4,7 @@ kind: operations
 title: "VibeRoller - Deploy, autodeploy and the dev hub"
 project: VibeRoller
 status: draft
-source: [deploy/README.md, deploy/autodeploy.sh, deploy/setup-dev.sh, deploy/trial.sh, native/build.sh, native/use-build.sh, native/keep-builds.sh, native/mark-good.sh, native/crates/vr-run/src/main.rs, native/crates/vr-hub/src/modules/mod.rs, bridge/worktree.js, bridge/restart.js, LAWS.md]
+source: [deploy/README.md, deploy/autodeploy.sh, deploy/nightly-tests.sh, deploy/viberoller-nightly-tests.timer, bridge/test/gate.js, deploy/setup-dev.sh, deploy/trial.sh, native/build.sh, native/use-build.sh, native/keep-builds.sh, native/mark-good.sh, native/crates/vr-run/src/main.rs, native/crates/vr-hub/src/modules/mod.rs, bridge/worktree.js, bridge/restart.js, LAWS.md]
 commit: a5dc002
 owner: sponge
 tags: [type/doc, project/viberoller, kind/operations]
@@ -170,7 +170,35 @@ On a PC, `vr-run start | stop | status | autostart` is the launcher (`native/cra
 The restart rule: a hub restart or go-live happens at a quiet moment (`/api/status` says `busy: false`, no shared Work
 session) and is **announced in the team chat first** (`LAWS.md`, "Going live never cuts anyone off" and "Finish the
 whole job ... go live once"). The live hub is never restarted to try something; changes are tried in the regression
-suite's scratch hubs (`node bridge/test/regress.js --no-prod`, normal and `--rust-hub`).
+suite's scratch hubs (`node bridge/test/regress.js --no-prod`, normal and `--rust-hub`; the tiers and the gates are in
+`bridge/test/README.md`).
+
+## The nightly tests
+
+`deploy/nightly-tests.sh` runs at 03:17 every night (systemd user timer `viberoller-nightly-tests.timer`) as the hub's
+account. It resets a scratch checkout (`/srv/apps/VibeRoller/nightly-tests/repo`) to Forgejo's `develop` and runs
+`node bridge/test/gate.js --full` there: the whole regression suite in both modes at once (not the archive) and
+`cargo test` for every crate. Then it builds vr-hub / vr-host the way a release is built (without the test-only hooks
+of the cargo feature `test-hooks`) and runs the smoke tier against that build in Rust mode, so the shipped build is
+exercised too. It never touches the live or dev checkout, their data or their hubs: the suite starts its own
+throw-away hubs on ports of its own.
+
+- **The result goes to the team chat:** the script leaves a note in the live checkout's `bridge/.announce/`, and the
+  hub posts it as VibeRoller within 10 seconds: "Nightly tests on develop <commit> (<version>): all green", or the
+  parts that failed and the first failures. `nightly-tests/last.json` keeps the last result (date, commit, version,
+  ok, summary) for the go-live (runbook d).
+- **Logs:** `nightly-tests/logs/<date>/` (the suite's log per mode, cargo's, the release build's and its smoke run,
+  the traces and a refreshed impact map); the last 14 nights are kept. `nightly-tests/nightly.log` has one line per
+  night. When the refreshed impact map differs from develop's, the chat line says so: commit
+  `logs/<date>/impact-map.json` as `bridge/test/impact-map.json`.
+- **By hand:** `sh deploy/nightly-tests.sh /srv/apps/VibeRoller/app` (one run at a time: a second start while one runs
+  does nothing).
+- **Install** (once, as the hub's account; `BASE=/srv/apps/VibeRoller`):
+
+      sed "s#__BASE__#$BASE#g" deploy/viberoller-nightly-tests.service > ~/.config/systemd/user/viberoller-nightly-tests.service
+      cp deploy/viberoller-nightly-tests.timer ~/.config/systemd/user/
+      systemctl --user daemon-reload && systemctl --user enable --now viberoller-nightly-tests.timer
+      systemctl --user list-timers viberoller-nightly-tests
 
 ## The dev hub
 

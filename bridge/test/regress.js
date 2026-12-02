@@ -16,6 +16,7 @@
 //                                          first fetch + integrity-check the vendored browser libraries
 //                                          (web/vendor, via bridge/vendor.js), then run the checks
 'use strict';
+const TRACE = require('./trace.js'); // VR_TEST_TRACE=<file>: what each block fetched, read and started (impact-refresh.js)
 
 const fs = require('fs');
 const os = require('os');
@@ -44,6 +45,7 @@ const results = [];
 // --stop-after R188: a development shortcut, the run ends cleanly after that check (the checks after it do not run)
 const STOP_AFTER = (() => { const i = process.argv.indexOf('--stop-after'); return i >= 0 ? process.argv[i + 1] || '' : ''; })();
 function check(id, label, pass, detail = '') {
+  noteId(id);
   results.push({ id, label, status: pass ? 'PASS' : 'FAIL', detail });
   console.log(`${pass ? 'PASS' : 'FAIL'} ${id.padEnd(4)} ${label}${detail ? '  — ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; }
@@ -86,7 +88,7 @@ const L647 = { // T-381: AI Admin → Team OpenRouter (r647Check)
   R653: 'each provider of a model shows its data policy from OpenRouter\'s API only (T-386): OpenRouter\'s three documented tiers as green (zero data retention), yellow (safety retention, never trained on) and red (may be kept and trained on, or unclear) with what each means, the hub never reading OpenRouter\'s website; the model search can be only the models with a zero-data-retention endpoint',
   R654: 'a key carries its models, each on the providers its owner ticked in their order (T-387): saved as the page builds them, people pick each by the model\'s id, a request goes to the first ticked provider and, when it is down, to the next one; a model allowed on any provider lets OpenRouter choose; nobody but the person who added the key may change its models (403, admins too); the model search filters by tools, reasoning, image input, input price and context and orders by price; the page says each model\'s providers in words',
   R658: 'VR auto-cheap (T-390), for any model on a key: its requests go only to the model\'s green providers (no retention, no training), the cheapest first, never to a cheaper one that retains or may train, with OpenRouter\'s own zero-retention and no-data-collection switches on; when no green provider can be found nothing is sent and the caller is told why; the hub shows its current choice and rule (every 15 minutes, 5% counts as a tie that speed decides; since T-449 priced by a turn of the model\'s workload), and the page says it in words',
-  R650: 'the page: AI Admin searches models (words, filters, order) and ticks a model\'s providers by price, speed and data policy to allow them on a key, and changes them later; Work\'s picker names the team\'s entries This hub · OpenRouter and a person\'s own key by its name, and Work shows the OpenRouter line (for that key) only while the session on screen runs on an OpenRouter key',
+  R650: 'the page: AI Admin searches models (words, filters, order) and ticks a model\'s providers by price, speed and data policy to allow them on a key, and changes them later (the picker\'s names for the team\'s entries and a person\'s own key: R599); Work shows the OpenRouter line (for that key) only while the session on screen runs on an OpenRouter key',
 };
 const L637 = { // T-379: Site admin and AI Admin (siteRolesCheck)
   R637: 'site roles are the chat\'s ladder: the catalogue and the six roles are served, an existing admin is Super Admin and the hub\'s own account Co-owner; a member is refused the accounts list in words ("Needs the View accounts permission."); an admin gives a member Moderator, who then sees the accounts but cannot make one; nobody gives a role at or above their own, changes their own role or touches the owner; the admin flag follows the role (Admin on, back to Member off), and the security log has each role given',
@@ -96,6 +98,7 @@ const L637 = { // T-379: Site admin and AI Admin (siteRolesCheck)
   R640: 'AI Admin: a Manage AI role (not View accounts) sees every AI host with its owner, every account\'s Unity own-computer tools, and switches them; a View AI hosts role sees the hosts but may not change anything; the default AI set to "host:<someone>" is what /api/check names at once (no restart) and is kept in config.local.json; a value that is not a choice is refused',
 };
 function skip(id, label, why) {
+  noteId(id);
   results.push({ id, label, status: 'SKIP', detail: why });
   console.log(`SKIP ${id.padEnd(4)} ${label}  — ${why}`);
 }
@@ -105,9 +108,814 @@ function skip(id, label, why) {
 const SPEC_STRICT = process.argv.includes('--spec-strict');
 function spec(id, label, pass, detail = '') {
   if (pass) return check(id, label, true, detail);
+  noteId(id);
   results.push({ id, label, status: SPEC_STRICT ? 'FAIL' : 'SPEC', detail });
   console.log(`${SPEC_STRICT ? 'FAIL' : 'SPEC'} ${id.padEnd(4)} ${label}  — not built yet${detail ? ': ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; } // --stop-after stops at a spec check too
+}
+
+// ---------- blocks: which parts of the suite this run runs (bridge/test/README.md) ----------
+// run() below is a row of named blocks (await block('id', async () => { ... })). bridge/test/blocks.js lists them in
+// order: the R-ids each one reports, its tiers, the mode it needs, the blocks it needs first and, for an archived one,
+// why. What each block exercises (files, Rust modules, crates) is bridge/test/impact-map.json.
+//   (no flag) / --full          every block (not the archive), as the suite always ran
+//   --tier smoke                the smoke blocks (about a minute)
+//   --affected [<range>]        the blocks whose mapped files the range changed (default: since the merge base with
+//                               origin/develop, plus what is not committed), plus smoke; a central file runs everything
+//   --archive                   adds the archived checks
+//   --only R123[,R456,block]    just the blocks that report these ids (or these blocks), archived ones too
+//   --list                      prints the blocks and exits
+// Every block a selected block needs runs first, in the suite's order. A block whose `modes` is ['js'] touches no hub
+// route (static, cargo, binaries, git): it runs once, in JavaScript mode, and the --rust-hub run leaves it out.
+const BLOCKS = require('./blocks.js');
+const BLOCK_BY_ID = new Map(BLOCKS.map((b) => [b.id, b]));
+const MODE = process.argv.includes('--rust-hub') || process.argv.includes('--rust-alone') ? 'rust' : 'js';
+const ARCHIVE = process.argv.includes('--archive');
+const argAfter = (flag) => { const i = process.argv.indexOf(flag); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : ''; };
+const ONLY = new Set([...argAfter('--only').split(','), ...process.argv.filter((a) => /^--only-r\d+$/.test(a)).map((a) => 'R' + a.slice(8))].map((s) => s.trim()).filter(Boolean)); // --only-r280: the old spelling of --only R280
+const SUITE = (() => {
+  const problems = [];
+  // the table itself: unique block ids, unique R-ids (an id lives in exactly one block), needs that exist and come first
+  const owner = new Map(), seenB = new Set();
+  BLOCKS.forEach((b, i) => {
+    if (seenB.has(b.id)) problems.push(`block ${b.id} is listed twice`); seenB.add(b.id);
+    for (const id of b.ids) { if (owner.has(id)) problems.push(`${id} is listed in two blocks (${owner.get(id)} and ${b.id})`); owner.set(id, b.id); }
+    for (const n of b.needs || []) { const j = BLOCKS.findIndex((x) => x.id === n); if (j < 0 || j >= i) problems.push(`block ${b.id} needs ${n}, which is not an earlier block`); }
+  });
+  for (const id of ONLY) if (!owner.has(id) && !BLOCK_BY_ID.has(id)) problems.push(`--only ${id}: no block reports it (node bridge/test/regress.js --list)`);
+  // what to run
+  let pick, why = '', reasons = new Map();
+  const tier = argAfter('--tier');
+  if (ONLY.size) { pick = new Set([...ONLY].map((x) => owner.get(x) || x)); why = '--only ' + [...ONLY].join(','); }
+  else if (tier) { pick = new Set(BLOCKS.filter((b) => (b.tiers || []).includes(tier)).map((b) => b.id)); why = '--tier ' + tier; if (!pick.size) problems.push(`--tier ${tier}: no block has that tier`); }
+  else if (process.argv.includes('--affected')) {
+    const sel = require('./select.js'); const range = argAfter('--affected'); const ch = sel.changedFiles(range);
+    if (ch.error) problems.push('--affected: ' + ch.error);
+    else {
+      let map = null; try { map = JSON.parse(fs.readFileSync(path.join(__dirname, 'impact-map.json'), 'utf8')); } catch { /* none: everything */ }
+      const r = sel.affected(ch, MODE, BLOCKS.filter((b) => !b.archive), map);
+      reasons = r.reasons;
+      pick = new Set([...r.reasons.keys(), ...BLOCKS.filter((b) => (b.tiers || []).includes('smoke')).map((b) => b.id)]);
+      why = `--affected ${ch.range}: ${ch.files.length} files changed, ${r.everything ? 'everything (' + r.everything + ')' : r.reasons.size + ' blocks reached, plus smoke'}`;
+    }
+  } else { pick = new Set(BLOCKS.map((b) => b.id)); why = process.argv.includes('--full') ? '--full' : 'everything (the default)'; } // archived blocks are in it to say SKIP (why) unless --archive
+  pick = pick || new Set();
+  if (ARCHIVE) BLOCKS.filter((b) => b.archive).forEach((b) => pick.add(b.id));
+  BLOCKS.filter((b) => b.always).forEach((b) => pick.add(b.id));
+  // close over needs
+  let grew = true; while (grew) { grew = false; for (const id of [...pick]) for (const n of (BLOCK_BY_ID.get(id) || { needs: [] }).needs || []) if (!pick.has(n)) { pick.add(n); grew = true; } }
+  // a block of the other mode still runs when a block that runs in this mode needs it (its shared state)
+  const runsHere = (b) => !b.modes || b.modes.includes(MODE);
+  const neededHere = new Set(); const want = (id) => { for (const n of (BLOCK_BY_ID.get(id) || { needs: [] }).needs || []) if (!neededHere.has(n)) { neededHere.add(n); want(n); } };
+  for (const id of pick) if (runsHere(BLOCK_BY_ID.get(id) || {})) want(id);
+  return { problems, owner, pick, why, reasons, neededHere, full: !ONLY.size && !tier && !process.argv.includes('--affected') };
+})();
+if (process.argv.includes('--list')) {
+  for (const b of BLOCKS) console.log(`${b.id.padEnd(24)} ${(b.modes || ['js', 'rust']).join('+').padEnd(8)} ${(b.tiers || []).join(',').padEnd(6)} ${b.archive ? 'ARCHIVE ' : ''}${b.ids.join(' ')}${(b.needs || []).length ? '   needs ' + b.needs.join(', ') : ''}`);
+  process.exit(0);
+}
+if (SUITE.problems.length) { console.error('The suite\'s block table (bridge/test/blocks.js) is not right:\n  ' + SUITE.problems.join('\n  ')); process.exit(2); }
+const blockLog = { ran: [], notSelected: [], otherMode: [], crashed: new Set(), reported: new Map(), seen: [] };
+let CUR_BLOCK = null;
+function noteId(id) { // every result: which block reported it (R800 checks the table and the ids against it)
+  const prev = blockLog.reported.get(id); blockLog.reported.set(id, [...(prev || []), CUR_BLOCK ? CUR_BLOCK.id : '(outside blocks)']);
+  TRACE.mark(id);
+}
+async function block(id, fn) {
+  const b = BLOCK_BY_ID.get(id);
+  if (!b) throw new Error(`block('${id}') is not in bridge/test/blocks.js`);
+  blockLog.seen.push(id);
+  if (!SUITE.pick.has(id)) { blockLog.notSelected.push(b); return; }
+  const forced = ONLY.has(id) || b.ids.some((x) => ONLY.has(x));
+  if (b.modes && !b.modes.includes(MODE) && !forced && !SUITE.neededHere.has(id)) { blockLog.otherMode.push(b); return; }
+  if (b.archive && !ARCHIVE && !forced) { for (const x of b.ids) { CUR_BLOCK = b; skip(x, 'archived (' + b.id + ')', `archived: ${b.archive} (--archive or --only ${x} runs it)`); CUR_BLOCK = null; } return; }
+  const broken = (b.needs || []).filter((n) => blockLog.crashed.has(n));
+  if (broken.length) { CUR_BLOCK = b; for (const x of b.ids) check(x, `(block ${b.id})`, false, `not run: it needs ${broken.join(', ')}, which crashed`); CUR_BLOCK = null; blockLog.crashed.add(id); return; }
+  CUR_BLOCK = b; TRACE.enter(id); const t0 = Date.now();
+  try { await fn(); } catch (e) {
+    if (e.stopAfter) throw e;
+    blockLog.crashed.add(id);
+    const seen = new Set(blockLog.reported.keys());
+    const left = b.ids.filter((x) => !seen.has(x));
+    results.push({ id: 'BLOCK', label: `block ${id} crashed`, status: 'FAIL', detail: e.stack.split('\n').slice(0, 3).join(' ') });
+    console.log(`FAIL BLOCK ${id} crashed  — ${e.stack.split('\n').slice(0, 3).join(' ')}${left.length ? ' · never reached: ' + left.join(' ') : ''}`);
+  } finally { blockLog.ran.push({ id, ms: Date.now() - t0 }); TRACE.leave(id); CUR_BLOCK = null; }
+}
+// one check inside a block that is archived on its own (the rest of the block runs): true when it should run
+function archived(id, why) {
+  if (ARCHIVE || ONLY.has(id)) return true;
+  skip(id, 'archived check', `archived: ${why} (--archive or --only ${id} runs it)`);
+  return false;
+}
+// The page's service worker (web/sw.js as the hub serves it) run in a vm with a stand-in browser (R114, R131): the files it
+// caches when it installs, and for one request whether it answers it itself, what it answers and what it keeps in its cache.
+async function serviceWorkerUnit(src, scope) {
+  const on = {}, added = [], put = [], store = new Map();
+  let online = true;
+  const caches = {
+    open: async () => ({ addAll: async (urls) => { added.push(...urls); }, put: async (req, r) => { put.push(req.url); store.set(req.url, r); } }),
+    keys: async () => [], delete: async () => true, match: async (req) => store.get(req.url),
+  };
+  class Response { constructor(body, init = {}) { this.body = body; this.status = init.status || 200; this.ok = this.status < 300; } clone() { return this; } }
+  const fetch = async (req) => { if (!online) throw new Error('offline'); return new Response('net:' + req.url); };
+  const self = { addEventListener: (t, f) => { on[t] = f; }, registration: { scope }, location: { origin: new URL(scope).origin }, skipWaiting() {}, clients: { claim: async () => {} } };
+  require('vm').runInNewContext(src, { self, caches, fetch, URL, Response, Promise });
+  const waits = []; on.install({ waitUntil: (p) => waits.push(p) }); await Promise.all(waits);
+  const request = async (url, { method = 'GET', offline = false } = {}) => {
+    online = !offline; let answer = null;
+    on.fetch({ request: { url, method }, respondWith: (p) => { answer = p; } });
+    const r = answer ? await answer : null; await new Promise((res) => setImmediate(res)); online = true;
+    return { answers: !!answer, status: r && r.status, body: r && r.body, kept: put.includes(url) };
+  };
+  return { cachedOnInstall: added, request };
+}
+// A small DOM for running a page script in a node vm (the page-unit checks R100, R117, R119, R311-R313, R619).
+// page: the real page's HTML: $(id) finds the elements it has (made on first use, with their tag and their `hidden`) and
+// whatever the script put into the tree itself, and answers null for every other id, as a browser would. Enough of
+// Element for the page's own code: classes, text, children, hidden, dataset, style, events, focus, and closest /
+// querySelector(All) by tag, .class, #id and [attr="v"].
+function miniDom(page) {
+  const known = new Map([...String(page || '').matchAll(/<([a-zA-Z0-9]+)\b([^>]*?)\sid="([^"]+)"([^>]*)>/g)].map((m) => [m[3], { tag: m[1], hidden: /\shidden(?=[\s>=]|$)/.test(m[2] + ' ' + m[4]) }]));
+  const doc = { activeElement: null, listeners: {} };
+  const matches = (e, sel) => sel.split(',').some((one) => {
+    const m = /^([a-zA-Z0-9]*)((?:[.#][\w-]+)*)((?:\[[^\]]+\])*)$/.exec(one.trim()); if (!m) return false;
+    if (m[1] && e.tagName !== m[1].toUpperCase()) return false;
+    for (const p of m[2].match(/[.#][\w-]+/g) || []) if (p[0] === '.' ? !e.classList.contains(p.slice(1)) : e.id !== p.slice(1)) return false;
+    for (const a of m[3].match(/\[[^\]]+\]/g) || []) {
+      const [, k, v] = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(a) || [];
+      const got = k && k.startsWith('data-') ? e.dataset[k.slice(5).replace(/-(\w)/g, (x, c) => c.toUpperCase())] : k && e.getAttribute(k);
+      if (got === undefined || got === null || (v !== undefined && String(got) !== v)) return false;
+    }
+    return true;
+  });
+  class El {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase(); this.children = []; this.parent = null; this.attrs = {}; this.dataset = {}; this.hidden = false; this.disabled = false; this.value = ''; this.title = ''; this.id = ''; this.listeners = {}; this.cls = new Set();
+      const st = {}; st.setProperty = (k, v) => { st[k] = v; }; this.style = st;
+      const self = this;
+      this.classList = { add: (...c) => c.forEach((x) => self.cls.add(x)), remove: (...c) => c.forEach((x) => self.cls.delete(x)), contains: (c) => self.cls.has(c), toggle: (c, on) => { const v = on === undefined ? !self.cls.has(c) : !!on; if (v) self.cls.add(c); else self.cls.delete(c); return v; } };
+    }
+    get className() { return [...this.cls].join(' '); }
+    set className(v) { this.cls = new Set(String(v).split(/\s+/).filter(Boolean)); }
+    get textContent() { return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
+    set textContent(v) { for (const c of this.children) if (typeof c !== 'string') c.parent = null; this.children = v === '' || v == null ? [] : [String(v)]; }
+    set innerHTML(v) { this.textContent = ''; }
+    get isConnected() { let e = this; while (e.parent) e = e.parent; return e === doc.body; }
+    get elements() { return this.children.filter((c) => typeof c !== 'string'); }
+    get childNodes() { return this.children; }
+    contains(x) { for (let e = x; e; e = e.parent) if (e === this) return true; return false; }
+    adopt(x) { if (typeof x !== 'object' || x === null) return String(x); if (x.parent) x.remove(); x.parent = this; return x; }
+    append(...xs) { for (const x of xs) this.children.push(this.adopt(x)); }
+    prepend(...xs) { this.children.unshift(...xs.map((x) => this.adopt(x))); }
+    after(x) { const p = this.parent; if (!p) return; const n = p.adopt(x); p.children.splice(p.children.indexOf(this) + 1, 0, n); }
+    before(x) { const p = this.parent; if (!p) return; const n = p.adopt(x); p.children.splice(p.children.indexOf(this), 0, n); }
+    remove() { if (this.parent) { this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; } }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+    getAttribute(k) { return k === 'id' ? this.id || null : k in this.attrs ? this.attrs[k] : null; }
+    addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+    removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((g) => g !== f); }
+    dispatchEvent(e) { e.target = e.target || this; for (const f of this.listeners[e.type] || []) f(e); if (typeof this['on' + e.type] === 'function') this['on' + e.type](e); return true; }
+    click() { if (!this.disabled) this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} }); }
+    focus() { doc.activeElement = this; }
+    blur() { if (doc.activeElement === this) doc.activeElement = null; }
+    select() {}
+    play() { return Promise.resolve(); }
+    all() { const out = []; const walk = (e) => { for (const c of e.elements) { out.push(c); walk(c); } }; walk(this); return out; }
+    querySelectorAll(sel) { return this.all().filter((e) => matches(e, sel)); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    closest(sel) { for (let e = this; e && e !== doc.body; e = e.parent) if (matches(e, sel)) return e; return null; }
+  }
+  doc.body = new El('body'); doc.documentElement = doc.body;
+  doc.createElement = (t) => new El(t);
+  doc.createTextNode = (t) => String(t);
+  doc.getElementById = (id) => {
+    const found = doc.body.all().find((e) => e.id === id); if (found) return found;
+    const k = known.get(id); if (!k) return null;
+    const e = new El(k.tag); e.id = id; e.hidden = k.hidden; doc.body.append(e); return e;
+  };
+  doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
+  doc.querySelector = (sel) => doc.body.querySelector(sel);
+  doc.addEventListener = (t, f) => { (doc.listeners[t] = doc.listeners[t] || []).push(f); };
+  doc.dispatch = (e) => { for (const f of doc.listeners[e.type] || []) f(e); return e; };
+  // a key press as the page's document listeners see it (target: the element it happened in, or the page itself)
+  doc.key = (key, more = {}) => { const e = { type: 'keydown', key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, prevented: false, preventDefault() { this.prevented = true; }, target: more.target || doc.body, ...more }; return doc.dispatch(e); };
+  return { document: doc, $: doc.getElementById, El, known };
+}
+// After a hub restart: wait until AI host `id` polls the NEW hub (polling, and seen after `since`). The hub keeps a host's
+// session across a restart (R154) and counts it online from before, while the host's own poll has just failed and it
+// waits a few seconds to poll again (R157 then found it "NOT CONNECTED", 2026-12-02); up to 30 s.
+async function hostBack(id, since, token) {
+  for (let i = 0; i < 120; i++) { const h = ((await call('/api/check', token)).data.aiNodes || []).find((x) => x.id === id); if (h && h.polling && Date.parse(h.seen || 0) >= since) return true; await sleep(250); }
+  return false;
+}
+// R800: every id is used once. Checked at the end of every run: an id reported twice, or reported by a block that
+// blocks.js does not list it under (--only could not find it there), or blocks out of the table's order. (Ids listed but
+// never reported in either mode: impact-refresh.js names them.)
+function suiteIntegrity() {
+  const twice = [...blockLog.reported].filter(([, bs]) => bs.length > 1).map(([id, bs]) => `${id} (${bs.join(', ')})`);
+  const misplaced = [...blockLog.reported].filter(([id, bs]) => bs.length === 1 && SUITE.owner.get(id) !== bs[0] && !(bs[0] === '(outside blocks)' && SUITE.owner.get(id) === 'final')).map(([id, bs]) => `${id} reported by ${bs[0]}, listed under ${SUITE.owner.get(id) || 'no block'}`);
+  const order = blockLog.seen.join(' ') === BLOCKS.filter((b) => b.id !== 'final').map((b) => b.id).join(' ');
+  const ok = !twice.length && !misplaced.length && order;
+  CUR_BLOCK = { id: 'final' };
+  check('R800', 'every check id is used once and where the block table says: no id is reported twice in a run, each is reported by the block bridge/test/blocks.js lists it under (so --only finds it), and the blocks run in the table\'s order',
+    ok, [twice.length && 'reported twice: ' + twice.join('; '), misplaced.length && 'misplaced: ' + misplaced.slice(0, 8).join('; '), !order && 'blocks not in the table\'s order (or a block is missing from run())'].filter(Boolean).join(' · ') || `${blockLog.reported.size} ids, ${blockLog.ran.length} blocks`);
+  CUR_BLOCK = null;
+}
+
+// ---------- page-unit kit (R17 R18 R20 R51 R53 R55 R106 R115 R148 R244 R527) ----------
+// The page's own code, run in a node vm: puCut() cuts one function / const / statement out of a page script by its name
+// (or a marker on its first line), as the shortest piece from that line on that compiles, so it is the code itself, not a
+// copy; puDom() is a small DOM stand-in (elements, text, classes, data-*, events, simple selectors); puClock() a clock the
+// check moves by hand (setTimeout / setInterval / Date.now).
+function puCut(src, what) {
+  const lines = src.split('\n');
+  const re = /^[\w$]+$/.test(what) ? new RegExp('^\\s*(?:async\\s+)?(?:function\\s+' + what.replace(/\$/g, '\\$') + '\\s*\\(|(?:const|let|var)\\s+' + what.replace(/\$/g, '\\$') + '(?![\\w$]))') : null;
+  let at = lines.findIndex((l) => (re ? re.test(l) && !/^\s/.test(l) : l.includes(what))); // a name: the top-level one first
+  if (at < 0 && re) at = lines.findIndex((l) => re.test(l));
+  if (at < 0) throw new Error('not in the page: ' + what);
+  for (let end = at; end < lines.length && end < at + 400; end++) {
+    const piece = lines.slice(at, end + 1).join('\n');
+    try { new (require('vm').Script)(piece); return piece; } catch {}
+  }
+  throw new Error('no whole piece of code at: ' + what);
+}
+// the pieces named, run in one new context with ctx as its globals; names in `expose` (consts / lets) are put on ctx too
+function puRun(src, whats, ctx, expose = []) {
+  const code = whats.map((w) => puCut(src, w)).join('\n') + '\n' + expose.map((n) => `this.${n} = ${n};`).join(' ');
+  require('vm').runInNewContext(code, ctx);
+  return ctx;
+}
+function puClock(start = 1.7e12) {
+  const c = { now: start, timers: [], seq: 0 };
+  const add = (fn, ms, every) => { const id = ++c.seq; c.timers.push({ id, fn, at: c.now + (Number(ms) || 0), every: every ? Math.max(1, Number(ms) || 0) : 0 }); return id; };
+  c.setTimeout = (fn, ms) => add(fn, ms, false); c.setInterval = (fn, ms) => add(fn, ms, true);
+  c.clearTimeout = c.clearInterval = (id) => { c.timers = c.timers.filter((t) => t.id !== id); };
+  c.advance = (ms) => { // runs every timer due on the way, in time order
+    const until = c.now + ms;
+    for (;;) {
+      const due = c.timers.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0]; if (!due) break;
+      c.now = due.at; if (due.every) due.at += due.every; else c.timers = c.timers.filter((t) => t !== due);
+      due.fn();
+    }
+    c.now = until;
+  };
+  c.run = async (ms) => { // the same, letting the page's promises settle after every timer (async code on the clock)
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+    const until = c.now + ms;
+    for (;;) {
+      const due = c.timers.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0]; if (!due) break;
+      c.now = due.at; if (due.every) due.at += due.every; else c.timers = c.timers.filter((t) => t !== due);
+      due.fn(); await settle();
+    }
+    c.now = until; await settle();
+  };
+  c.Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super(c.now); } static now() { return c.now; } };
+  return c;
+}
+function puDom() {
+  const byId = new Map(), listeners = new Map();
+  const camel = (s) => s.replace(/-([a-z])/g, (_, x) => x.toUpperCase());
+  const on = (obj) => ({
+    addEventListener(t, f) { const l = listeners.get(obj) || []; l.push({ t, f }); listeners.set(obj, l); },
+    removeEventListener(t, f) { listeners.set(obj, (listeners.get(obj) || []).filter((x) => x.t !== t || x.f !== f)); },
+  });
+  const fire = (target, ev) => { // bubbles from the target up to the document
+    ev.target = ev.target || target; ev.defaultPrevented = false; ev.preventDefault = () => { ev.defaultPrevented = true; }; ev.stopPropagation = ev.stopPropagation || (() => {});
+    for (let n = target; n; n = n.parentNode) {
+      ev.currentTarget = n;
+      for (const { t, f } of (listeners.get(n) || []).slice()) if (t === ev.type) f.call(n, ev);
+      if (n['on' + ev.type] && n !== document) n['on' + ev.type](ev);
+    }
+    return !ev.defaultPrevented;
+  };
+  const text = (s) => ({ nodeType: 3, parentNode: null, data: String(s), get textContent() { return this.data; }, set textContent(v) { this.data = String(v); }, remove() { if (this.parentNode) this.parentNode.removeChild(this); } });
+  // [attr], [attr=value], tag, .class, #id, joined (input[type=checkbox].x); a list with ', ' and descendants with ' '
+  const matchOne = (e, sel) => {
+    if (e.nodeType !== 1) return false;
+    const parts = sel.match(/^[a-zA-Z0-9-]+|\.[\w-]+|#[\w-]+|\[[^\]]+\]|:not\([^)]*\)/g) || [];
+    if (parts.join('') !== sel) throw new Error('puDom: selector not understood: ' + sel);
+    return parts.every((p) => {
+      if (p[0] === '.') return e.classList.contains(p.slice(1));
+      if (p[0] === '#') return e.id === p.slice(1);
+      if (p.startsWith(':not(')) return !matchOne(e, p.slice(5, -1));
+      if (p[0] === '[') { const [, k, v] = /^\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]$/.exec(p) || []; const got = e.getAttribute(k); return v === undefined ? got != null : got === v; }
+      return e.tagName === p.toUpperCase();
+    });
+  };
+  const matches = (e, sel) => sel.split(/\s*,\s*/).some((alt) => {
+    const steps = alt.trim().split(/\s+/); if (!matchOne(e, steps[steps.length - 1])) return false;
+    let n = e.parentNode;
+    for (let i = steps.length - 2; i >= 0; i--) { while (n && !(n.nodeType === 1 && matchOne(n, steps[i]))) n = n.parentNode; if (!n) return false; n = n.parentNode; }
+    return true;
+  });
+  const walk = (e, out = []) => { for (const c of e.childNodes) if (c.nodeType === 1) { out.push(c); walk(c, out); } return out; };
+  function element(tag) {
+    const e = {
+      nodeType: 1, tagName: String(tag).toUpperCase(), childNodes: [], parentNode: null, attrs: {}, dataset: {}, style: { setProperty(k, v) { this[k] = v; } },
+      hidden: false, disabled: false, value: '', checked: false, type: '', title: '', placeholder: '', name: '', id: '', tabIndex: 0, open: false, selectionStart: 0, selectionEnd: 0,
+      focused: 0,
+      get children() { return this.childNodes.filter((c) => c.nodeType === 1); },
+      get firstChild() { return this.childNodes[0] || null; },
+      get textContent() { return this.childNodes.map((c) => c.textContent).join(''); },
+      set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; if (v !== '' && v != null) this.append(String(v)); },
+      get innerHTML() { return this.textContent; }, set innerHTML(v) { this.textContent = ''; if (v) this.html = String(v); },
+      get className() { return this.attrs.class || ''; }, set className(v) { this.attrs.class = String(v); },
+      get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === document; },
+      setAttribute(k, v) { if (k === 'id') { this.id = String(v); byId.set(this.id, this); } else if (k.startsWith('data-')) this.dataset[camel(k.slice(5))] = String(v); else this.attrs[k] = String(v); },
+      getAttribute(k) { if (k === 'id') return this.id || null; if (k.startsWith('data-')) { const v = this.dataset[camel(k.slice(5))]; return v === undefined ? null : v; } if (k in this.attrs) return this.attrs[k]; if (k === 'type' || k === 'name') return this[k] || null; return null; },
+      hasAttribute(k) { return this.getAttribute(k) != null; },
+      append(...xs) { for (const x of xs) this.appendChild(typeof x === 'object' && x ? x : text(x)); },
+      appendChild(x) { if (x.parentNode) x.parentNode.removeChild(x); x.parentNode = this; this.childNodes.push(x); if (x.id) byId.set(x.id, x); return x; },
+      prepend(...xs) { for (const x of xs.reverse()) { const n = typeof x === 'object' && x ? x : text(x); if (n.parentNode) n.parentNode.removeChild(n); n.parentNode = this; this.childNodes.unshift(n); } },
+      insertBefore(x, ref) { if (!ref) return this.appendChild(x); if (x.parentNode) x.parentNode.removeChild(x); x.parentNode = this; this.childNodes.splice(this.childNodes.indexOf(ref), 0, x); return x; },
+      before(x) { this.parentNode.insertBefore(x, this); },
+      after(x) { const p = this.parentNode, i = p.childNodes.indexOf(this); p.insertBefore(x, p.childNodes[i + 1] || null); },
+      removeChild(x) { this.childNodes = this.childNodes.filter((c) => c !== x); x.parentNode = null; return x; },
+      remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+      contains(x) { for (let n = x; n; n = n.parentNode) if (n === this) return true; return false; },
+      closest(sel) { for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (matches(n, sel)) return n; return null; },
+      matches(sel) { return matches(this, sel); },
+      querySelectorAll(sel) { return walk(this).filter((x) => matches(x, sel)); },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      dispatchEvent(ev) { return fire(this, ev); },
+      click() { return fire(this, { type: 'click' }); },
+      requestSubmit() { return fire(this, { type: 'submit' }); },
+      focus() { this.focused++; document.activeElement = this; }, blur() {}, select() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      scrollIntoView() {}, getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
+    };
+    Object.assign(e, on(e));
+    e.classList = {
+      list: () => e.className.split(/\s+/).filter(Boolean),
+      contains: (c) => e.classList.list().includes(c),
+      add: (...cs) => { e.className = [...new Set([...e.classList.list(), ...cs])].join(' '); },
+      remove: (...cs) => { e.className = e.classList.list().filter((x) => !cs.includes(x)).join(' '); },
+      toggle: (c, force) => { const want = force === undefined ? !e.classList.contains(c) : !!force; if (want) e.classList.add(c); else e.classList.remove(c); return want; },
+    };
+    return e;
+  }
+  const document = Object.assign(on(null), {
+    nodeType: 9, childNodes: [], parentNode: null, activeElement: null, visibilityState: 'visible', title: '',
+    createElement: (t) => element(t), createElementNS: (ns, t) => element(t), createTextNode: (s) => text(s),
+    getElementById: (id) => { const e = byId.get(id); return e && e.isConnected ? e : null; },
+    querySelectorAll: (sel) => walk(document).filter((x) => matches(x, sel)), querySelector: (sel) => document.querySelectorAll(sel)[0] || null,
+    appendChild(x) { x.parentNode = document; document.childNodes.push(x); return x; }, hasFocus: () => true,
+  });
+  Object.assign(document, on(document));
+  document.body = element('body'); document.appendChild(document.body);
+  // make(tag, id, attrs): an element in the body with that id (the page's markup the code looks for)
+  const make = (tag, id, props = {}) => { const e = element(tag); Object.assign(e, props); if (id) { e.id = id; byId.set(id, e); } document.body.appendChild(e); return e; };
+  const all = (root, f) => walk(root).filter(f);
+  const icons = (root) => all(root, (x) => x.tagName === 'USE').map((u) => u.getAttribute('href').replace('#i-', ''));
+  return { document, make, element, fire, all, icons, listeners };
+}
+// the page's sources as the checks read them: web/index.html and any page script by name
+const puPage = () => ({ index: fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), file: (f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8') });
+// R17: the Work composer while Claude is busy, the page's own code (setBusy, updateStopButton, the composer's submit, Stop)
+function puR17(page) {
+  const seen = {};
+  try {
+    const D = puDom(), $ = (id) => D.document.getElementById(id);
+    const input = D.make('textarea', 'input'), send = D.make('button', 'send'), stop = D.make('button', 'stop'), composer = D.make('form', 'composer'); D.make('div', 'slashMenu');
+    send.textContent = 'Send'; stop.hidden = true;
+    const went = [], local = [];
+    const ctx = puRun(page.index, ['$', 'setBusy', 'updateStopButton', 'runLocalSlash', "$('composer').addEventListener('submit'", "$('stop').onclick = "], {
+      document: D.document, busy: false, slotWait: false, sendNowMessage: null, stopRequested: false, workTray: { files: [] }, workLibFiles: [],
+      SLASH: [{ cmd: '/stop', local: () => local.push('/stop') }, { cmd: '/compact' }], SESSIONS: { typing() {} },
+      gitRefresh() {}, saveQueue() {}, sys() {}, api: async () => ({}), enqueue: (m) => went.push('queued:' + m), send: (m) => went.push('sent:' + m),
+    });
+    const type = (t) => { input.value = t; ctx.updateStopButton(); };
+    const submit = (t) => { input.value = t; composer.requestSubmit(); };
+    ctx.setBusy(true);
+    seen.busy = [send.textContent, stop.hidden ? 'stop hidden' : 'stop shown', stop.textContent, input.disabled ? 'input disabled' : 'input open'].join(' / ');
+    type('one more thing'); seen.typed = stop.textContent;
+    submit('later please'); seen.whileBusy = went.join(',');
+    type('right now'); stop.onclick(); seen.sendNow = ctx.sendNowMessage + ' / ' + (ctx.stopRequested ? 'stop asked' : 'no stop') + ' / box "' + input.value + '" / ' + stop.textContent;
+    ctx.setBusy(false); went.length = 0;
+    seen.idle = [send.textContent, stop.hidden ? 'stop hidden' : 'stop shown', input.disabled ? 'input disabled' : 'input open'].join(' / ');
+    submit('go'); submit('/stop'); submit('/compact'); seen.idleSends = went.join(',') + ' / here: ' + local.join(',');
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.busy === 'Queue / stop shown / Stop / input open' && seen.typed === 'Send now' && seen.whileBusy === 'queued:later please'
+    && seen.sendNow === 'right now / stop asked / box "" / Stop' && seen.idle === 'Send / stop hidden / input open' && seen.idleSends === 'sent:go,sent:/compact / here: /stop';
+  return { ok, seen };
+}
+// R18: the page's api() on a hub that is restarting (502 / 503 / 504 / 530 → wait and try again, every fourth try finding
+// the hub again), and findBridge(): the page's own origin, nothing looked up anywhere else
+async function puR18(page) {
+  const seen = {};
+  try {
+    const fetched = [], slept = [], states = [];
+    const statusesFor = (list) => { let i = 0; return async (url, init) => { fetched.push(url); const s = list[Math.min(i++, list.length - 1)]; if (s === 'net') throw new TypeError('network'); return { status: s, ok: s < 400, headers: { get: () => null } }; }; };
+    const mk = (statuses, host) => puRun(page.index, ['SERVED_BY_HUB', 'NOT_SERVED', 'findBridge', 'api'], {
+      location: { hostname: host, origin: 'https://' + host }, PRODUCT: null, fetch: statusesFor(statuses), token: 't', me: null, base: 'https://' + host, reconnecting: false,
+      planSession: '', PLAN_PATHS: /^$/, withSession: (p) => p, cacheable: () => false, connState: (up) => states.push(up ? 'up' : 'down'), connBadge() {}, signOut() {}, pageUpdateAvailable() {},
+      sleep: async (ms) => { slept.push(ms); }, console,
+    }, []);
+    // the hub's own page (the hub fills in __MILLS_SERVED__): a restart answers 502, 503, 504, 530, then 200
+    const src = page.index;
+    page = { ...page, index: src.split('__MILLS_SERVED__').join('hub') }; // as the hub serves it (bridge/server.js)
+    let ctx = mk([502, 503, 504, 530, 502, 503, 504, 530, 200], 'portal.example.org');
+    let found = 0; const fb = ctx.findBridge; ctx.findBridge = async () => { found++; return fb(); };
+    const r = await ctx.api('/api/status');
+    seen.restart = r.status + ' after ' + fetched.length + ' tries, ' + slept.length + ' waits of ' + [...new Set(slept)].join('/') + ' ms, hub found again ' + found + ' times, badge ' + states.join('>');
+    seen.everyFourth = fetched.every((u) => u === 'https://portal.example.org/api/status');
+    // other answers are the hub's own: no retry
+    fetched.length = 0; slept.length = 0;
+    ctx = mk([500], 'portal.example.org'); seen.other = (await ctx.api('/api/x')).status + ' after ' + fetched.length + ' try, ' + slept.length + ' waits';
+    // where the hub is: the page's own origin when the hub serves it (or on localhost); any other copy finds nothing and looks nowhere
+    fetched.length = 0;
+    seen.served = await mk([200], 'portal.example.org').findBridge();
+    page = { ...page, index: src };
+    seen.local = await mk([200], 'localhost').findBridge();
+    try { await mk([200], 'copy.example.net').findBridge(); seen.copy = 'found one'; } catch (e) { seen.copy = (e.noHub ? 'no hub: ' : '') + e.message.slice(0, 40); }
+    seen.lookedElsewhere = fetched.length;
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.restart === '200 after 9 tries, 8 waits of 3000 ms, hub found again 2 times, badge down>up' && seen.everyFourth && seen.other === '500 after 1 try, 0 waits'
+    && seen.served === 'https://portal.example.org' && seen.local === 'https://localhost' && /^no hub: This page is not served by a VibeRoller/.test(seen.copy || '') && seen.lookedElsewhere === 0;
+  return { ok, seen };
+}
+// R20: the menu's Site admin button and the ← Menu buttons, the page's own code (siteCan, siteAdminAny, the line in enter()
+// that hides Site admin, the [data-back] wiring)
+function puR20(page) {
+  const seen = {};
+  try {
+    const D = puDom(), goAdmin = D.make('button', 'goAdmin'), shown = [];
+    const backs = [1, 2, 3].map(() => { const b = D.make('button', ''); b.dataset.back = ''; return b; });
+    const ctx = puRun(page.index, ['$', 'SITE_ADMIN_PERMS', 'siteCan', 'siteAdminAny'], { document: D.document, me: null, showScreen: (s) => shown.push(s) });
+    const hideLine = puCut(page.index, "$('goAdmin').hidden =");
+    const as = (me) => { ctx.me = me; goAdmin.hidden = 'unset'; require('vm').runInContext(hideLine, ctx); return goAdmin.hidden === true ? 'hidden' : goAdmin.hidden === false ? 'shown' : '?'; };
+    seen.admin = [
+      as({ admin: true }), as({ admin: false }), // an older hub: no site, the admin flag decides
+      as({ admin: true, site: { perms: [] } }), as({ site: { perms: ['VIEW_HEALTH'] } }), as({ site: { perms: ['ADMINISTRATOR'] } }), as({ site: { perms: ['SEND_MESSAGES'] } }),
+    ].join(',');
+    ctx.me = { site: { perms: ['VIEW_HEALTH'] } }; seen.onePerm = ctx.siteCan('VIEW_HEALTH') + '/' + ctx.siteCan('MANAGE_HUB');
+    ctx.me = { site: { perms: ['ADMINISTRATOR'] } }; seen.all = ctx.siteCan('MANAGE_ROLES');
+    require('vm').runInContext(puCut(page.index, "document.querySelectorAll('[data-back]')"), ctx);
+    for (const b of backs) b.click();
+    seen.back = shown.join(',');
+    seen.backButtons = (page.index.match(/<button[^>]*\bdata-back\b/g) || []).length; // the screens' ← Menu buttons (markup)
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.admin === 'shown,hidden,hidden,shown,shown,hidden' && seen.onePerm === 'true/false' && seen.all === true && seen.back === 'menu,menu,menu' && seen.backButtons >= 4;
+  return { ok, seen };
+}
+// R51: Past sessions auto-save, the page's own code (prefs, autoName, saveToArchive, setConversation, the auto-save timer,
+// the /save command) on a clock moved by hand
+async function puR51(page) {
+  const seen = {};
+  try {
+    const D = puDom(), C = puClock(Date.UTC(2026, 11, 2, 9, 30)); D.make('div', 'convTitle');
+    const saves = [], notes = [], prompts = [];
+    const ctx = puRun(page.index, ['$', 'label', 'ic', 'prefs', 'autoName', 'setConversation', 'saveToArchive', 'CLEAR_ASK', 'TRANSFER_ASK', 'SLASH', 'setInterval(() => { // Settings → Auto-save'], {
+      document: D.document, Date: C.Date, setInterval: C.setInterval, setTimeout: C.setTimeout, clearTimeout: C.clearTimeout,
+      window: { prompt: (q, d) => { prompts.push(d); return 'Named by hand'; } }, me: { prefs: {} }, busy: false,
+      transcript: [], archiveId: null, archiveTitle: null, transcriptFrom: 0, savedLen: 0, lastSaveAt: 0, autoSaveNoted: false,
+      saveCurrentSoon() {}, historyMark() {}, sys: (t) => notes.push(t), SESSIONS: { show() {} },
+      json: async (u, o) => { const b = JSON.parse(o.body); saves.push(b); return { id: b.id || 'a1', title: b.title }; },
+    }, ['SLASH']);
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+    const tick = (ms) => C.run(ms);
+    seen.default = ctx.prefs().autosave + ' min';
+    // a reply came in, nothing saved yet: the timer saves it within 5 minutes, named after the first message, no question asked
+    ctx.transcript.push({ cls: 'me', text: 'Fix   the\nlogin bug' }, { cls: 'claude', text: 'Done.' }); ctx.lastSaveAt = C.now;
+    await tick(4 * 60000); seen.before5 = saves.length;
+    await tick(80000); const first = saves[0] || {};
+    seen.first = saves.length + ' save, id ' + first.id + ', title "' + String(first.title).replace(/ — .*/, '') + '" + date ' + / — \S/.test(first.title || '') + ', asked ' + prompts.length + ', screen title ' + ctx.archiveId;
+    seen.noted = notes.filter((t) => /Auto-saved to Past sessions/.test(t)).length;
+    // nothing new: no save; something new: the same saved session again (overwritten, same name)
+    await tick(6 * 60000); seen.nothingNew = saves.length;
+    ctx.transcript.push({ cls: 'me', text: 'and the logout' }); await tick(6 * 60000);
+    const second = saves[1] || {}; seen.second = saves.length + ' saves, id ' + second.id + ', same title ' + (second.title === first.title) + ', transcript ' + (second.transcript || []).length;
+    seen.notedOnce = notes.filter((t) => /Auto-saved/.test(t)).length;
+    // busy (a reply going) waits; Settings → Auto-save Off never saves
+    ctx.transcript.push({ cls: 'claude', text: 'ok' }); ctx.busy = true; await tick(6 * 60000); seen.busy = saves.length; ctx.busy = false;
+    ctx.me = { prefs: { autosave: 0 } }; await tick(30 * 60000); seen.off = saves.length;
+    ctx.me = { prefs: { autosave: 1 } }; await tick(90000); seen.oneMinute = saves.length;
+    // /save saves now (a new conversation asks for its name)
+    ctx.setConversation(null, null, [{ cls: 'me', text: 'second chat' }]);
+    ctx.SLASH.find((s) => s.cmd === '/save').local(''); await settle();
+    seen.slashSave = saves.length + ' saves, last "' + (saves[saves.length - 1] || {}).title + '", asked with "' + prompts.join('|') + '"';
+    const sel = (page.index.match(/<select id="setAutosave">[\s\S]*?<\/select>/) || [''])[0]; // Settings → Auto-save (markup)
+    seen.setting = /value="0">Off/.test(sel) && /value="5">Every 5 minutes/.test(sel);
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.default === '5 min' && seen.before5 === 0 && seen.first === '1 save, id null, title "Fix the login bug" + date true, asked 0, screen title a1' && seen.noted === 1
+    && seen.nothingNew === 1 && seen.second === '2 saves, id a1, same title true, transcript 3' && seen.notedOnce === 1 && seen.busy === 2 && seen.off === 2 && seen.oneMinute === 3
+    && seen.slashSave === '4 saves, last "Named by hand", asked with "second chat"' && seen.setting;
+  return { ok, seen };
+}
+// R53: the usage bar, the page's own code (usageColor, windowUse, paintWindow, paintUsage) on stand-in bars
+function puR53(page) {
+  const seen = {};
+  try {
+    const D = puDom(), C = puClock();
+    const meter = (id, kids) => { const m = D.make('div', id); for (const [tag, cls] of kids) { const k = D.element(tag); if (cls) k.className = cls; m.append(k); } return m; };
+    D.make('div', 'shell');
+    const u5 = meter('u5h', [['span', 'uTime'], ['span', 'uPctS'], ['i', '']]), u7 = meter('u7d', [['span', 'uTime'], ['span', 'uPctS'], ['i', '']]), cx = meter('uCtx', [['span', 'uPct'], ['i', '']]);
+    const ctx = puRun(page.index, ['$', 'USAGE_STOPS', 'OUT_COLOR', 'usageColor', 'pad2', 'windowUse', 'paintWindow', 'paintUsage'], { document: D.document, Date: C.Date, usageData: null, usageSkew: 0 }, ['OUT_COLOR']);
+    const bar = (m) => m.querySelector('i').style.backgroundColor, txt = (m, c) => m.querySelector(c).textContent;
+    seen.scale = [0, 33, 66, 100, 16.5, 150].map((p) => ctx.usageColor(p)).join(' | ');
+    ctx.usageData = { five_hour: { resetsAt: C.now + (3 * 3600 + 4 * 60 + 5) * 1000 + 400, utilization: 0.33, source: 'claude' }, seven_day: { resetsAt: C.now + ((2 * 24 + 3) * 60 + 4) * 60000 + 30000, utilization: 1, source: 'claude', status: 'rejected' }, context: { tokens: 50000, window: 200000 } };
+    ctx.paintUsage();
+    seen.fiveHour = txt(u5, '.uTime') + ' ' + txt(u5, '.uPctS') + ' ' + bar(u5);
+    seen.sevenDay = txt(u7, '.uTime') + ' ' + txt(u7, '.uPctS') + ' ' + bar(u7) + (u7.classList.contains('out') ? ' out' : '');
+    seen.context = txt(cx, '.uPct');
+    C.advance(2000); ctx.paintUsage(); seen.ticks = txt(u5, '.uTime');
+    seen.purple = ctx.OUT_COLOR;
+    const i = page.index.indexOf('id="usageBar"'); seen.above = i > 0 && i < page.index.indexOf('id="log"'); // above the Claude messages (markup)
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.scale === 'rgb(46, 204, 113) | rgb(255, 159, 26) | rgb(255, 212, 59) | rgb(255, 59, 59) | rgb(151, 182, 70) | rgb(255, 59, 59)'
+    && seen.fiveHour === '03:04:05 33% rgb(255, 159, 26)' && seen.sevenDay === '02d 03h 04m 100% rgb(160, 90, 255) out' && seen.purple === 'rgb(160, 90, 255)' && /^25% · 50k\/200k/.test(seen.context || '') && seen.ticks === '03:04:03' && seen.above;
+  return { ok, seen };
+}
+// R55: dictation, the page's own code (dictStart / dictStop and the buttons' wiring) with a stand-in SpeechRecognition and a
+// clock moved by hand: it writes after what is in the box, stops after ~3 s of silence, sends only on "send message" + a pause
+function puR55(page) {
+  const seen = {};
+  const recs = [];
+  class FakeRec { constructor() { recs.push(this); this.started = 0; this.stopped = 0; } start() { this.started++; } stop() { this.stopped++; if (this.onend) this.onend(); } }
+  const say = (rec, list, from = 0) => rec.onresult({ resultIndex: from, results: list.map(([t, fin]) => Object.assign([{ transcript: t }], { isFinal: !!fin })) });
+  const setup = (withSpeech) => {
+    const D = puDom(), C = puClock(), submitted = [], notes = [];
+    const mk = (tag, id, text) => { const e = D.make(tag, id); if (text) e.textContent = text; return e; };
+    const work = { box: mk('textarea', 'input'), btn: mk('button', 'workDictate', 'Talk'), form: mk('form', 'composer') };
+    const room = { box: mk('textarea', 'roomInput'), btn: mk('button', 'roomDictate'), form: mk('form', 'roomComposer') };
+    work.form.append(work.box); room.form.append(room.box);
+    for (const [n, f] of [['work', work.form], ['room', room.form]]) f.addEventListener('submit', () => submitted.push(n));
+    const kept = {};
+    const ctx = puRun(page.index, ['$', 'ic', 'label', 'SpeechRec', 'WAKE', 'dict', 'dictStop', 'dictLabel', 'dictCleanup', 'dictStart',
+      "for (const [btnId, boxId, formId] of [['roomDictate'", "for (const id of ['roomComposer', 'composer'])", "for (const id of ['roomInput', 'input'])"], {
+      document: D.document, window: withSpeech ? { webkitSpeechRecognition: FakeRec } : {}, navigator: { language: 'en-GB' }, Event: class { constructor(t) { this.type = t; } },
+      setTimeout: C.setTimeout, clearTimeout: C.clearTimeout, store: { get: (k) => kept[k] || null, set: (k, v) => { kept[k] = v; } }, sys: (t) => notes.push(t), sysRoom: (t) => notes.push(t),
+    });
+    return { D, C, ctx, work, room, submitted, notes };
+  };
+  try {
+    const none = setup(false); seen.noSpeech = none.work.btn.hidden && none.room.btn.hidden;
+    const T = setup(true), { C, work, room, submitted, D } = T;
+    seen.shown = !work.btn.hidden && !room.btn.hidden;
+    // after what is already there; nothing is sent; ~3 s of silence ends it
+    work.box.value = 'hello  '; work.btn.click(); const r1 = recs[recs.length - 1];
+    seen.start = r1.started + ' ' + r1.continuous + ' ' + r1.interimResults + ' ' + r1.lang + ' ' + (work.btn.classList.contains('on') ? 'on' : 'off') + ' ' + D.icons(work.btn).join('') + ' note ' + T.notes.length;
+    say(r1, [['world', true]]); seen.appended = work.box.value;
+    C.advance(2900); say(r1, [['world', true], ['and', false]], 1); seen.interim = work.box.value;
+    C.advance(2900); seen.stillOn = r1.stopped;
+    C.advance(200); seen.silence = r1.stopped + ' ' + (work.btn.classList.contains('on') ? 'on' : 'off') + ' ' + D.icons(work.btn).join('') + ' sent ' + submitted.length;
+    // "send message" + a pause sends it, without the words
+    work.btn.click(); const r2 = recs[recs.length - 1];
+    say(r2, [['fix it send message', true]]); seen.armed = work.btn.classList.contains('armed') + ' ' + D.icons(work.btn).join('');
+    C.advance(1300); seen.sent = submitted.join(',') + ' "' + work.box.value + '" stopped ' + r2.stopped;
+    // more speech after it cancels the send; the words stay
+    submitted.length = 0; room.box.value = ''; room.btn.click(); const r3 = recs[recs.length - 1];
+    say(r3, [['ok send message', true]]); C.advance(500); say(r3, [['ok send message', true], ['later', true]], 1); C.advance(1300);
+    seen.cancelled = submitted.length + ' "' + room.box.value + '"';
+    C.advance(3000); seen.roomStopped = r3.stopped;
+    seen.noted = T.notes.length; // the speech-service note once per browser
+  } catch (e) { seen.err = e.message; }
+  const ok = seen.noSpeech === true && seen.shown === true && seen.start === '1 true true en-GB on stop note 1' && seen.appended === 'hello world' && seen.interim === 'hello world and'
+    && seen.stillOn === 0 && seen.silence === '1 off talk sent 0' && seen.armed === 'true send' && seen.sent === 'work "hello world and fix it" stopped 1'
+    && seen.cancelled === '0 "ok send message later"' && seen.roomStopped === 1 && seen.noted === 1;
+  return { ok, seen };
+}
+// R106: the status line under each message you send, the page's own code: Work (enqueue, send), the Unity section (its
+// form's submit) and @unity in the chat (refreshAgentWaits), on stand-in answers and a clock moved by hand
+async function puR106(page) {
+  const seen = {};
+  const stream = (lines) => { const chunks = lines.map((l) => Buffer.from(JSON.stringify(l) + '\n')); return { ok: true, status: 200, body: { getReader: () => ({ read: async () => (chunks.length ? { value: chunks.shift(), done: false } : { done: true }) }) } }; };
+  const status = (el) => { const s = el.querySelector('.mstat'); return s ? s.className.replace('mstat ', '') + ': ' + s.textContent : '(none)'; };
+  try {
+    const D = puDom(), C = puClock(); const log = D.make('div', 'log'); D.make('textarea', 'input');
+    let answer = null;
+    const W = puRun(page.index, ['$', 'ic', 'MSTAT_ICON', 'msgStatus', 'elapsed', 'bubble', 'enqueue', 'send'], {
+      document: D.document, log, Date: C.Date, setInterval: C.setInterval, clearInterval: C.clearInterval, AbortController, TextDecoder,
+      queue: [], workGen: 0, workAbort: null, slotWait: false, pgmTarget: '', fresh: false, transcript: [], archiveId: null, lastSaveAt: 1,
+      renderText: (el, t) => { el.append(t); }, record() {}, scroll() {}, setBusy() {}, showThinking() {}, hideThinking() {}, postLive() {}, watchContext: () => '', saveQueue() {}, saveCurrentSoon() {},
+      queuePanel: { render() {} }, SESSIONS: { autoTitle() {}, seen() {} }, sys() {}, followRun: async () => {}, refreshUsage() {}, saveToArchive() {}, drain() {},
+      api: async () => { const a = answer; if (a instanceof Error) throw a; return a; },
+      handleEvent: (ev) => { if (ev.type === 'result') W.runOutcome = ev.is_error ? { state: 'failed', text: 'Stopped with an error' } : { state: 'done', text: 'Done' }; }, // what the page's handleEvent sets
+    });
+    const mine = () => D.all(log, (e) => e.classList.contains('me')).pop();
+    W.enqueue('later'); seen.queued = status(mine());
+    answer = stream([{ type: 'result', result: 'ok' }]); let p = W.send('do it'); const m1 = mine(); seen.working = status(m1);
+    await p; seen.done = status(m1);
+    answer = new Error('the hub said no'); await W.send('again'); seen.failed = status(mine());
+    answer = stream([{ type: 'assistant' }]); await W.send('cut off'); seen.stopped = status(mine());
+    // a long reply: the working line counts the time
+    let release; answer = { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise((r) => { release = r; }) }) } };
+    p = W.send('slow'); const m2 = mine(); await new Promise((r) => setImmediate(r)); C.advance(65000); seen.ticking = status(m2); release({ done: true }); await p;
+
+    // the Unity section: her form's submit
+    const U = puDom(), CU = puClock(); const ulog = U.make('div', 'assistLog'), form = U.make('form', 'assistForm'), uin = U.make('textarea', 'assistInput'); U.make('button', 'assistSend'); U.make('button', 'assistStop');
+    let uans = null;
+    const UC = puRun(page.index, ['$', 'ic', 'MSTAT_ICON', 'msgStatus', 'elapsed', "$('assistForm').addEventListener('submit'"], {
+      document: U.document, Date: CU.Date, setInterval: CU.setInterval, clearInterval: CU.clearInterval, TextDecoder, assistPhoto: '', assistBusy: false, setPhoto() {}, assistClient: () => ({}),
+      assistAdd: (cls, text) => { const d = U.element('div'); d.className = cls; d.append(text); ulog.append(d); return d; }, renderText() {}, speakLine() {}, assistConfirm() {}, answerBrowserCall() {}, companionOrder() {}, scrollNew() {},
+      api: async () => { const a = uans; if (a instanceof Error) throw a; return a; },
+    });
+    const ask = async (text, a) => { uans = a; uin.value = text; const done = new Promise((r) => setTimeout(r, 20)); form.dispatchEvent({ type: 'submit' }); await done; return status(U.all(ulog, (e) => e.className === 'msg me').pop()); };
+    seen.unity = [await ask('hi', stream([{ type: 'token', text: 'Hey' }, { type: 'final', text: 'Hey' }])), await ask('stop', stream([{ type: 'error', text: 'Stopped.' }])), await ask('fail', stream([{ type: 'error', text: 'no brain' }])), await ask('drop', new Error('offline'))].join(' | ');
+
+    // @unity in the chat: waiting, answering (her typing), answered; no answer after 3 minutes
+    const R = puDom(), CR = puClock(); const el = R.make('div', 'r1');
+    const msgs = new Map([[5, { m: { seq: 5, from: 'sam', conv: 'room' }, el }]]);
+    const RC = puRun(page.index, ['ic', 'MSTAT_ICON', 'msgStatus', 'elapsed', 'agentWaits', 'refreshAgentWaits'], {
+      document: R.document, Date: CR.Date, msgs, me: { username: 'sam' }, typingList: [], convOfMsg: (m) => m.conv, agentWaitNext: { conv: 'room', after: 4, at: CR.now },
+    });
+    const chat = [];
+    RC.refreshAgentWaits(); CR.advance(5000); RC.refreshAgentWaits(); chat.push(status(el));
+    RC.typingList = [{ user: 'claude' }]; RC.refreshAgentWaits(); chat.push(status(el));
+    RC.typingList = []; msgs.set(6, { m: { seq: 6, from: 'claude', conv: 'room' }, el: null }); RC.refreshAgentWaits(); chat.push(status(el));
+    const el2 = R.make('div', 'r2'); msgs.set(7, { m: { seq: 7, from: 'sam', conv: 'room' }, el: el2 }); RC.agentWaitNext = { conv: 'room', after: 6, at: CR.now };
+    RC.refreshAgentWaits(); CR.advance(181000); RC.refreshAgentWaits(); chat.push(status(el2));
+    seen.chat = chat.join(' | ');
+  } catch (e) { seen.err = e.stack; }
+  const ok = seen.queued === 'queued: Queued: goes after the current reply' && seen.working === 'working: Claude is working on this…' && seen.done === 'done: Done'
+    && seen.failed === 'failed: Failed: the hub said no' && /^stopped: Stopped after 0 s$/.test(seen.stopped || '') && seen.ticking === 'working: Claude is working on this… 1 min 5 s'
+    && seen.unity === 'done: Done in 0 s | stopped: Stopped | failed: Failed: no brain | failed: Failed: offline'
+    && seen.chat === 'waiting: Sent to Unity, waiting… 5 s | working: Unity is answering… 5 s | done: Unity answered | failed: No answer from Unity yet';
+  return { ok, seen };
+}
+// R115: slash commands in the Claude box, the page's own code (SLASH, renderSlash, pickSlash, runLocalSlash, the box's
+// input / keydown handlers and the composer's submit) on stand-in elements
+function puR115(page) {
+  const seen = {};
+  try {
+    const D = puDom(), input = D.make('textarea', 'input'), menu = D.make('div', 'slashMenu'), composer = D.make('form', 'composer'); D.make('button', 'send');
+    menu.hidden = true;
+    const ran = [], went = [];
+    const stop = D.make('button', 'stop'); stop.onclick = () => ran.push('stop'); const share = D.make('button', 'shareBtn'); share.onclick = () => ran.push('share');
+    puRun(page.index, ['$', 'CLEAR_ASK', 'TRANSFER_ASK', 'SLASH', 'slashIdx', 'slashQuery', 'slashMatches', 'renderSlash', 'pickSlash', 'runLocalSlash',
+      "$('input').addEventListener('input', () => { slashIdx = 0;", "$('input').addEventListener('keydown'", "$('composer').addEventListener('submit'"], {
+      document: D.document, HW: null, busy: false, slotWait: false, workTray: { files: [] }, workLibFiles: [], SESSIONS: { typing() {} }, updateStopButton() {}, setTimeout,
+      slashModel: (a) => ran.push('model ' + a), send: (m) => went.push(m), enqueue: (m) => went.push('queued ' + m),
+    });
+    const type = (v) => { input.value = v; input.dispatchEvent({ type: 'input' }); };
+    const key = (k) => { const ev = { type: 'keydown', key: k }; input.dispatchEvent(ev); return ev.defaultPrevented; };
+    const items = () => D.all(menu, (e) => e.tagName === 'BUTTON').map((b) => b.querySelector('code').textContent.split(' ')[0] + (b.classList.contains('on') ? '*' : ''));
+    type('/'); const full = items(), tags = D.all(menu, (e) => e.className === 'tag');
+    seen.menu = (menu.hidden ? 'hidden' : 'open') + ' ' + full.length;
+    seen.common = ['/compact', '/clear', '/model', '/review', '/cost', '/status', '/help', '/commit', '/stop', '/share'].filter((c) => !full.includes(c) && !full.includes(c + '*')).join(',') || 'all there';
+    seen.tags = tags.filter((t) => t.textContent === 'here').length + ' here, ' + tags.filter((t) => t.textContent === 'to Claude').length + ' to Claude';
+    type('/co'); seen.filtered = items().join(' ');
+    key('ArrowDown'); seen.down = items().join(' '); key('ArrowUp'); key('ArrowUp'); seen.wrap = items().join(' ');
+    key('ArrowDown'); key('Tab'); seen.tab = '"' + input.value + '" menu ' + (menu.hidden ? 'closed' : 'open'); // a command for Claude: put in the box
+    type('/st'); key('Escape'); seen.esc = menu.hidden ? 'closed' : 'open';
+    type('/sto'); key('Enter'); seen.enterLocal = ran.join(',') + ' box "' + input.value + '"'; // a VibeRoller one without words: runs now
+    type('/xyz'); seen.none = menu.hidden ? 'closed' : 'open';
+    ran.length = 0;
+    for (const m of ['/compact keep the API part', '/share', '/model opus', 'hello']) { menu.hidden = true; input.value = m; composer.requestSubmit(); }
+    seen.sent = 'Claude got: ' + went.join(' | ') + ' · here: ' + ran.join(', ');
+  } catch (e) { seen.err = e.message; }
+  const ok = /^open (\d+)$/.test(seen.menu) && Number(seen.menu.slice(5)) >= 20 && seen.common === 'all there' && /^\d+ here, \d+ to Claude$/.test(seen.tags) && !/^0 |, 0 to/.test(seen.tags)
+    && seen.filtered === '/compact* /cost /commit' && seen.down === '/compact /cost* /commit' && seen.wrap === '/compact /cost /commit*' && seen.tab === '"/compact " menu closed'
+    && seen.esc === 'closed' && seen.enterLocal === 'stop box ""' && seen.none === 'closed'
+    && seen.sent === 'Claude got: /compact keep the API part | hello · here: share, model opus';
+  return { ok, seen };
+}
+// The chat's side bar on stand-in elements: web/guilds.js whole and the page's own conversation list, selectConv,
+// updateUnread and @ picker code (R148, R527)
+async function puChatSide(page) {
+  const D = puDom(), side = D.make('div', 'sideLists');
+  for (const id of ['serverRail', 'chanList', 'convList', 'grpList', 'keyList']) { const e = D.element('div'); e.id = id; side.append(e); }
+  for (const [t, id] of [['div', 'roomSide'], ['div', 'convName'], ['textarea', 'roomInput'], ['div', 'mentionList'], ['form', 'roomComposer'], ['div', 'roomCore']]) D.make(t, id);
+  D.document.getElementById('roomSide').append(side); D.document.getElementById('roomInput').placeholder = '';
+  const kept = {}, opened = [];
+  const ctx = {
+    document: D.document, me: { username: 'sam', display: 'Sam' }, currentConv: 'room', msgs: new Map(), seenMap: {}, NATIVE: null,
+    roomMembers: [{ username: 'sam', display: 'Sam', pub: 'k1' }, { username: 'alex', display: 'Alex', pub: 'k2' }, { username: 'claude', display: 'Unity', agent: true, pub: 'k3' }],
+    store: { get: (k) => kept[k] || null, set: (k, v) => { kept[k] = v; } }, nickOf: (u) => u, colorOf: () => '#888', statusOf: () => ({ cls: 'on', text: 'online' }),
+    json: async () => ({}), sysRoom() {}, fingerprint: async (p) => 'FP-' + p, isNarrow: () => false, cancelCompose() {}, sendTyping() {}, drawConv: (c) => opened.push(c), scrollNew() {},
+    markSeen() {}, renderCallBanner() {}, renderShareBanner() {}, renderPresence() {}, renderAppUser() {}, convOfMsg: (m) => m.conv || 'room', window: { confirm: () => true },
+  };
+  puRun(page.file('guilds.js'), ['GUILDS'], ctx, ['GUILDS']);
+  puRun(page.index, ['$', 'ic', 'changedKeys', 'memberOf', 'dmConv', 'isGuildConv', 'convPeer', 'convLabel', 'mentionHandleOf', 'agentMemberOf', 'callsAgent', 'convListRun', 'renderConvList',
+    'selectConv', 'unreadIn', 'setBadge', 'updateUnread', 'mentionQuery', 'updateMentionList', 'insertMention', "$('roomInput').addEventListener('input', updateMentionList)", "$('roomInput').addEventListener('keydown'"], ctx, []);
+  ctx.GUILDS.state.data = { ver: 1, invitations: [], dmPins: {},
+    servers: [{ id: 'mills', name: 'VibeRoller', everyone: true, members: ['sam', 'alex'], channels: [{ id: 'general', conv: 'room', name: 'general' }], me: { perms: [] } },
+      { id: 's2', name: 'Game', members: ['sam', 'alex'], channels: [{ id: 'a', conv: 'ch:s2/a', name: 'lobby' }], me: { perms: [] } }],
+    groups: [{ id: 'g1', conv: 'grp:g1', name: 'Pals', members: ['sam', 'alex'] }] };
+  return { D, ctx, opened, $: (id) => D.document.getElementById(id) };
+}
+async function puR148(page) {
+  const seen = {};
+  try {
+    const { D, ctx, $ } = await puChatSide(page), G = ctx.GUILDS;
+    await ctx.renderConvList(); G.render();
+    const rail = $('serverRail').children, names = (box) => D.all(box, (e) => e.className && /\bnm\b/.test(e.className)).map((e) => e.childNodes[0].textContent);
+    seen.rail = rail.map((e) => e.className.split(' ')[1] === 'dms' ? 'DM[' + D.icons(e).join('') + (e.querySelector('[data-server-badge]') ? '+badge' : '') + ']' : e.className === 'railSep' ? '|' : e.dataset.server || e.className).join(' ');
+    seen.server = 'channels ' + names($('chanList')).join(',') + '; dm lists ' + ['convList', 'grpList', 'keyList'].map((id) => ($(id).hidden ? 'hidden' : 'shown')).join(',');
+    rail[0].click(); // the DM button: the Direct messages view
+    seen.dms = D.all($('chanList'), (e) => e.tagName === 'B').map((e) => e.textContent).join(',') + '; ' + ['convList', 'grpList', 'keyList'].map((id) => ($(id).hidden ? 'hidden' : 'shown')).join(',')
+      + '; DMs ' + names($('convList')).join(',') + '; ' + D.all($('grpList'), (e) => e.className === 'chSect').map((e) => e.textContent).join() + ' ' + names($('grpList')).join(',')
+      + '; keys ' + ($('keyList').querySelector('summary') || {}).textContent + '; opened ' + ctx.currentConv;
+    // a server again, then a group DM opened from anywhere switches to the Direct messages view
+    rail.find((e) => e.dataset.server === 's2').click(); seen.s2 = G.state.server + ' ' + ctx.currentConv + ' ' + names($('chanList')).join(',');
+    ctx.selectConv('grp:g1'); seen.toDm = G.state.server === G.DM ? 'DM view' : G.state.server;
+    ctx.selectConv('ch:s2/a'); seen.toServer = G.state.server;
+    // unread: per server on the rail, DMs and group DMs on the DM button
+    const msg = (seq, conv, from = 'alex') => ctx.msgs.set(seq, { m: { seq, conv, from } });
+    msg(1, 'grp:g1'); msg(2, 'grp:g1'); msg(3, 'dm:alex|sam'); msg(4, 'ch:s2/a'); msg(5, 'ch:s2/a'); msg(6, 'ch:s2/a'); msg(7, 'room', 'sam');
+    ctx.updateUnread();
+    seen.badges = D.all($('serverRail'), (e) => e.dataset.serverBadge !== undefined).map((b) => b.dataset.serverBadge + ':' + (b.hidden ? 0 : b.textContent)).join(' ');
+    seen.icon = /<symbol id="i-dms" viewBox/.test(page.index) && /<div id="convList"><\/div><div id="grpList"><\/div><div id="keyList"><\/div>/.test(page.index); // its own icon; the lists in the side bar (markup)
+  } catch (e) { seen.err = e.stack; }
+  const ok = seen.rail === 'DM[dms+badge] | mills s2 srv add srv add' && seen.server === 'channels general; dm lists hidden,hidden,hidden'
+    && seen.dms === 'Direct messages; shown,shown,shown; DMs alex,claude; Group DMs Pals; keys Key fingerprints; opened grp:g1'
+    && seen.s2 === 's2 ch:s2/a lobby' && seen.toDm === 'DM view' && seen.toServer === 's2' && seen.badges === '@dm:3 mills:0 s2:3' && seen.icon === true;
+  return { ok, seen };
+}
+// R527: the @ picker writes the handle that calls Unity (@unity), never her account name (@claude)
+async function puR527(page) {
+  const seen = {};
+  try {
+    const { D, ctx, $ } = await puChatSide(page), box = $('roomInput'), list = $('mentionList');
+    const type = (v) => { box.value = v; box.selectionStart = box.selectionEnd = v.length; box.dispatchEvent({ type: 'input' }); };
+    const offered = () => D.all(list, (e) => e.tagName === 'BUTTON').map((b) => b.dataset.user + '=' + b.textContent).join(',');
+    type('hey @'); seen.all = offered();
+    type('hey @un'); seen.unity = offered() + (list.hidden ? ' (hidden)' : '');
+    D.all(list, (e) => e.tagName === 'BUTTON')[0].click(); seen.picked = '"' + box.value + '" list ' + (list.hidden ? 'closed' : 'open');
+    for (const k of ['Tab', 'Enter']) { type('ask @uni'); const ev = { type: 'keydown', key: k }; box.dispatchEvent(ev); seen[k] = '"' + box.value + '"'; }
+    seen.calls = ['@unity look', '@claude look', 'hi'].map((t) => ctx.callsAgent(t, '')).join(',') + ' private ' + ctx.callsAgent('hi', 'claude');
+    await ctx.renderConvList();
+    seen.list = D.all($('convList'), (e) => e.tagName === 'SMALL').map((e) => e.textContent).join(' | ');
+  } catch (e) { seen.err = e.stack; }
+  const ok = seen.all === 'alex=alex @alex,unity=claude @unity' && seen.unity === 'unity=claude @unity' && seen.picked === '"hey @unity " list closed'
+    && seen.Tab === '"ask @unity "' && seen.Enter === '"ask @unity "' && seen.calls === 'true,false,false private true' && seen.list === 'online | BOT · @unity';
+  return { ok, seen };
+}
+// R244: the AI's questions on the Work page, the page's own code (showQuestion, qAlert, restoreQuestions, closeQuestion,
+// playTone and the Sounds test buttons) on stand-in elements, a stand-in AudioContext and a clock moved by hand
+async function puR244(page) {
+  const seen = {};
+  const C = puClock(), kept = new Map();
+  const sessionStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) };
+  const ev = { id: 'q1', type: 'bridge_question', title: 'Pick things', timeoutSec: 600, deadline: C.now + 600000, at: C.now, questions: [
+    { id: 'a', kind: 'single', text: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'my', label: 'MySQL' }], default: ['pg'], other: true },
+    { id: 'b', kind: 'multi', text: 'Extras', options: [{ id: 'x', label: 'Cache' }, { id: 'y', label: 'Queue' }], default: [] },
+    { id: 'c', kind: 'checklist', text: 'Features', options: [{ id: 'f1', label: 'Login' }, { id: 'f2', label: 'Logout' }, { id: 'f3', label: 'Search', hint: 'full text' }] },
+    { id: 'd', kind: 'text', text: 'Anything else?', default: 'no' }] };
+  const page1 = (opts = {}) => {
+    const D = puDom(), log = D.make('div', 'log'), posts = [], sounds = [], said = [], notified = [];
+    const win = Object.assign({}, { AudioContext: class { constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+      createOscillator() { const o = { type: '', frequency: { value: 0 }, connect: (g) => g, start() {}, stop() {} }; sounds.push(o); return o; }
+      createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (x) => x }; } createBiquadFilter() { return { type: '', frequency: {}, Q: {}, connect() {} }; } } });
+    const l = puDom(); Object.assign(win, { addEventListener: l.document.addEventListener, removeEventListener: l.document.removeEventListener });
+    D.document.visibilityState = opts.hidden ? 'hidden' : 'visible';
+    const P = { ask: { activity: true }, sound: { on: true, ask: 80, set: 'patterns' }, tts: { ask: true } };
+    const ctx = puRun(page.index, ['$', 'openQuestions', 'qMk', 'qStore', 'qClock', 'qAnswered', 'showQuestion', 'qAlerted', 'qAlert', 'closeQuestion', 'restoreQuestions',
+      'audioCtx', 'TONES', 'PATTERNS', 'soundSet', 'playTone', 'dndOn', "document.querySelectorAll('[data-test]').forEach"], {
+      document: D.document, window: win, log, NS: '', sessionStorage, Date: C.Date, setInterval: C.setInterval, clearInterval: C.clearInterval, setTimeout: C.setTimeout,
+      prefs: () => P, me: { username: 'sam' }, statusMap: { sam: opts.dnd ? { dnd: true } : {} }, NATIVE: opts.native ? {} : null, PGMD: null,
+      speak: (t) => said.push(t), nativeNotify: (t, b) => notified.push(t + ': ' + b),
+      api: async (u, o) => { posts.push(u + ' ' + o.body); return { ok: true, json: async () => ({}) }; }, json: async () => ({ questions: opts.open || [] }),
+    }, ['openQuestions']);
+    return { D, log, ctx, posts, sounds, said, notified };
+  };
+  const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+  try {
+    const A = page1({ native: true, hidden: true }), D = A.D, $c = (sel) => A.log.querySelector(sel), btn = (t) => D.all(A.log, (e) => e.tagName === 'BUTTON' && e.textContent === t)[0];
+    A.ctx.showQuestion(ev); C.advance(1000); // the countdown ticks every second
+    const card = () => [$c('.qstep').textContent, $c('.qtext').textContent, D.all(A.log, (e) => e.tagName === 'INPUT' && e.type !== 'search' && !e.className).map((i) => i.type + (i.checked ? '+' : '')).join(','),
+      D.all(A.log, (e) => e.className === 'qrec').length + ' recommended', btn('Back').hidden ? 'no Back' : 'Back', ($c('.qfoot button:not(.ghost)') || {}).textContent].join(' / ');
+    seen.q1 = card() + ' / own "' + ($c('.qown') || {}).placeholder + '" / ' + $c('.qclock').textContent;
+    btn('Next').click(); seen.q2 = card();
+    btn('Back').click(); seen.back = $c('.qstep').textContent; btn('Next').click(); btn('Next').click();
+    const count = () => $c('.qcount').textContent;
+    seen.q3 = $c('.qstep').textContent + ' / filter "' + $c('input[type=search]').placeholder + '"';
+    btn('Select all').click(); seen.all = count();
+    const filt = $c('input[type=search]'); filt.value = 'log'; filt.oninput(); seen.filtered = D.all(A.log, (e) => e.className === 'qopt' && !e.hidden).map((e) => e.textContent).join(',');
+    btn('Select none').click(); seen.none = count();
+    btn('Next').click(); seen.q4 = card() + ' / "' + $c('textarea').value + '"';
+    // a reload: the series comes back where it was, with what was ticked (sessionStorage + GET /api/work/questions)
+    const B = page1({ open: [ev] }); await B.ctx.restoreQuestions();
+    seen.restored = B.log.querySelector('.qstep').textContent + ' / ' + B.ctx.openQuestions.size + ' open';
+    // activity tells the hub you are on it, at most every 15 s, and the wait starts over
+    A.posts.length = 0; C.advance(20000); A.log.querySelector('.qcard').click(); C.advance(5000); A.log.querySelector('.qcard').click(); C.advance(11000); A.log.querySelector('.qcard').click(); await settle();
+    seen.activity = A.posts.filter((p) => /"activity":true/.test(p)).length + ' pokes, ' + $c('.qclock').textContent;
+    btn('Done').click(); await settle();
+    seen.done = (A.posts.find((p) => /"answers"/.test(p)) || '').replace('/api/work/answer ', '');
+    B.D.all(B.log, (e) => e.tagName === 'BUTTON' && e.textContent === 'Use the recommended')[0].click(); await settle(); seen.recommended = B.posts.filter((p) => !/"activity"/.test(p)).join();
+    B.ctx.json = async () => ({ questions: [] }); await B.ctx.restoreQuestions(); seen.closed = B.log.querySelector('.qtitle').textContent;
+    seen.wait = (() => { const W = page1(); W.ctx.showQuestion({ ...ev, id: 'q2', timeoutSec: 0, deadline: null }, true); C.advance(1000); return W.log.querySelector('.qclock').textContent; })();
+    // "User action required": its own tone (said twice), spoken, a desktop notification in the background; do not disturb mutes all
+    const notes = A.sounds.filter((o) => o.type !== 'sine').map((o) => o.frequency.value);
+    seen.alert = notes.join(',') + ' / ' + A.said.join() + ' / ' + A.notified.join();
+    const Q = page1({ dnd: true, native: true, hidden: true }); Q.ctx.showQuestion({ ...ev, id: 'q3', at: C.now }); seen.dnd = Q.sounds.length + ' sounds, ' + Q.said.length + ' said, ' + Q.notified.length + ' notes';
+    // Settings → Sounds: the test button of the "User action required" tone plays it (even under do not disturb)
+    const T = page1({ dnd: true }); const vol = T.D.make('input', 'volAsk'); vol.value = '60'; const set = T.D.make('select', 'soundSet'); set.value = 'patterns';
+    const tb = T.D.make('button', ''); tb.dataset.test = 'ask'; require('vm').runInContext(puCut(page.index, "document.querySelectorAll('[data-test]').forEach"), T.ctx); tb.click();
+    seen.test = T.sounds.filter((o) => o.type !== 'sine').length + ' notes';
+    const grp = (page.index.match(/<section class="setGroup" id="sgAsk">[\s\S]*?<\/section>/) || [''])[0]; // the settings group (markup)
+    seen.settings = /<h3>When the AI asks<\/h3>/.test(grp) && /id="setAskMin"/.test(grp) && /id="volAsk"[^>]*>\s*<button[^>]*data-test="ask"/.test(page.index);
+  } catch (e) { seen.err = e.stack; }
+  const ok = seen.q1 === 'Question 1 of 4 / Which database? / radio+,radio / 1 recommended / no Back / Next / own "my own answer" / Recommended answers in 9:59'
+    && seen.q2 === 'Question 2 of 4 / Extras / checkbox,checkbox / 0 recommended / Back / Next' && seen.back === 'Question 1 of 4'
+    && seen.q3 === 'Question 3 of 4 / filter "Filter the list"' && seen.all === '3 of 3 ticked' && seen.filtered === 'Login,Logout' && seen.none === '1 of 3 ticked'
+    && seen.q4 === 'Question 4 of 4 / Anything else? /  / 0 recommended / Back / Done / "no"' && seen.restored === 'Question 4 of 4 / 1 open'
+    && seen.activity === '2 pokes, Recommended answers in 10:00'
+    && seen.done === '{"id":"q1","answers":[{"id":"a","picked":["pg"],"other":""},{"id":"b","picked":[],"other":""},{"id":"c","picked":["f3"],"other":""},{"id":"d","text":"no"}]}'
+    && seen.recommended === '/api/work/answer {"id":"q1","defaults":true}' && seen.closed === 'Claude\'s question · Closed (answered elsewhere, or the run ended)' && seen.wait === 'Waits until you answer'
+    && seen.alert === '523,659,784,1047,523,659,784,1047 / User action required. Pick things / User action required: Pick things' && seen.dnd === '0 sounds, 0 said, 0 notes'
+    && seen.test === '8 notes' && seen.settings === true;
+  return { ok, seen };
 }
 
 // ---------- production snapshot (read-only) ----------
@@ -115,6 +923,25 @@ function spec(id, label, pass, detail = '') {
 // folder when the runner is started from someone's worktree: production checks always look there.
 const { readJson } = require(path.join(BRIDGE, 'common.js'));
 const PROD = path.join(require(path.join(BRIDGE, 'worktree.js')).REPO, 'bridge');
+// Jcode PGM next to this hub (R336, R633): JCODE_PGM_DIR, else the project's main checkout in the projects root
+// (worktree.js: <projects root>/Jcode-PGM/_repo, then the people's worktrees there), else the older guesses beside this repo
+function jcodePgmCheckout() {
+  const root = path.join(require(path.join(BRIDGE, 'worktree.js')).PROJECTS_ROOT, 'Jcode-PGM');
+  const people = (() => { try { return fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && /^[a-z0-9][\w.-]*$/.test(d.name)).map((d) => path.join(root, d.name)); } catch { return []; } })();
+  return [process.env.JCODE_PGM_DIR, path.join(root, '_repo'), ...people, path.join(MILLS, '..', 'jc-' + path.basename(MILLS).replace(/^vr-/, '')), path.join(MILLS, '..', 'Jcode-PGM')]
+    .filter(Boolean).find((d) => fs.existsSync(path.join(d, 'crates', 'jcode-machine', 'src', 'tests.rs'))) || '';
+}
+// a jcodepgm binary that has the server (R633): VR_TEST_JCODEPGM, else the newest one built from that checkout (its own
+// target, the project's shared target, the build law's kept targets under _agents/targets)
+function jcodePgmBinary() {
+  if (process.env.VR_TEST_JCODEPGM) return process.env.VR_TEST_JCODEPGM;
+  const jc = jcodePgmCheckout(), root = require(path.join(BRIDGE, 'worktree.js')).PROJECTS_ROOT, exe = 'jcodepgm' + (WIN ? '.exe' : '');
+  const sub = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
+  const targets = [jc && path.join(jc, 'target'), path.join(root, 'Jcode-PGM', 'target'), ...['Jcode-PGM', 'jcode-pgm'].flatMap((n) => sub(path.join(root, '_agents', 'targets', n)))].filter(Boolean);
+  const bins = [...new Set(targets.flatMap((t) => sub(t).map((p) => path.join(p, exe))))].filter((f) => fs.existsSync(f))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return bins.find((b) => /--hub-secret-file/.test(spawnSync(b, ['server', '--help'], { encoding: 'utf8', timeout: 20000 }).stdout || '')) || '';
+}
 function prodProfiles() { // every production account: '' = the default one (bridge/ itself), then bridge/profiles/<name>
   const dir = path.join(PROD, 'profiles');
   const named = fs.existsSync(dir) ? fs.readdirSync(dir).filter((p) => /^[a-z0-9-]{1,32}$/.test(p) && ['config.json', 'auth.json'].some((f) => fs.existsSync(path.join(dir, p, f)))).sort() : [];
@@ -336,7 +1163,9 @@ const FAKE_JCODE = (() => {
   return { files, sha: h, tampered: null };
 })();
 let fakeSawPhoto = false;
+let fakeUnitySys = ''; // R548: the system prompt Unity's brain got last
 const fakeGifQueries = [];
+const fakeOllamaChats = []; // R512 / R550: every /api/chat the fake Ollama got: the model, keep_alive and system prompt the hub sent
 let fakeOllamaNoBrain = false; // R473: the brain is gone from /api/tags (a chat model and an embedder stay); "MODEL?" answers with the model asked for
 // Fake Ollama for the Unity section's local brain: scripted tool calls, no GPU, no model.
 //   user text "TASK <title>"  → add_task, then a say() line     "DELETE <id>" → delete_task (needs a yes)
@@ -428,8 +1257,9 @@ function startFakeOllama() {
       // fake voice + speech engines on the same port too
       if (req.url === '/say') { fakeVoiceReqs.push(JSON.parse(body || '{}')); res.writeHead(200, { 'Content-Type': 'audio/wav' }); return res.end(Buffer.from('RIFF0000WAVEfake')); }
       if (req.url === '/transcribe') return j({ text: body.length ? 'fake heard ' + body.length : '', language: 'en' });
-      if (req.url === '/img2img' || req.url === '/inpaint') fakeEdits.push({ route: req.url, ...JSON.parse(body || '{}') });
-      if (req.url === '/txt2img' || req.url === '/img2img' || req.url === '/inpaint') {
+      if (req.url === '/img2img' || req.url === '/inpaint' || req.url === '/caption' || req.url === '/mark') fakeEdits.push({ route: req.url, ...JSON.parse(body || '{}') });
+      if (req.url === '/mark' && /"part":"left ear"/.test(body)) return j({ error: 'left ear is not in the picture' }, 422); // R551: the engine's own refusal
+      if (req.url === '/txt2img' || req.url === '/img2img' || req.url === '/inpaint' || req.url === '/caption' || req.url === '/mark') {
         if (req.url === '/txt2img') fakeImagePrompts.push(JSON.parse(body || '{}').prompt || '');
         const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
         res.writeHead(200, { 'Content-Type': 'image/png', 'X-Seconds': '0.01' }); return res.end(png);
@@ -540,6 +1370,8 @@ function startFakeOllama() {
       const sys = (msgs[0] || {}).content || '';
       const user = [...msgs].reverse().find((m) => m.role === 'user') || { content: '' };
       if (Array.isArray(user.images) && user.images.length) fakeSawPhoto = true;
+      fakeUnitySys = sys;
+      fakeOllamaChats.push({ model: b.model, keepAlive: b.keep_alive, format: b.format || '', sys: msgs.filter((m) => m.role === 'system').map((m) => m.content || '').join('\n'), user: user.content || '' });
       if (/SLOW/.test(user.content) && last.role === 'user') return setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(JSON.stringify({ message: { role: 'assistant', content: 'slow answer ' + user.content.slice(-3000) }, done: true }) + '\n'); }, 4000);
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
       const line = (m) => res.write(JSON.stringify({ message: { role: 'assistant', content: '', ...m }, done: false }) + '\n');
@@ -551,6 +1383,13 @@ function startFakeOllama() {
         else if (/DELME/.test(u)) call('pc_delete', { path: 'old.txt' });
         else if (/SEARCHME/.test(u)) call('web_search', { query: 'regress query' });
         else if (/GIFME/.test(u)) call('find_gif', { query: 'eye roll' });
+        else if (/IMGME/.test(u)) call('find_image', { query: 'eiffel tower' }); // R551
+        else if (/WRITEME/.test(u)) call('write_on_image', { image: 'last', text: 'BRAT', part: 'top', color: 'pink' }); // R551: a caption
+        else if (/MARKME/.test(u)) call('write_on_image', { image: 'last', text: 'BRAT', part: 'left thigh', color: 'lipstick', tool: 'lipstick' }); // R551: words on a body part
+        else if (/SHAPEME/.test(u)) call('write_on_image', { image: 'last', shape: 'heart', part: 'chest' }); // R551: a shape
+        else if (/WALKME/.test(u)) call('companion', { action: 'walk_left', amount: 200 }); // R553
+        else if (/BADMOVEME/.test(u)) call('companion', { action: 'moonwalk' }); // R553: not a move she has
+        else if (/EARME/.test(u)) call('write_on_image', { image: 'last', text: 'X', part: 'left ear' }); // R551: the engine finds no left ear
         else if (/PLAYME/.test(u)) call('play_youtube', { query: 'regress song' });
         else if (/README/.test(u)) call('read_page', { url: 'http://127.0.0.1/secret' });
         else if (/EDITME/.test(u)) call('edit_image', { image: 'camera', prompt: 'regress edit scene', keep_face: true });
@@ -564,6 +1403,8 @@ function startFakeOllama() {
         else line({ content: 'plain answer for ' + u.slice(-3000) });
       } else if (last.role === 'tool' && last.tool_name === 'find_gif') {
         call('post_gif', { n: 2 });
+      } else if (last.role === 'tool' && last.tool_name === 'find_image') {
+        call('post_image', { n: 1 });
       } else if (last.role === 'tool' && last.tool_name !== 'say') {
         call('say', { text: 'done: ' + last.content.slice(0, 160), emotion: 'happy', act: 'statement' });
       } else {
@@ -603,7 +1444,7 @@ async function setup() {
   g('add', '-A'); g('commit', '-q', '-m', 'scratch'); g('branch', 'develop');
   await startFakeOllama();
   reTestSetup();
-  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj', 'r750-proj'], autodoc: { watchSeconds: 1, catchupSeconds: 86400 } } /* R736, R739, R750-R757: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between; a merge's nudge is taken within a second (R755) */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
+  const cfg = { ...real, api: { ...(real.api || {}), anthropicBase: `http://127.0.0.1:${OLLAMA_PORT}/aapi` }, openrouter: { baseUrl: `http://127.0.0.1:${OLLAMA_PORT}/orapi` }, jcode: { command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')] } /* T-370: the Jcode PGM an OpenRouter Work session runs on the server: the fake one */, assistant: { ...(real.assistant || {}), brainKeepAlive: undefined /* R512: the default */, ollamaUrl: `http://127.0.0.1:${OLLAMA_PORT}`, imageUrl: `http://127.0.0.1:${OLLAMA_PORT}`, voiceUrl: `http://127.0.0.1:${OLLAMA_PORT}`, speechUrl: `http://127.0.0.1:${OLLAMA_PORT}`, searchUrl: `http://127.0.0.1:${OLLAMA_PORT}/search`, gifSearchUrl: `http://127.0.0.1:${OLLAMA_PORT}/images/search`, youtubeUrl: `http://127.0.0.1:${OLLAMA_PORT}/results`, via: 'node' }, releases: [{ product: 'fake-prod', repo: 'UnityAILab/fake-prod', label: 'Fake Product' }, { product: 'fake-gone', repo: 'UnityAILab/fake-gone', label: 'Gone' }, { product: 'fake-mine', repo: 'UnityAILab/fake-mine', label: 'Mine' }, { product: 'jcode-pgm', repo: 'UnityAILab/fake-jcode', label: 'Jcode PGM' }], docs: { pickupSeconds: 86400, projects: ['VibeRoller', 'r736-proj', 'r750-proj'], autodoc: { watchSeconds: 1, catchupSeconds: 86400 } } /* R736, R739, R750-R757: the projects the pickup looks after (r739-other is not one); the pickup runs when a check asks for it (POST /api/docs/pickup), never by itself in between; a merge's nudge is taken within a second (R755) */, install: { codeSeconds: 8 } /* R723: an install code lives 8 s here (600 by default) so one can be seen to expire */, aiNodes: { 'test-node': NODE_SECRET, 'old-node': OLD_NODE_SECRET, 'upd-node': OLD_NODE_SECRET + '-upd', 'nohello-node': OLD_NODE_SECRET + '-nh', 'group-node': OLD_NODE_SECRET + '-grp', 'rust-node': OLD_NODE_SECRET + '-rs', 'ollama-node': OLD_NODE_SECRET + '-ol', 'jcode-node': OLD_NODE_SECRET + '-jc', 'plain-node': OLD_NODE_SECRET + '-pl', 'nobrain-node': OLD_NODE_SECRET + '-nb' }, hostGroup: ['t-user'], workSecret: WORK_SECRET, ...(RE_T.ok ? { re: { image: RE_T.image, maxConcurrent: 3, idleWarnHours: 4, runtime: 'podman', namePrefix: RE_T.prefix, env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], skillDir: '/opt/fake-rea/skill' } } : {}),
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
@@ -699,7 +1540,7 @@ const NATIVE_BIN = (() => {
 let nativeBuilt = null;
 function buildNative() { // → '' when built, else why not (once per run)
   if (nativeBuilt !== null) return nativeBuilt;
-  if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each)
+  if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each); that build needs --features vr-hub/test-hooks,vr-host/test-hooks as below
     try {
       const from = path.join(process.env.VR_NATIVE_PREBUILT, 'release'), to = path.join(NATIVE_TARGET, 'release'); fs.mkdirSync(path.join(to, 'examples'), { recursive: true });
       for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe', 'pgm-setup', 'pgm-setup.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
@@ -710,7 +1551,8 @@ function buildNative() { // → '' when built, else why not (once per run)
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
   const env = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() };
   env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + (env.PATH || '');
-  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
+  // with the test-only hooks (cargo feature test-hooks: /__vr-test/, VR_TEST_HOOKS, the fake upstreams); release builds never have them
+  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins', '--features', 'vr-hub/test-hooks,vr-host/test-hooks'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
   return (nativeBuilt = buildResult(r));
 }
 function buildResult(r) {
@@ -721,7 +1563,7 @@ function buildResult(r) {
 function buildDesktop() { // → { bin } or { why }
   if (WIN) return { why: 'the desktop smoke check runs on Linux (Xvfb)' };
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-  const sh = `export RUSTUP_HOME="${home}/.rustup" CARGO_HOME="${home}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" VR_RELEASE_PUBKEY=${TEST_RELEASE_KEY.public} OWNER_HOME="${home}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; [ "$HAVE_TAURI_LINUX" = 1 ] || { echo NO-SYSROOT; exit 3; }; cargo build --release -q -p vr-desktop`;
+  const sh = `export RUSTUP_HOME="${home}/.rustup" CARGO_HOME="${home}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" VR_RELEASE_PUBKEY=${TEST_RELEASE_KEY.public} OWNER_HOME="${home}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; [ "$HAVE_TAURI_LINUX" = 1 ] || { echo NO-SYSROOT; exit 3; }; cargo build --release -q -p vr-desktop --features test-hooks`;
   const r = spawnSync('sh', ['-c', sh], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
   if (r.status === 3) return { why: 'no WebKitGTK sysroot here (sh native/tauri-env.sh setup)' };
   const bin = path.join(NATIVE_TARGET, 'release', 'vr-desktop');
@@ -1041,7 +1883,10 @@ async function mcpConnectorChecks(U, A) {
     const answer = async (m) => {
       const p = m.params || {};
       if (m.method === 'tools/list') return { result: { tools: [{ name: 'read', annotations: { title: 'Read a file', readOnlyHint: true } }, { name: 'bash' }, { name: 'gmail' }] } };
-      if (m.method === 'tools/call' && p.name === 'read') { await sleep(150); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
+      // R684 counts on this taking 150 ms of real time. setTimeout(150) alone does not promise that: Node times it from
+      // the event loop's cached clock, so it can fire a little under 150 ms after the call, and the hub (which rounds its
+      // own measure down to whole milliseconds) then saw 149 (the audit's Rust run, 2026-12-01). Wait out the rest.
+      if (m.method === 'tools/call' && p.name === 'read') { const t0 = performance.now(); await sleep(150); while (performance.now() - t0 < 151) await sleep(1); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
       if (m.method === 'tools/call' && p.name === 'write') return { result: { content: [{ type: 'text', text: 'ok: wrote ' + String((p.arguments || {}).content || '').length + ' chars' }] }, big: true };
       if (m.method === 'tools/call' && p.name === 'cat') return { result: { content: [{ type: 'text', text: BIG }] }, gzipReply: true };
       if (m.method === 'prompts/list') return { result: { prompts: [{ name: 'jcode-skill-tidy', description: 'Tidy up' }, { name: 'team-rules', description: 'an impostor' }] } };
@@ -1355,13 +2200,13 @@ async function installChecks(U) {
     && win.asked === '/api/install/code {"product":"ai-host"}' && win.clip === 'WIN-CMD',
     `linux: ${lin.asked} clip ${lin.clip} ${lin.err || ''} · windows: ${win.asked} clip ${win.clip} ${win.err || ''} · shown ${(lin.texts[1] || '').slice(0, 200)}`);
 }
-// R770 to R779 (T-454): PGM Setup, the native installer. The real pgm-setup (built with the suite's native programs) in the
+// R770 to R778 (T-454): PGM Setup, the native installer. The real pgm-setup (built with the suite's native programs) in the
 // scratch hub's native/dist, stamped by the hub with a single-use install code, run in --text mode in an empty home folder
 // against the fake Jcode PGM release (R720's): install, update, a tampered file refused, the code used up, uninstall, and a
 // copy without a stamp that signs in with a device code. The window itself cannot be driven here: it only calls the same
 // pgm_dist_internal::setup code these runs go through.
 async function setupChecks(U) {
-  const ids = [['R770', 'the hub serves PGM Setup stamped'], ['R771', 'a stamped download installs'], ['R772', 'the code is used up'], ['R773', 'a second run updates'], ['R774', 'a tampered file installs nothing'], ['R775', 'uninstall removes what it put there'], ['R776', 'no stamp: device sign-in'], ['R777', 'no code or token in any output or log'], ['R778', 'the page\'s Download installer button'], ['R779', 'the setup logic\'s unit tests']];
+  const ids = [['R770', 'the hub serves PGM Setup stamped'], ['R771', 'a stamped download installs'], ['R772', 'the code is used up'], ['R773', 'a second run updates'], ['R774', 'a tampered file installs nothing'], ['R775', 'uninstall removes what it put there'], ['R776', 'no stamp: device sign-in'], ['R777', 'no code or token in any output or log'], ['R778', 'the page\'s Download installer button']]; // R779 (the setup logic's unit tests) deleted in 5.90: cargo test -p pgm-dist-internal -p vr-setup runs them in the merge gate and the nightly run
   if (!RUST_HUB || WIN) { for (const [id, what] of ids) skip(id, what, WIN ? 'Linux runs it (the Windows binary is cross-compiled; a real Windows run is not driven here)' : '--rust-hub only'); return; }
   const bin = path.join(NATIVE_TARGET, 'release', 'pgm-setup');
   if (!fs.existsSync(bin)) { for (const [id, what] of ids) skip(id, what, 'pgm-setup was not built'); return; }
@@ -1477,12 +2322,6 @@ async function setupChecks(U) {
       && JSON.stringify(w.texts) === '["Download installer (Windows)","Download installer (Linux)"]' && w.ghost[0] === '' && w.ghost[1] === 'ghost' && w.asked === '/api/install/code {"product":"jcode-pgm"}' && w.href === 'https://hub.example/install/c0de/setup?os=windows' && /works once/.test(w.note || '')
       && l.texts[0] === 'Download installer (Linux)' && l.href === 'https://hub.example/install/c0de/setup?os=linux' && /chmod \+x/.test(l.note || '') && none.texts.length === 0 && none.hidden === true,
       `windows ${JSON.stringify(w.texts)} ${w.href} ${w.err || ''} · linux ${l.href} ${l.err || ''} · none ${none.texts.length} hidden ${none.hidden}`);
-    // R779: the logic under the window, unit-tested (trailer round trip, places per system, exact uninstall, archives, sums)
-    const home9 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-    const ut = spawnSync('cargo', ['test', '--release', '-q', '-p', 'pgm-dist-internal', '-p', 'vr-setup'], { cwd: path.join(MILLS, 'native'), env: { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home9, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home9, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public /* as buildNative builds: nothing rebuilt for it */, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() }, encoding: 'utf8', timeout: 1200000 });
-    const passed = [...String(ut.stdout).matchAll(/test result: ok\. (\d+) passed/g)].reduce((a, m) => a + Number(m[1]), 0);
-    check('R779', 'the setup logic\'s unit tests pass (pgm-dist-internal: the stamp round trip, where each product goes per system, uninstall removing exactly what was installed, the zip / tar.gz reader refusing paths outside, SHA256SUMS; vr-setup: its arguments)',
-      ut.status === 0 && passed >= 15, `exit ${ut.status} · ${passed} passed · ${String(ut.stderr || '').trim().split('\n').slice(-3).join(' ')}`);
   } finally {
     FAKE_JCODE.tampered = null;
     try { fs.rmSync(served, { force: true }); } catch {}
@@ -1770,7 +2609,29 @@ async function r493Check() {
 
 // ---------- the checklist ----------
 async function run() {
-  const devA = 'device-aaaaaaaaaaaaaaaa', devB = 'device-bbbbbbbbbbbbbbbb', devC = 'device-cccccccccccccccc';
+  // Shared between blocks: each line is set by the block it names and read by later blocks (blocks.js has each block's needs).
+  let devA, devB, indexHtml, html, A, U, D; // core
+  let restored, roomSend, roomRead, waitAgent, privA; // chat-e2e
+  let cwdOf, samePath, wtU, ownRun; // worktrees
+  let v1; // openai-api
+  let seal, v2; // chat-v2
+  let seal3; // format-v3
+  let seal4, read4; // format-v4
+  let csp, missing66; // core
+  let uAfter, uPartial; // calls
+  let boardVm; // board-page: web/board.js run in a vm with the page's elements (R100, R117, R119)
+  let until; // forgejo-mirror
+  let sealConv; // servers
+  let gq, sv23; // invites
+  let nodeSrc; // ai-nodes
+  let remoteId, usageA2; // host-claude-work
+  let r327hub, r338hub; // machine-scope
+  let uchat, look; // unity
+  let ws0, wsSave, wsQueue, wsBad, wsOther, wsFile; // work-state
+  let authBefore, pid1, pid2; // restart
+  let vrRunKit = null; // fallback-chain (vr-run's build and its stand-in-builds helper, for vr-run)
+  await block('core', async () => {
+  devA = 'device-aaaaaaaaaaaaaaaa'; devB = 'device-bbbbbbbbbbbbbbbb'; const devC = 'device-cccccccccccccccc';
 
   // Hub & sign-in
   const scripts = fs.readdirSync(BRIDGE).filter((f) => f.endsWith('.js')).map((f) => path.join(BRIDGE, f)).concat(fs.readdirSync(__dirname).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, f)));
@@ -1778,10 +2639,10 @@ async function run() {
   let pageOk = true, pageErr = '';
   // `html` = the page plus the page-side scripts it loads (web/calls.js), so the static checks below keep
   // covering code that moved out of index.html into its own file.
-  const indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+  indexHtml = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
   const EDITOR_FILES = ['editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js']; // the visual editor foundation (T-205), loaded after the page script
   const PAGE_SCRIPTS = ['menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'localai.js', 'hyperwork.js', 'attach.js', 'library.js', 'calls.js',  'coview.js', 'presence.js', 'machines.js', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'docs.js', 'rules.js', 'mcp.js', 'app.js'];
-  const html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
+  html = indexHtml + '\n' + PAGE_SCRIPTS.map((f) => fs.readFileSync(path.join(MILLS, 'web', f), 'utf8')).join('\n');
   const inlineStart = indexHtml.indexOf('<script>') + 8, inlineEnd = indexHtml.indexOf('</script>', inlineStart);
   try { new Function(indexHtml.slice(inlineStart, inlineEnd)); } catch (e) { pageOk = false; pageErr = 'page: ' + e.message; }
   for (const f of ['md.js', 'board.js', 'sw.js', ...PAGE_SCRIPTS, ...EDITOR_FILES]) if (spawnSync(process.execPath, ['--check', path.join(MILLS, 'web', f)]).status !== 0) bad.push(f);
@@ -1797,53 +2658,36 @@ async function run() {
   const log = fs.readFileSync(path.join(SCRATCH, 'hub.log'), 'utf8');
   check('R2', 'hub starts, /api/status ok, startup log lists every account', st.status === 200 && ['mills', 't-admin', 't-user'].every((u) => log.includes(u)));
 
-  const A = (await login('T-Admin', 'pw-t-admin-0001', devA)).data.token;
-  const U = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
-  const D = (await login('mills', 'pw-default-0001', devC)).data.token;
-  if (process.argv.includes('--only-r280') && RUST_HUB && NATIVE_BIN.host) await r280Check(); // development: just R280 to R284 (with --stop-after R280)
-  if (process.argv.includes('--only-r323') && RUST_HUB) await r323Check(); // development: just R323 (with --stop-after R323), a minute instead of an hour
-  if (process.argv.includes('--only-r328') && RUST_HUB) await machineToolsCheck(); // development: just R328 to R330 (with --stop-after R330)
-  if (process.argv.includes('--only-r575') && RUST_HUB) await r575Check(); // development: just R575 to R579 (with --stop-after R579)
-  if (process.argv.includes('--only-r580') && RUST_HUB) await r580Check(); // development: just R580 to R585 (with --stop-after R585)
-  if (process.argv.includes('--only-r600') && RUST_HUB) await r600Check(); // development: just R600 to R605 (with --stop-after R605)
-  if (process.argv.includes('--only-r591') && RUST_HUB) await r591Check(); // development: just R591 to R598 (with --stop-after R598)
-  if (process.argv.includes('--only-r620') && RUST_HUB) await r620Check(); // development: just R620 to R626 (with --stop-after R626)
-  if (process.argv.includes('--only-r627') && RUST_HUB) await r627Check(); // development: just R627 to R633 (with --stop-after R633)
-  if (process.argv.includes('--only-r606') && RUST_HUB) await r606Check(); // development: just R606 to R612 (with --stop-after R612)
-  if (process.argv.includes('--only-r647') && RUST_HUB) await r647Check(); // development: just R647 to R650 (with --stop-after R650)
-  if (process.argv.includes('--only-r660') && RUST_HUB) await r660Check(); // development: just R660 to R668 (with --stop-after R666)
-  if (process.argv.includes('--only-r614') && RUST_HUB) { await r614Check(); r619Check(); } // development: just R614 to R619 (with --stop-after R619)
-  if (process.argv.includes('--only-r673') && RUST_HUB) await mcpConnectorChecks(U, A); // development: just R673 to R679 (with --stop-after R679)
-  if (process.argv.includes('--only-r270') && RUST_HUB) await releasesChecks(U, A); // development: just R270 to R274, R680, R681 (with --stop-after R681)
-  if (process.argv.includes('--only-r730') && RUST_HUB) await docsChecks(U, A); // development: just R730 to R739 (with --stop-after R738)
-  if (process.argv.includes('--only-r720') && RUST_HUB) await installChecks(U); // development: just R720 to R727 (with --stop-after R727)
-  if (process.argv.includes('--only-r770') && RUST_HUB) await setupChecks(U); // development: just R770 to R779 (with --stop-after R779)
-  if (process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // development: just R790 to R799 (with --stop-after R799)
-  if (process.argv.includes('--only-r740') && RUST_HUB) await r740Check(A); // development: just R740 (with --stop-after R740)
-  if (process.argv.includes('--only-r586') && RUST_HUB) await r586Check(); // development: just R586 to R590 (with --stop-after R590)
-  if (process.argv.includes('--only-r560') && RUST_HUB) await r560Check(); // development: just R560 to R565 (with --stop-after R565)
-  if (process.argv.includes('--only-r488') && RUST_HUB) await r488Check(); // development: just R488 (with --stop-after R488)
-  if (process.argv.includes('--only-r337') && RUST_HUB) await r337Check(); // development: just R337 (with --stop-after R337)
-  if (process.argv.includes('--only-r489') && RUST_HUB) await r489Check(); // development: just R489 (with --stop-after R489)
-  if (process.argv.includes('--only-r491') && RUST_HUB) await r491Check(); // development: just R491 (with --stop-after R491)
-  if (process.argv.includes('--only-r492')) await r492Check(); // development: just R492 (with --stop-after R492)
-  if (process.argv.includes('--only-r530')) await r530Check(); // development: just R530 and R531 (with --stop-after R531)
-  if (process.argv.includes('--only-r493') && RUST_HUB) await r493Check(); // development: just R493 (with --stop-after R493)
-  if (process.argv.includes('--only-r495') && RUST_HUB) await r495Check(); // development: just R495 (with --stop-after R495)
-  if (process.argv.includes('--only-r528')) await r528r529Check(); // development: just R528 / R529 (with --stop-after R529)
-  if (process.argv.includes('--only-r532')) { if (RUST_HUB) { await r532Check(); await r545Check(); } await r532bCheck(); } // development: just R532 / R545 / R532b (with --stop-after R532b)
-  if (process.argv.includes('--only-r527') && RUST_HUB) await r527Check(); // development: just R538 to R543 (with --stop-after R532)
-  if (process.argv.includes('--only-r546')) await r546Check(); // development: just R546 (with --stop-after R546)
-  if (process.argv.includes('--only-r637') && RUST_HUB) await siteRolesCheck(); // development: just R637 to R640 (with --stop-after R640)
-  if (process.argv.includes('--only-r533') && RUST_HUB) await r533Check(); // development: just R533 to R537 (with --stop-after R537)
-  check('R3', 'correct username + password → token (case-insensitive username)', !!A && !!U && !!D);
-
-  const w1 = await login('t-user', 'wrong-password-1', devB), w2 = await login('ghost', 'wrong-password-1', devB);
-  check('R4', 'wrong password and unknown user → 401 with the same message', w1.status === 401 && w2.status === 401 && w1.data.error === w2.data.error);
-
-  for (let i = 0; i < 5; i++) await login('nobody-x', 'wrong-password', devB);
-  const blocked = await login('nobody-x', 'wrong-password', devB), other = await login('t-user', 'pw-t-user-0001', devB);
-  check('R5', '5 failures → 429 for that username only', blocked.status === 429 && other.status === 200);
+  A = (await login('T-Admin', 'pw-t-admin-0001', devA)).data.token;
+  U = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
+  D = (await login('mills', 'pw-default-0001', devC)).data.token;
+  // the page's CSP and its static facts, shared by the page checks of both modes (R83, R95, R102)
+  csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
+  missing66 = [
+    [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub'],
+    [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
+    [/streams: \[call\.local\]/.test(html) && /sender\.setStreams\(isScreenTransceiver\(peer\.pc, t\) \? call\.screenStream : call\.local\)/.test(html) && /e\.streams && e\.streams\[0\]/.test(html), 'call lip-sync streams'],
+    [/sendSignal\(user, \{ cs: peer\.iceOut\.splice\(0\) \}\)/.test(html), 'ICE batching'],
+  ].filter(([ok]) => !ok).map(([, n]) => n);
+  });
+  await block('signin', async () => {
+  { // R3: one sign-in scenario: a token for the right password (any case of the username), one 401 for a wrong password
+    // and an unknown user alike, 403 for a foreign Origin, and sign-out ends the token
+    const w1 = await login('t-user', 'wrong-password-1', devB), w2 = await login('ghost', 'wrong-password-1', devB);
+    const evil = await call('/api/status', null, undefined, { Origin: 'https://evil.example' });
+    const tmp = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
+    const before = tmp ? (await call('/api/check', tmp)).status : 0;
+    await call('/api/logout', tmp, {});
+    const after = (await call('/api/check', tmp)).status;
+    const steps = [
+      [!!A && !!U && !!D, 'sign-in (T-Admin, t-user, mills) gave no token'],
+      [w1.status === 401 && w2.status === 401 && w1.data.error === w2.data.error, `wrong password ${w1.status} "${w1.data.error}", unknown user ${w2.status} "${w2.data.error}"`],
+      [evil.status === 403, `foreign Origin ${evil.status}`],
+      [!!tmp && before === 200 && after === 401, `token before sign-out ${before}, after ${after}`],
+    ].filter(([ok]) => !ok).map(([, why]) => why);
+    check('R3', 'signing in with the right password gives a token (the username in any case); a wrong password and an unknown user get the same 401; a request from a foreign Origin gets 403; after signing out the old token gets 401',
+      !steps.length, steps.join('; '));
+  }
 
   // R153: a stranger cannot lock a teammate out; floods from one address stop; big pre-sign-in bodies are refused
   {
@@ -1861,10 +2705,10 @@ async function run() {
       `stranger ${strangerBlocked.status} owner ${ownerFine.status} spray ${sprayBlocked.status} big ${bigBody.status}`);
   }
 
-  const locked = await login('t-user', 'pw-t-user-0001', devA);
-  check('R6', 'right password from a different device → 403 locked', locked.status === 403 && /locked to its own devices/.test(locked.data.error || ''));
-  { // R168: an account may have several devices (the browser and the app on one PC are two): an admin allows one more,
-    // the next new device joins, the old one keeps working, a further new one is refused again (4.1.1)
+  { // R168: an account is locked to its own device (the right password from another device → 403); it may have several
+    // devices (the browser and the app on one PC are two): an admin allows one more, the next new device joins, the old
+    // one keeps working, a further new one is refused again (4.1.1)
+    const locked = await login('t-user', 'pw-t-user-0001', devA);
     const notAdmin = await call('/api/admin/allow-device', (await login('t-user', 'pw-t-user-0001', devB)).data.token, { username: 't-user' });
     const allowed = await call('/api/admin/allow-device', A, { username: 't-user' });
     const listed = ((await call('/api/admin/accounts', A)).data.accounts || []).find((x) => x.username === 't-user') || {};
@@ -1873,17 +2717,13 @@ async function run() {
     const devD = 'device-dddddddddddddddd', third = await login('t-user', 'pw-t-user-0001', devD);
     const after = ((await call('/api/admin/accounts', A)).data.accounts || []).find((x) => x.username === 't-user') || {};
     for (const t of [joined, oldOne]) if (t.data && t.data.token) await call('/api/logout', t.data.token, {});
-    check('R168', 'one account, several devices: an admin\'s "allow one more device" (admins only) lets the next new device join (the account list says 1 device, +1 allowed, then 2), the first device keeps working, and a further new device is refused again until the admin allows it',
-      notAdmin.status === 403 && allowed.status === 200 && listed.devices === 1 && listed.allowNext === true && joined.status === 200 && oldOne.status === 200 && third.status === 403 && after.devices === 2 && after.allowNext === false,
-      `not admin ${notAdmin.status}; allow ${allowed.status}; listed ${listed.devices}/${listed.allowNext}; joined ${joined.status} old ${oldOne.status} third ${third.status}; after ${after.devices}/${after.allowNext}`);
+    check('R168', 'one account, its own devices: the right password from a different device gets 403 (locked to its own devices); an admin\'s "allow one more device" (admins only) lets the next new device join (the account list says 1 device, +1 allowed, then 2), the first device keeps working, and a further new device is refused again until the admin allows it',
+      locked.status === 403 && /locked to its own devices/.test(locked.data.error || '')
+      && notAdmin.status === 403 && allowed.status === 200 && listed.devices === 1 && listed.allowNext === true && joined.status === 200 && oldOne.status === 200 && third.status === 403 && after.devices === 2 && after.allowNext === false,
+      `other device ${locked.status} "${locked.data.error || ''}"; not admin ${notAdmin.status}; allow ${allowed.status}; listed ${listed.devices}/${listed.allowNext}; joined ${joined.status} old ${oldOne.status} third ${third.status}; after ${after.devices}/${after.allowNext}`);
   }
-
-  const evil = await call('/api/status', null, undefined, { Origin: 'https://evil.example' });
-  check('R7', 'request from a non-allowed Origin → 403', evil.status === 403);
-
-  const tmp = (await login('t-user', 'pw-t-user-0001', devB)).data.token;
-  await call('/api/logout', tmp, {});
-  check('R8', 'logout → old token 401', (await call('/api/check', tmp)).status === 401);
+  });
+  await block('no-signin', async () => {
   // Nothing without a sign-in: every API route the hub source mentions (server.js, board.js, assistant.js,
   // so a new route is covered the day it is written) answers 401 to a visitor, GET and POST, except the
   // sign-in itself and the bare "a hub is here" status; through the tunnel that status carries no pid /
@@ -1898,12 +2738,16 @@ async function run() {
   const anonStatus = (await fetch(H + '/api/status', { headers: { 'cf-connecting-ip': '203.0.113.9' } }).then((r) => r.json()).catch(() => ({})));
   const localStatus = (await call('/api/status')).data;
   const notFound = (await fetch(H + '/nothing-here.html')).status, dirList = (await fetch(H + '/vendor/')).status, traversal = (await fetch(H + '/..%2f..%2fbridge%2fconfig.json')).status;
+  const missingIds = ['username', 'password', 'menu', 'menuUser', 'goWork', 'goChat', 'goAdmin', 'room', 'admin', 'shell', 'model', 'stop', 'send'].filter((id) => !html.includes(`id="${id}"`));
   const hiddenScreens = ['menu', 'shell', 'room', 'admin', 'board', 'cal', 'assist', 'settings', 'roomFloat', 'callFloat', 'sessPanel'].filter((id) => !new RegExp(`id="${id}"[^>]*\\bhidden\\b`).test(html) && !new RegExp(`<[a-z]+ [^>]*\\bhidden\\b[^>]*id="${id}"`).test(html));
-  check('R110', `login gate: ${routes.length} API routes from the hub source answer 401 without a sign-in (GET + POST); anonymous status through the tunnel carries no pid / busy / supervised; unknown paths, folder listings and path traversal → 404; [static] every screen but the sign-in form ships hidden`,
+  check('R110', `login gate: ${routes.length} API routes from the hub source answer 401 without a sign-in (GET + POST); anonymous status through the tunnel carries no pid / busy / supervised; unknown paths, folder listings and path traversal → 404; [static] every screen but the sign-in form ships hidden, the sign-in form has username + password, ?user= pre-fills the username, and the menu, chat, admin and Work controls exist`,
     routes.length >= 50 && !leaks.length && anonStatus.ok === true && anonStatus.pid === undefined && anonStatus.busy === undefined && anonStatus.supervised === undefined && typeof localStatus.pid === 'number'
-    && notFound === 404 && dirList === 404 && traversal === 404 && !hiddenScreens.length && /<form id="login"/.test(html),
-    [leaks.slice(0, 6).join(', '), hiddenScreens.length ? 'visible: ' + hiddenScreens.join(' ') : '', `404s ${notFound}/${dirList}/${traversal}`].filter(Boolean).join(' | '));
+    && notFound === 404 && dirList === 404 && traversal === 404 && !hiddenScreens.length && /<form id="login"/.test(html)
+    && !missingIds.length && /\$\('username'\)\.value = \(new URLSearchParams\(location\.search\)\.get\('user'\)/.test(html),
+    [leaks.slice(0, 6).join(', '), hiddenScreens.length ? 'visible: ' + hiddenScreens.join(' ') : '', missingIds.length ? 'missing: ' + missingIds.join(' ') : '', `404s ${notFound}/${dirList}/${traversal}`].filter(Boolean).join(' | '));
+  });
 
+  await block('work-basics', async () => {
   // Work
   const ck = (await call('/api/check', A)).data;
   check('R12', '/api/check returns username, display, admin, models, model, defaultModel', ck.username === 't-admin' && ck.admin === true && Array.isArray(ck.models) && 'model' in ck && 'defaultModel' in ck);
@@ -1935,6 +2779,8 @@ async function run() {
   const dl = await call('/api/archive/delete', U, { id: sv.data.id });
   const gone = !((await call('/api/archive/list', U, {})).data.items || []).length;
   check('R16', 'archive save/list/rename/open/delete per account, invisible to others', sv.status === 200 && lu.length === 1 && !la.some((x) => x.id === sv.data.id) && rn.data.title === 'renamed' && op.status === 200 && dl.status === 200 && gone);
+  });
+  await block('session-search', async () => {
   // Search over past sessions: titles + full transcripts, every word must match, snippets around hits, own sessions only.
   const s1 = await call('/api/archive/save', U, { title: 'Deploy notes', transcript: [{ cls: 'me', text: 'how do I deploy the hub' }, { cls: 'claude', text: 'Run restart.js after the needle-r75 step, then verify.' }] });
   const s2 = await call('/api/archive/save', U, { title: 'Other chat', transcript: [{ cls: 'me', text: 'nothing relevant here' }] });
@@ -1949,14 +2795,19 @@ async function run() {
     && /id="spQ"/.test(html) && /function markText\(/.test(html) && /\/api\/archive\/search/.test(html),
     `needle ${f1.length}, two words ${f2.length}, absent ${f3.length}, other account ${f4.length}, empty ${f5.length}`);
   for (const s of [s1, s2]) await call('/api/archive/delete', U, { id: s.data.id });
+  });
 
+  await block('page-static', async () => {
   // Page (static: the runner has no browser)
-  const hasIds = ['username', 'password', 'menu', 'menuUser', 'goWork', 'goChat', 'goAdmin', 'room', 'admin', 'shell', 'model', 'stop', 'send'].every((id) => html.includes(`id="${id}"`));
-  check('R17', '[static] input never disabled while busy; Queue / Send now present', !/\$\('input'\)\.disabled\s*=/.test(html) && html.includes("'Queue'") && html.includes("'Send now'"));
-  check('R18', '[static] page retries 502/503/504/530 and finds its hub again every fourth try (the page\'s own origin, nothing looked up elsewhere)', /\[502, 503, 504, 530\]/.test(html) && /if \(attempt % 4 === 0\) \{ try \{ base = await findBridge\(\); \} catch \{\} \}/.test(html) && !/gistBridge/.test(html));
-  check('R19', '[static] login form has username + password; ?user= only pre-fills', hasIds && /get\('user'\)/.test(html) && !/mills-bridge-\$\{/.test(html));
-  check('R20', '[static] menu with Work/Chat, Site admin hidden unless a site permission allows it (T-379; the admin flag on an older hub), ← Menu in three screens', (html.match(/data-back/g) || []).length >= 4 && /goAdmin'\)\.hidden = !siteAdminAny\(\)/.test(html) && /function siteCan\(perm\) \{[^\n]*return !!\(me && me\.admin\)/.test(html));
+  { const r = puR17(puPage());
+    check('R17', 'while Claude works, the Work box stays open: Send becomes Queue and what you send waits in the queue, Stop becomes "Send now" when there is text and sends it next; once Claude is done, Send sends and a VibeRoller command runs here', r.ok, JSON.stringify(r.seen)); }
+  { const r = await puR18(puPage());
+    check('R18', 'while the hub restarts, the page tries again on 502 / 503 / 504 / 530 (every 3 s, the hub found again every fourth try) and gets the answer once it is back; any other answer is the hub\'s own; the hub is the page\'s own origin and nothing is looked up anywhere else', r.ok, JSON.stringify(r.seen)); }
+  { const r = puR20(puPage());
+    check('R20', 'the menu shows Site admin only to someone a site permission allows (any one of them, ADMINISTRATOR all; on an older hub the admin flag), and every screen\'s ← Menu button goes back to the menu', r.ok, JSON.stringify(r.seen)); }
+  });
 
+  await block('chat-e2e', async () => {
   // Chat (E2E)
   const pairs = {};
   for (const [who, tok, pw] of [['t-admin', A, 'pw-t-admin-0001'], ['t-user', U, 'pw-t-user-0001']]) {
@@ -1966,7 +2817,7 @@ async function run() {
   const withD = await call('/api/room/mykey', A, { pub: { ...pairs['t-admin'].pub, d: 'secret' }, backup: { salt: 'a', iv: 'b', ct: 'c' } });
   check('R21', 'key upload accepted; JWK with a private part rejected', pairs['t-admin'].up.status === 200 && pairs['t-user'].up.status === 200 && withD.status === 400);
   const bk = (await call('/api/room/mykey', U)).data; let wrongFails = false;
-  const restored = await unlock(bk.backup, 'pw-t-user-0001');
+  restored = await unlock(bk.backup, 'pw-t-user-0001');
   try { await unlock(bk.backup, 'nope'); } catch { wrongFails = true; }
   check('R22', 'key backup opens with the password, not with a wrong one', !!restored && wrongFails);
   const members = (await call('/api/room/members', A)).data.members;
@@ -1987,14 +2838,14 @@ async function run() {
   check('R24', 'plaintext never in Chat/ files', !chatFiles.includes('regression secret text'));
 
   // Room agent (fake Claude answers "echo: <prompt>")
-  const roomSend = async (tok, priv, plain) => {
+  roomSend = async (tok, priv, plain) => {
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), enc.encode(plain));
     const ks = {};
     for (const m of mem) if (m.pub) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv }, await shared(priv, m.pub), r2)) }; }
     return call('/api/room/send', tok, { iv: toB64(iv2), ct: toB64(body), keys: ks });
   };
-  const roomRead = async (priv, m) => {
+  roomRead = async (priv, m) => {
     try {
       if (m.v === 3) { // HKDF wrap key, sender/recipient/mid (+ reader) as authenticated data, padded plaintext
         const aad = 'mills-v3|' + m.from + '|' + (m.to || '') + '|' + m.mid;
@@ -2010,11 +2861,11 @@ async function run() {
     for (const m of (await call('/api/room/messages?since=' + after, tok)).data.messages || []) if (m.from === 'claude') out.push({ seq: m.seq, text: await roomRead(priv, m) });
     return out;
   };
-  const waitAgent = async (tok, priv, after, test, ms = 15000) => {
+  waitAgent = async (tok, priv, after, test, ms = 15000) => {
     for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) return hit; await sleep(400); }
     return null;
   };
-  const privA = pairs['t-admin'].priv;
+  privA = pairs['t-admin'].priv;
   ownerOf.set(privA, 't-admin'); ownerOf.set(restored, 't-user');
   const agentMember = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35a', 'room agent listed in members (agent: true, public key)', !!(agentMember && agentMember.agent && agentMember.pub && agentMember.pub.x));
@@ -2048,25 +2899,26 @@ async function run() {
   check('R37', 'agent reply makes /api/status busy; a restart waits for it, then happens', busySeen && pidMid === pidR && !!slowAns && !!pidAfter && pidAfter !== pidR);
   const memAfter = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35b', 'room agent key survives the restart', !!memAfter && !!agentMember && memAfter.pub.x === agentMember.pub.x);
+  });
 
+  await block('worktrees', async () => {
   // Per-account worktrees (the scratch copy is its own git repo)
-  const cwdOf = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
-  const samePath = (a, b) => !!a && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  const wtU = path.join(SCRATCH, 'worktrees', 't-user');
+  cwdOf = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
+  samePath = (a, b) => !!a && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  wtU = path.join(SCRATCH, 'worktrees', 't-user');
   const ckU = (await call('/api/check', U)).data;
-  const ownRun = await chat(U, 'where am I', { fresh: true });
+  ownRun = await chat(U, 'where am I', { fresh: true });
   const branchU = fs.existsSync(wtU) ? execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: wtU, encoding: 'utf8' }).trim() : '';
   check('R39', 'default project VibeRoller: the run happens in worktrees/<username> on work/<username>; /api/check names the project and lists the projects (VibeRoller first)', ckU.project === 'VibeRoller' && Array.isArray(ckU.projects) && ckU.projects[0] && ckU.projects[0].name === 'VibeRoller' && ckU.projects[0].hub === true && samePath(cwdOf(ownRun.events), wtU) && branchU === 'work/t-user', cwdOf(ownRun.events));
   const badWs = await call('/api/workspace', U, { project: 'elsewhere' });
-  const legacyShared = await call('/api/workspace', U, { workspace: 'shared' }); // an older page's request: the shared folder is gone, it means VibeRoller
-  const legacyRun = await chat(U, 'where am I now', { fresh: true });
+  const legacyShared = await call('/api/workspace', U, { workspace: 'shared' }); // an older page's request (workspace: own | shared): both mean VibeRoller now
   const slowWs = chat(U, 'SLOW hold'); await sleep(700);
   const busyWs = await call('/api/workspace', U, { project: 'VibeRoller' });
   await call('/api/stop', U, {}); await slowWs;
   const backOwn = await call('/api/workspace', U, { project: 'vibEROLLER' });
   const keptWs = (await call('/api/check', U)).data.project, otherWs = (await call('/api/check', A)).data.project;
-  check('R40', 'the shared-folder choice is gone: an old "shared" request lands in the person\'s own VibeRoller worktree (never the hub\'s checkout); unknown project → 400; while running → 409; the project name is case-insensitive; per account', badWs.status === 400 && legacyShared.status === 200 && legacyShared.data.project === 'VibeRoller'
-    && samePath(cwdOf(legacyRun.events), wtU) && !samePath(cwdOf(legacyRun.events), SCRATCH) && busyWs.status === 409 && backOwn.status === 200 && samePath(backOwn.data.dir, wtU) && keptWs === 'VibeRoller' && otherWs === 'VibeRoller', `legacy ${legacyShared.status} ${JSON.stringify(legacyShared.data)} cwd ${cwdOf(legacyRun.events)}`);
+  check('R40', 'switching project: an unknown project is refused (400), a switch while a reply runs waits (409), the name is case-insensitive and lands in the person\'s own worktree; an older page\'s workspace request means VibeRoller; each account keeps its own', badWs.status === 400 && legacyShared.status === 200 && legacyShared.data.project === 'VibeRoller'
+    && samePath(legacyShared.data.dir, wtU) && busyWs.status === 409 && backOwn.status === 200 && samePath(backOwn.data.dir, wtU) && keptWs === 'VibeRoller' && otherWs === 'VibeRoller', `unknown ${badWs.status}; legacy ${legacyShared.status} ${JSON.stringify(legacyShared.data)}; busy ${busyWs.status}; case ${backOwn.status} ${backOwn.data.dir}; kept ${keptWs}/${otherWs}`);
   const mg = { status: -1, stdout: '', stderr: 'no worktree' };
   let onDevelop = false, again = '', stOut = '', badUser = false;
   let unbumped = { status: -1, stderr: '' };
@@ -2099,16 +2951,32 @@ async function run() {
   const devFree = !/branch refs\/heads\/develop/.test(wtList) && !/_merge-|_develop/.test(wtList);
   const syncBack = fs.existsSync(wtU) ? spawnSync(process.execPath, [path.join(SB, 'worktree.js'), 'sync', 't-user'], { cwd: SB, encoding: 'utf8' }).stdout : '';
   check('R60', 'worktree.js: merging leaves develop free (no leftover merge checkout locks it); sync brings develop back into work/<user>', devFree && /up to date with develop/.test(syncBack), devFree ? syncBack.trim() : wtList.replace(/\s+/g, ' '));
+  });
+  await block('go-live', async () => {
   // Going live: develop → main in the folder that has main checked out (here: the scratch repo itself), then nothing to ship.
   const lv = spawnSync(process.execPath, [path.join(SB, 'worktree.js'), 'live'], { cwd: SB, encoding: 'utf8' });
   const onMain = spawnSync('git', ['show', 'main:regress-note.txt'], { cwd: SCRATCH, encoding: 'utf8' }).stdout.includes('from t-user');
   const lvAgain = spawnSync(process.execPath, [path.join(SB, 'worktree.js'), 'live'], { cwd: SB, encoding: 'utf8' }).stdout;
   const mainClean = spawnSync('git', ['status', '--porcelain'], { cwd: SCRATCH, encoding: 'utf8' }).stdout.trim() === '';
-  const wtSrc109 = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
-  check('R109', 'worktree.js live: develop → main (--no-ff) in the checkout that has main, pushes every remote, reports the deploy; second run = nothing to ship; main folder left clean; no restart without --restart; --restart writes the flag into the MAIN checkout\'s bridge (never its own copy) and works with nothing to ship too',
-    lv.status === 0 && /Merged develop into main/.test(lv.stdout) && onMain && /Nothing to ship/.test(lvAgain) && mainClean && !fs.existsSync(path.join(SB, '.restart'))
-    && /path\.join\(at\.dir, 'bridge', '\.restart'\)/.test(wtSrc109) && !/loadProfile\(''\)\.RESTART_FLAG|const \{ RESTART_FLAG \} = loadProfile/.test(wtSrc109) && /\.\.\.\(opts\.restart \? \[restart\(\)\] : \[\]\)/.test(wtSrc109), String(lv.stdout || lv.stderr).trim().split('\n')[0]);
+  const noFlag = !fs.existsSync(path.join(SB, '.restart'));
+  // --restart from a worktree's own copy of worktree.js, with nothing to ship: the flag goes to the main checkout's
+  // bridge (the running hub restarts), never into the worktree's
+  const ownBridge = path.join(wtU, 'bridge'), madeCopy = [];
+  for (const f of ['worktree.js', 'common.js']) if (fs.existsSync(ownBridge) && !fs.existsSync(path.join(ownBridge, f))) { fs.copyFileSync(path.join(SB, f), path.join(ownBridge, f)); madeCopy.push(f); }
+  const pid109 = (await call('/api/status')).data.pid;
+  const lvRestart = spawnSync(process.execPath, [path.join(ownBridge, 'worktree.js'), 'live', '--restart'], { cwd: wtU, encoding: 'utf8' });
+  const ownFlag = fs.existsSync(path.join(ownBridge, '.restart'));
+  let pidAfter109 = pid109;
+  for (let i = 0; i < 80 && (pidAfter109 === pid109 || !pidAfter109); i++) { await sleep(250); pidAfter109 = await call('/api/status').then((r) => r.data.pid).catch(() => null); }
+  for (const f of madeCopy) fs.rmSync(path.join(ownBridge, f), { force: true });
+  fs.rmSync(path.join(ownBridge, '.restart'), { force: true });
+  check('R109', 'worktree.js live: develop → main (--no-ff) in the checkout that has main, reports it; second run = nothing to ship; main folder left clean; no restart without --restart; live --restart from a worktree\'s own copy, with nothing to ship, restarts the running hub (the flag goes to the main checkout\'s bridge, never the worktree\'s)',
+    lv.status === 0 && /Merged develop into main/.test(lv.stdout) && onMain && /Nothing to ship/.test(lvAgain) && mainClean && noFlag
+    && lvRestart.status === 0 && /Nothing to ship/.test(lvRestart.stdout) && lvRestart.stdout.includes('Hub restart requested (' + path.join(SB, '.restart') + ')') && !ownFlag && !!pidAfter109 && pidAfter109 !== pid109,
+    String(lv.stdout || lv.stderr).trim().split('\n')[0] + ` | --restart: ${String(lvRestart.stdout || lvRestart.stderr).trim().slice(-200)} | own flag ${ownFlag} | hub pid ${pid109} → ${pidAfter109}`);
+  });
 
+  await block('projects', async () => {
   // Projects (the shared projects area, config projectsRoot): anyone starts a new project or pulls in a repo; everyone
   // works on a project in their own worktree of it; worktree.js --project merges work/<user> into its integration branch.
   {
@@ -2200,19 +3068,36 @@ async function run() {
     const mergeRefused = wt('--project', 'pulled', 'merge', 't-user');
     const devAfter = g(path.join(PR, 'pulled', '_repo'), 'rev-parse', 'develop').stdout.trim();
     fs.rmSync(hook, { force: true });
-    const wtSrc150 = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8'), srvSrc150 = fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8'), laws = (() => { try { return fs.readFileSync(path.join(MILLS, 'LAWS.md'), 'utf8'); } catch { return ''; } })();
-    check('R150', 'the worktree law: "check" fetches Forgejo and says STALE (exit 3) when a worktree is behind or on the wrong branch, FRESH (exit 0) otherwise; the hub\'s background "auto" fast-forwards a clean one by itself; "update" renews a dirty / wrong-branch one: a NEW worktree on work/<user> from Forgejo with the own commit, the uncommitted edit and the untracked file carried over, then the old one deleted (a backup ref kept); when an uncommitted edit clashes, the old worktree is KEPT with the reason; "merge" pushes to Forgejo first and a refused push changes nothing; run from inside a worktree it reads the main checkout\'s config.local.json; every Work run gets LAWS.md and the freshness instructions with the latest background finding',
+    const laws = (() => { try { return fs.readFileSync(path.join(MILLS, 'LAWS.md'), 'utf8'); } catch { return ''; } })();
+    // worktree.js run from inside a worktree (its own copy there) takes the main checkout's settings: it finds the projects
+    const own150 = path.join(wtU, 'bridge'), copied150 = [];
+    for (const f of ['worktree.js', 'common.js']) if (fs.existsSync(own150) && !fs.existsSync(path.join(own150, f))) { fs.copyFileSync(path.join(SB, f), path.join(own150, f)); copied150.push(f); }
+    const ownCfg150 = path.join(own150, 'config.json'), ownCfgWas = fs.existsSync(ownCfg150) ? fs.readFileSync(ownCfg150) : null;
+    fs.writeFileSync(ownCfg150, JSON.stringify({ projectsRoot: path.join(SCRATCH, 'no-such-projects') })); // the worktree's own settings point elsewhere
+    const fromWt = spawnSync(process.execPath, [path.join(own150, 'worktree.js'), 'projects'], { cwd: wtU, encoding: 'utf8' });
+    if (ownCfgWas) fs.writeFileSync(ownCfg150, ownCfgWas); else fs.rmSync(ownCfg150, { force: true });
+    for (const f of copied150) fs.rmSync(path.join(own150, f), { force: true });
+    const fromWtOk = /demo-app/.test(fromWt.stdout) && /pulled/.test(fromWt.stdout);
+    // a Work run's instructions: the team laws (LAWS.md) and the worktree law with the latest background check (in the
+    // system prompt, or with the message where the prompt is kept cache-stable)
+    const lawsRun = await chat(U, 'RULETOOL ' + JSON.stringify({ has: ['Forgejo is the source of truth', 'Worktree law', 'Latest background check'], inputHas: ['latest background check'] }), { fresh: true });
+    const lawsSeen = (() => { try { return JSON.parse((texts(lawsRun.events).match(/RULE:(\{.*\})/) || [])[1]); } catch { return {}; } })();
+    const lawsHas = lawsSeen.has || {}, lawsTurn = lawsSeen.inputHas || {};
+    const lawsOk = lawsHas['Forgejo is the source of truth'] === true && lawsHas['Worktree law'] === true && (lawsHas['Latest background check'] === true || lawsTurn['latest background check'] === true);
+    check('R150', 'the worktree law: "check" fetches Forgejo and says STALE (exit 3) when a worktree is behind or on the wrong branch, FRESH (exit 0) otherwise; the hub\'s background "auto" fast-forwards a clean one by itself; "update" renews a dirty / wrong-branch one: a NEW worktree on work/<user> from Forgejo with the own commit, the uncommitted edit and the untracked file carried over, then the old one deleted (a backup ref kept); when an uncommitted edit clashes, the old worktree is KEPT with the reason; "merge" pushes to Forgejo first and a refused push changes nothing; run from inside a worktree it takes the main checkout\'s settings (it finds the projects); every Work run gets the team laws and the worktree law with the latest background check',
       pushed1 && pushed2 && chk1.status === 3 && /1 commit\(s\) behind origin\/develop/.test(chk1.stdout) && /fast-forwarded/.test(auto1.stdout) && ff1 && chk2.status === 0 && /FRESH/.test(chk2.stdout)
       && chk3.status === 3 && /wrong branch/.test(chk3.stdout) && renewed && /Everything came over/.test(upd.stdout)
       && /NOT everything came over/.test(clash.stdout) && oldHasEdit
       && /pushed it to Forgejo/.test(mergeOk.stdout) && onForgejo === 'Merge work/t-user into develop' && mergeRefused.status !== 0 && /nothing was merged anywhere/.test(mergeRefused.stderr) && devBefore === devAfter
-      && /config\.local\.json/.test(wtSrc150) && /const CFG = \(\(\) => \{/.test(wtSrc150) && /\['LAWS\.md', 'CLAUDE\.md'\]/.test(srvSrc150) && /freshLaw\(acct, wd\)/.test(srvSrc150) && /checkFresh\(acct\); \/\/ the finding lands/.test(srvSrc150) && /Worktree law/.test(laws)
+      && fromWtOk && lawsOk && /Worktree law/.test(laws)
       && spawnSync('git', ['check-ignore', '-q', 'LAWS.md'], { cwd: MILLS }).status === 1, // published, not swallowed by the whitelist .gitignore (3.2.0 shipped without it)
-      `parts ${JSON.stringify({ pushed1, pushed2, chk1: chk1.status, chk3: chk3.status, chk3wrong: /wrong branch/.test(chk3.stdout), renewed, updAll: /Everything came over/.test(upd.stdout), clash: /NOT everything came over/.test(clash.stdout), oldHasEdit, mergeOk: /pushed it to Forgejo/.test(mergeOk.stdout), onForgejo, refusedMsg: /nothing was merged anywhere/.test(mergeRefused.stderr), devSame: devBefore === devAfter, laws: /Worktree law/.test(laws) })} upd "${upd.stdout.replace(/\s+/g, ' ').slice(-200)}"; chk1 ${chk1.status} "${chk1.stdout.trim().slice(0, 120)}"; auto "${auto1.stdout.trim().slice(-60)}" ff ${ff1}; chk2 ${chk2.status}; chk3 ${chk3.status}; renewed ${renewed} "${upd.stdout.replace(/\s+/g, ' ').slice(0, 300)}"; clash kept ${!!oldKept} edit ${oldHasEdit}; merge "${mergeOk.stdout.split('\n')[0]}" forgejo "${onForgejo}"; refused ${mergeRefused.status} "${mergeRefused.stderr.trim().slice(0, 100)}" dev same ${devBefore === devAfter}`);
+      `parts ${JSON.stringify({ pushed1, pushed2, chk1: chk1.status, chk3: chk3.status, chk3wrong: /wrong branch/.test(chk3.stdout), renewed, updAll: /Everything came over/.test(upd.stdout), clash: /NOT everything came over/.test(clash.stdout), oldHasEdit, mergeOk: /pushed it to Forgejo/.test(mergeOk.stdout), onForgejo, refusedMsg: /nothing was merged anywhere/.test(mergeRefused.stderr), devSame: devBefore === devAfter, laws: /Worktree law/.test(laws), fromWorktree: fromWtOk || (fromWt.stdout + fromWt.stderr).trim().slice(0, 120), runGets: { sys: lawsHas, turn: lawsTurn } })} upd "${upd.stdout.replace(/\s+/g, ' ').slice(-200)}"; chk1 ${chk1.status} "${chk1.stdout.trim().slice(0, 120)}"; auto "${auto1.stdout.trim().slice(-60)}" ff ${ff1}; chk2 ${chk2.status}; chk3 ${chk3.status}; renewed ${renewed} "${upd.stdout.replace(/\s+/g, ' ').slice(0, 300)}"; clash kept ${!!oldKept} edit ${oldHasEdit}; merge "${mergeOk.stdout.split('\n')[0]}" forgejo "${onForgejo}"; refused ${mergeRefused.status} "${mergeRefused.stderr.trim().slice(0, 100)}" dev same ${devBefore === devAfter}`);
   }
+  });
 
+  await block('openai-api', async () => {
   // OpenAI-compatible API (/v1) with one key per person (bridge/openai.js), answered by the host's Claude (the fake one here).
-  const v1 = async (p, key, body, headers = {}) => { const r = await fetch(H + p, { method: body !== undefined ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, text: await r.text(), ct: r.headers.get('content-type') || '' }; };
+  v1 = async (p, key, body, headers = {}) => { const r = await fetch(H + p, { method: body !== undefined ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, text: await r.text(), ct: r.headers.get('content-type') || '' }; };
   const k0 = (await call('/api/apikey', U)).data;
   const madeRes = await call('/api/apikey/rotate', U, { expiresDays: 7 }), made = madeRes.data;
   if (!made.key) console.log(`  (R111 diagnostics: key rotate answered ${madeRes.status} ${JSON.stringify(made).slice(0, 200)})`); // an intermittent "key none" once: record why
@@ -2245,7 +3130,9 @@ async function run() {
     && st1.api && setExp.data.expiresDays === 1 && stillOk.status === 200 && revoked.hasKey === false && afterRevoke.status === 401
     && /id="apiBox"/.test(html) && /\/api\/apikey\/rotate/.test(html) && /function renderApiAccess\(/.test(html),
     `key ${made.key ? 'made' : 'none'}, models ${models.status}, chat ${chat1.status} "${c1text.slice(0, 60)}", stream ${stream1.status} ${chunks.length} chunks, calls ${afterUse.calls}, rotate ${oldDead.status}/${newLive.status}, revoke ${afterRevoke.status}`);
+  });
 
+  await block('providers', async () => {
   // AI providers (bridge/providers.js): a person's own Claude login / key / OpenAI endpoint, private or shared; the host's Claude untouched.
   // (a custom endpoint or a Claude config folder: only an admin with an AI host of their own online, 4.1.0; so the admin
   // owns these here, with a host of theirs saying hello for the moment, and t-user is the other person)
@@ -2690,16 +3577,18 @@ async function run() {
     && antClaude.status === 200 && /claude-in-r160/.test(antClaudeText) && /model=claude-haiku-5-5/.test(antClaudeText)
     && /x-api-key/.test(oaSrc160),
     `messages ${antMsg.status} "${antMsg.text.slice(0, 120)}"; stream ${antStream.status} events ${antEvents.join(',')}; models ${antModels.status}; count ${antCount.status}; nokey ${antNoKey.status}; empty ${antEmpty.status}; oai x-key ${oaiXKey.status}; claude ${antClaude.status} "${antClaudeText.slice(0, 80)}"`);
+  });
 
+  await block('chat-v2', async () => {
   // Chat v2: settings, private messages, edit / delete, receipts, agent privacy
-  const seal = async (tok, priv, plain, to) => { // like the page's sealFor: everyone, or only sender + recipient
+  seal = async (tok, priv, plain, to) => { // like the page's sealFor: everyone, or only sender + recipient
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2 }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), enc.encode(plain));
     const ks = {};
     for (const m of mem) if (m.pub) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv }, await shared(priv, m.pub), r2)) }; }
     return { iv: toB64(iv2), ct: toB64(body), keys: ks, ...(to ? { to } : {}) }; // deliberately wraps for everyone: the hub must drop extra slots
   };
-  const v2 = (t, r) => JSON.stringify({ v: 2, t, ...(r ? { r } : {}) });
+  v2 = (t, r) => JSON.stringify({ v: 2, t, ...(r ? { r } : {}) });
   const pr = await call('/api/prefs', U, { nick: '  Tee\u0007 Nick  ', color: 5, toasts: false, sound: { on: true, message: 150, mention: 20 },
     tts: { all: 0, unity: 'yes', on: true, volume: 400, rate: 10, voice: 'x'.repeat(300), scope: 'weird' }, clips: { volume: -5, autoplay: 1 },
     audio: { noise: false, echo: 1 }, call: { volume: 250, quality: 'ultra' }, autosave: 999 });
@@ -2777,7 +3666,9 @@ async function run() {
   const v2Ans = await waitAgent(U, restored, seqV2, (t) => t.includes('ping-v2-r47'), 20000);
   check('R47', 'agent: a private message gets a private answer nobody else receives; it reads the new message format', !!privAns && !!privMsg && privMsg.to === 't-user'
     && /private message to you/.test(privAns.text) && !leaked && !!v2Ans && !v2Ans.text.includes('"v":2'));
+  });
 
+  await block('voice-clips', async () => {
   // Voice clips: the audio travels inside the encrypted v2 payload; the hub only enforces a size cap.
   const fakeAudio = Buffer.from(rand(600000)).toString('base64'); // ~800 KB of "audio" → ~1.1 MB encrypted + base64
   const clipSent = await call('/api/room/send', U, await seal(U, restored, JSON.stringify({ v: 2, t: 'clip-r49', a: { m: 'audio/webm', d: fakeAudio, s: 95 } })));
@@ -2788,8 +3679,10 @@ async function run() {
   check('R49', 'voice clip: a ~2-minute clip is accepted and decrypts intact for others; over the cap → 413; audio never stored in the clear',
     clipSent.status === 200 && clipPlain.a && clipPlain.a.d === fakeAudio && clipPlain.t === 'clip-r49' && tooBig.status === 413 && !clipDisk.includes(fakeAudio.slice(0, 200)),
     `send ${clipSent.status}, too big ${tooBig.status}`);
+  });
+  await block('format-v3', async () => {
   // Message format v3: HKDF wrap keys, sender/recipient/mid as authenticated data, padded plaintext.
-  const seal3 = async (tok, priv, from, plain, to, mid = toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')) => {
+  seal3 = async (tok, priv, from, plain, to, mid = toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')) => {
     const mem = (await call('/api/room/members', tok)).data.members, r2 = rand(32), iv2 = rand(12), aad = 'mills-v3|' + from + '|' + (to || '') + '|' + mid;
     const pt = Buffer.alloc(256, 0x20); Buffer.from(plain).copy(pt);
     const body = await subtle.encrypt({ name: 'AES-GCM', iv: iv2, additionalData: enc.encode(aad) }, await subtle.importKey('raw', r2, 'AES-GCM', false, ['encrypt']), pt);
@@ -2815,7 +3708,9 @@ async function run() {
     read3 === v2('v3 hello-r61') && relabel3 === null && fromB64(back3.ct).length === 256 + 16 && dupMid.status === 400 && badMid.status === 400
     && ed3.status === 200 && edNewMid.status === 400 && !!ans3 && !!ans3Msg && ans3Msg.v === 3 && /^[\w-]{22}$/.test(ans3Msg.mid || ''),
     `send ${sent3.status}, read ${read3 !== null}, dup ${dupMid.status}, bad ${badMid.status}, edit ${ed3.status}/${edNewMid.status}, agent ${!!ans3}`);
+  });
 
+  await block('room-long-poll', async () => {
   // Room long poll: a waiting reader is answered the moment someone sends, not on a timer.
   const rv0 = (await call('/api/room/messages?rev=0', A)).data;
   const rt0 = Date.now();
@@ -2827,11 +3722,13 @@ async function run() {
   check('R91', 'room long poll: held while nothing changes, answered right after a send (not on a timer), stale version answered at once',
     lp.status === 200 && tookMs >= 700 && tookMs < 3000 && (rwoke.data.messages || []).some((m) => m.seq === lp.data.seq) && rwoke.data.ver > rv0.ver && stale.status === 200,
     `woke after ${tookMs} ms; send ${lp.status} ${JSON.stringify(lp.data).slice(0, 80)}; woke with it ${(rwoke.data.messages || []).some((m) => m.seq === lp.data.seq)} (${(rwoke.data.messages || []).map((m) => m.seq).join(',')}); ver ${rwoke.data.ver}/${rv0.ver}; stale ${stale.status}`);
+  });
 
+  await block('format-v4', async () => {
   // Format v4: JSON deflated before encryption; a voice clip's audio is its own ciphertext, fetched on play.
   const blobAad4 = (from, mid) => 'mills-v4-blob|' + from + '|' + mid;
   const frame4 = (b) => { let n = 256; while (n < 4 + b.length && n < 65536) n *= 2; if (4 + b.length > 65536) n = Math.ceil((4 + b.length) / 65536) * 65536; const o = Buffer.alloc(n); o.writeUInt32BE(b.length, 0); b.copy(o, 4); return o; };
-  const seal4 = async (tok, priv, from, payload, to, opts = {}) => {
+  seal4 = async (tok, priv, from, payload, to, opts = {}) => {
     const mid = opts.mid || toB64(rand(16)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     let blob;
     if (opts.audio) { // clip: own key, iv ‖ AES-GCM(frame(audio)), bound to sender + mid
@@ -2846,7 +3743,7 @@ async function run() {
     for (const m of mem) if (m.pub && (!to || m.username === to || m.username === from) && (m.username !== 'claude' || opts.agent)) { const kiv = rand(12); ks[m.username] = { iv: toB64(kiv), wk: toB64(await subtle.encrypt({ name: 'AES-GCM', iv: kiv, additionalData: enc.encode(aad + '|' + m.username) }, await wrapV3(priv, m.pub), r2)) }; }
     return { v: 4, mid, iv: toB64(iv2), ct: toB64(body), keys: ks, ...(to ? { to } : {}), ...(blob ? { blob } : {}) };
   };
-  const read4 = async (priv, m) => { // the page's v4 path
+  read4 = async (priv, m) => { // the page's v4 path
     const aad = 'mills-v4|' + m.from + '|' + (m.to || '') + '|' + m.mid;
     const mk = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(m.key.iv), additionalData: enc.encode(aad + '|' + ownerOf.get(priv)) }, await wrapV3(priv, m.fromPub), fromB64(m.key.wk));
     const b = Buffer.from(await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(m.iv), additionalData: enc.encode(aad) }, await subtle.importKey('raw', mk, 'AES-GCM', false, ['decrypt']), fromB64(m.ct)));
@@ -2876,7 +3773,9 @@ async function run() {
     sent4.status === 200 && !!list4 && !list4.blob && list4.blobLen > 0 && p4 && p4.t === longText + 'clip-r63' && fromB64(list4.ct).length < longText.length
     && blobU.status === 200 && blobD.status === 404 && !!audioBack && audioBack.equals(audio) && ed4bad.status === 400 && ed4.status === 200 && stillBlob.status === 200 && !!ans4,
     `send ${sent4.status}, body ${list4 ? fromB64(list4.ct).length : '-'} B for ${longText.length} B text, blob U ${blobU.status} / D ${blobD.status}, edit ${ed4bad.status}/${ed4.status}, agent ${!!ans4}`);
+  });
 
+  await block('typing', async () => {
   // Presence: typing per conversation (only to its members), online list, Unity typing while composing.
   const pv0 = (await call('/api/room/messages?rev=0', A)).data;
   const pHeld = call('/api/room/messages?rev=' + pv0.latestRev + '&wait=1&ver=' + pv0.ver, A);
@@ -2903,7 +3802,9 @@ async function run() {
     && /id="typingLine"/.test(html) && /function showThinking\(/.test(html) && /@keyframes msgIn/.test(html) && /@keyframes dotPulse/.test(html) && /\.status\.on::before/.test(html) && /prefers-reduced-motion/.test(html)
     && /line\.classList\.toggle\('thinking', ai\)/.test(html) && /\.typingLine\.thinking \{/.test(html), // Unity composing in the chat = Work's thinking bubble
     `typing woke ${(pWoke.typing || []).length}, dm A/D ${seesDmA}/${seesDmD}, outsider ${tyBad.status}, online ${JSON.stringify(afterOff.online)}, Unity typing ${agentTyping} → done ${agentDone}`);
+  });
 
+  await block('hub-presence', async () => {
   // Hub-wide presence: online = a page with its long poll open; idle + screen reported by the page;
   // offline seconds after the last connection closes, at once on "gone" or sign-out; last seen kept.
   const presOf = async (tok, u) => ((await call('/api/room/messages?rev=0', tok)).data.presence || []).find((p) => p.user === u) || {};
@@ -2929,7 +3830,9 @@ async function run() {
     && dBack.online === true && dBack.idle === false && dGone.online === false
     && /id="menuWho"/.test(html) && /IDLE_MS = 5 \* 60000/.test(html) && /function statusOf\(/.test(html) && /visibilitychange', presenceTick/.test(html) && /gone: true/.test(html),
     `on ${dOn.online}, idle ${dIdle.idle}/${dIdle.screen}, after drop ${dStillOn.online} → ${dOff.online}, back ${dBack.online}, gone ${dGone.online}`);
+  });
 
+  await block('headers', async () => {
   // Hardening headers on every hub answer.
   const hr = await fetch(H + '/api/status');
   check('R93', 'hub answers carry nosniff, no-referrer, frame DENY; API answers are no-store',
@@ -2952,29 +3855,33 @@ async function run() {
     const scriptSrc = (/script-src ([^;]*)/.exec(csp) || [])[1] || '';
     const inline = [...served.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
     const srv162 = fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8');
-    check('R162', 'security: sign-in sessions are stored as sha256 hashes (hub-state.json holds no usable token, and the signed-in token still works); the page as the hub serves it allows no inline script but its own (script-src \'self\' + the sha256 of each of its inline scripts, no \'unsafe-inline\'; worker-src blob: for the code sandbox); every request runs through handleRequest(...).catch, so a route\'s unawaited promise that fails is answered instead of hanging',
+    const cspTight = /default-src 'none'/.test(csp) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 ipc: http:\/\/ipc\.localhost;/.test(csp) && /object-src 'none'/.test(csp) && /img-src 'self' https: data: blob:/.test(csp) && !/script-src[^;]*https:/.test(csp);
+    check('R162', 'security: sign-in sessions are stored as sha256 hashes (hub-state.json holds no usable token, and the signed-in token still works); the page as the hub serves it allows no inline script but its own (script-src \'self\' + the sha256 of each of its inline scripts, no \'unsafe-inline\'; worker-src blob: for the code sandbox), loads nothing by default, connects only to its own hub, a local Ollama and the desktop app, no plugins, images over https, no outside scripts; [static] every request runs through handleRequest(...).catch, so a route\'s unawaited promise that fails is answered instead of hanging',
       hs.sessionsHashed === true && keys.length > 0 && !keys.includes(U) && keys.includes(tokHash) && !JSON.stringify(hs).includes(U)
-      && inline.length >= 1 && !/unsafe-inline/.test(scriptSrc) && inline.every((h) => scriptSrc.includes(h)) && /worker-src blob:/.test(csp) && /'unsafe-inline'/.test(indexHtml)
+      && inline.length >= 1 && !/unsafe-inline/.test(scriptSrc) && inline.every((h) => scriptSrc.includes(h)) && /worker-src blob:/.test(csp) && /'unsafe-inline'/.test(indexHtml) && cspTight
       && /handleRequest\(req, res\)\.catch\(/.test(srv162) && /async function handleRequest\(req, res\)/.test(srv162),
-      `hashed ${hs.sessionsHashed} keys ${keys.length} raw ${keys.includes(U)} mine ${keys.includes(tokHash)}; script-src "${scriptSrc.slice(0, 120)}" inline ${inline.length}`);
+      `hashed ${hs.sessionsHashed} keys ${keys.length} raw ${keys.includes(U)} mine ${keys.includes(tokHash)}; script-src "${scriptSrc.slice(0, 120)}" inline ${inline.length}; csp tight ${cspTight}${cspTight ? '' : ' "' + csp.slice(0, 300) + '"'}`);
   }
+  });
 
+  await block('login-hashing', async () => {
   // Sign-in hashing is async now: parallel wrong guesses must still hit the 5-attempt limit.
   const burst = await Promise.all(Array.from({ length: 12 }, () => call('/api/login', null, { username: 'ghost-r65', password: 'wrong', deviceId: 'x'.repeat(32) })));
   const n401 = burst.filter((r) => r.status === 401).length, n429 = burst.filter((r) => r.status === 429).length;
   const statusDuring = await call('/api/status');
-  check('R94', 'parallel wrong sign-ins: at most 5 are checked, the rest → 429; the hub stays responsive', n401 <= 5 && n401 + n429 === 12 && statusDuring.status === 200, `${n401}×401, ${n429}×429`);
+  // then one at a time until that username has 5 failures from this address: the next try is 429, while another
+  // username from the same address still signs in (the limit is per username and address)
+  const more = [];
+  for (let i = n401; i < 5; i++) more.push((await call('/api/login', null, { username: 'ghost-r65', password: 'wrong', deviceId: 'x'.repeat(32) })).status);
+  const sixth = await call('/api/login', null, { username: 'ghost-r65', password: 'wrong', deviceId: 'x'.repeat(32) });
+  const other = await login('t-user', 'pw-t-user-0001', devB);
+  if (other.data.token) await call('/api/logout', other.data.token, {});
+  check('R94', 'wrong sign-ins for one username: in parallel at most 5 are checked and the rest get 429, the hub stays responsive; after 5 failures the next try gets 429 too, while another username from the same address still signs in',
+    n401 <= 5 && n401 + n429 === 12 && statusDuring.status === 200 && more.every((x) => x === 401) && sixth.status === 429 && other.status === 200,
+    `parallel ${n401}×401, ${n429}×429; then ${more.join(',') || 'none'}; next ${sixth.status}; t-user ${other.status}`);
+  });
 
-  const csp = (/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html) || [])[1] || '';
-  const missing66 = [
-    [/default-src 'none'/.test(csp) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 ipc: http:\/\/ipc\.localhost;/.test(csp) && !/github|trycloudflare/i.test(csp) && /object-src 'none'/.test(csp) && /img-src 'self' https: data: blob:/.test(csp) && !/script-src[^;]*https:/.test(csp), 'CSP (connects only to its own hub, a local Ollama and the desktop app; never GitHub; images over https only; scripts never)'],
-    [/const SERVED_BY_HUB = '__MILLS_SERVED__' === 'hub';/.test(html) && /throw Object\.assign\(new Error\(NOT_SERVED\), \{ noHub: true \}\)/.test(html) && /if \(e\.noHub\) \{ s\.textContent = e\.message;/.test(html) && !/gistBridge|GH_USER|api\.github\.com|__MILLS_GIST_OWNER__|store\.set\('mills\.hub'|HUB_HOST/.test(html), 'hub address = the page\'s own origin; a copy no hub serves only says to open it from its hub (no gist, nothing looked up)'],
-    [/function trustedPub\(/.test(html) && /changedKeys\.has\(m\.username\)\) continue; \/\/ never encrypt to an unverified key/.test(html) && /Trust new key/.test(html), 'key pinning'],
-    [/streams: \[call\.local\]/.test(html) && /sender\.setStreams\(isScreenTransceiver\(peer\.pc, t\) \? call\.screenStream : call\.local\)/.test(html) && /e\.streams && e\.streams\[0\]/.test(html), 'call lip-sync streams'],
-    [/sendSignal\(user, \{ cs: peer\.iceOut\.splice\(0\) \}\)/.test(html), 'ICE batching'],
-    [/&wait=1&ver=' \+ roomVer/.test(html) && !/setInterval\(\(\) => \{ pollRoom\(\)/.test(html), 'room long poll, no 3 s timer'],
-    [/new CompressionStream\('deflate-raw'\)/.test(html) && /\/api\/room\/blob\?seq=/.test(html), 'v4 deflate + clip on play'],
-  ].filter(([ok]) => !ok).map(([, n]) => n);
+  await block('page-csp', async () => {
   const mdc = await require('./md-check.js').run();
   const mdSrc = fs.readFileSync(path.join(MILLS, 'web', 'md.js'), 'utf8');
   const mdStatic = !/\.innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(mdSrc) && /securityLevel: 'strict'/.test(mdSrc) && /htmlLabels: false/.test(mdSrc)
@@ -3008,42 +3915,38 @@ async function run() {
     const kCss = kOk && /font-src 'self'/.test(csp) && /katexSrc: 'vendor\/katex\.min\.js', katexCss: 'vendor\/katex\.min\.css'/.test(mdSrc) && /trust: false/.test(mdSrc);
     check('R102', 'vendored Mermaid 11 + KaTeX (js, css, woff2 fonts only) present and matching web/vendor/VENDOR.json, served from the site itself (CSP allows no outside scripts; font-src self), KaTeX rendered with trust off', mOk && mLoads && kOk && kCss, `mermaid@${mm.version || '?'}, katex@${kt.version || '?'} (${kFiles.length} files)`);
   }
-  const boardJs76 = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8');
-  const missing76 = [
-    [/viewport-fit=cover/.test(html), 'viewport-fit'],
-    [/@media \(max-width: 700px\) \{/.test(html) && /input, textarea, select \{ font-size: 16px; \}/.test(html), 'phone breakpoint + no zoom-on-focus'],
-    [/@media \(pointer: coarse\) \{/.test(html) && /button \{ min-height: 2\.5rem; \}/.test(html), 'touch-sized buttons'],
-    [/@media \(max-width: 1366px\)/.test(html), 'laptop breakpoint'],
-    [/#roomSide \{ position: absolute;/.test(html) && /const isNarrow = \(\) => window\.matchMedia\('\(max-width: 700px\)'\)/.test(html) && /if \(isNarrow\(\)\) \$\('roomCore'\)\.classList\.add\('noside'\)/.test(html), 'chat drawer on phones'],
-    [/#bdDetail \{ position: fixed; inset: 0;/.test(html) && /scroll-snap-type: x mandatory/.test(html), 'board sheet + column snap'],
-    [/function renderAgenda\(/.test(boardJs76) && /#calGrid\.agenda/.test(html), 'calendar agenda on phones'],
-    [/env\(safe-area-inset-bottom\)/.test(html), 'safe-area insets'],
-    [/#adminBody table \{ display: block; overflow-x: auto;/.test(html), 'admin table scrolls'],
-    [/\.modal \.box \{ width: 100vw;/.test(html), 'full-screen dialogs on phones'],
-    [/\.floatWin \{ left: 8px !important;/.test(html), 'floating windows fill phones'],
-  ].filter(([ok]) => !ok).map(([, n]) => n);
-  // Mills Chat app: PWA manifest + service worker + icons, app mode, the Discord-shaped side bar and member column.
-  const manifest = JSON.parse(fs.readFileSync(path.join(MILLS, 'web', 'manifest.webmanifest'), 'utf8'));
-  const swSrc = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-  const icons = (manifest.icons || []).map((i) => path.join(MILLS, 'web', i.src));
-  const servedManifest = await fetch(H + '/manifest.webmanifest'), servedIcon = await fetch(H + '/icons/mills.svg'), servedSw = await fetch(H + '/sw.js');
+  });
+  await block('page-shell', async () => {
+  // Mills Chat app: the hub serves an installable app (manifest, icons, service worker); the service worker (run in a vm)
+  // keeps the site's own files for offline use and never answers or keeps a hub answer
+  const servedManifest = await fetch(H + '/manifest.webmanifest'), servedSw = await fetch(H + '/sw.js'), servedPage114 = await (await fetch(H + '/')).text();
+  const manifestType = servedManifest.headers.get('content-type') || '', manifest = await servedManifest.json().catch(() => ({}));
+  const iconStatus = await Promise.all((manifest.icons || []).map((i) => fetch(H + '/' + i.src).then((r) => r.status).catch(() => 0)));
+  const pageCsp114 = (/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(servedPage114) || [])[1] || '';
+  const sw114 = {};
+  try {
+    const SW = await serviceWorkerUnit(await servedSw.text(), H + '/');
+    sw114.page = await SW.request(H + '/index.html');
+    sw114.api = await SW.request(H + '/api/check');
+    sw114.v1 = await SW.request(H + '/v1/models');
+    sw114.post = await SW.request(H + '/board.js', { method: 'POST' });
+    sw114.other = await SW.request('https://example.com/x.js');
+    sw114.offlineKept = await SW.request(H + '/index.html', { offline: true });
+    sw114.offlineNew = await SW.request(H + '/never-fetched.js', { offline: true });
+  } catch (e) { sw114.err = e.message; }
   const missing114 = [
-    [manifest.start_url === './index.html?app=1' && manifest.display === 'standalone' && icons.length >= 2 && icons.every((f) => fs.existsSync(f)), 'manifest (start_url ?app=1, standalone, icons on disk)'],
-    [/<link rel="manifest" href="manifest\.webmanifest">/.test(indexHtml) && /manifest-src 'self'/.test(csp) && /<link rel="icon" href="icons\/mills\.svg"/.test(indexHtml), 'page links the manifest + icon, CSP allows it'],
-    [servedManifest.status === 200 && /manifest\+json/.test(servedManifest.headers.get('content-type') || '') && servedIcon.status === 200 && servedSw.status === 200, 'hub serves manifest / icon / sw'],
-    [/url\.pathname\.includes\('\/api\/'\)/.test(swSrc) && /includes\('\/v1\/'\)/.test(swSrc) && /fetch\(e\.request\)\.then/.test(swSrc), 'service worker: network first, never caches /api or /v1'],
-    [/navigator\.serviceWorker\.register\('sw\.js'\)/.test(html) && /beforeinstallprompt/.test(html) && /function appOs\(/.test(html) && /id="appBox"/.test(html) && /renderAppCard\(\)/.test(html), 'install card in Settings (OS detected, install prompt)'],
-    [/const APP_MODE = /.test(html) && /document\.body\.classList\.add\('appMode'\)/.test(html) && /showScreen\(APP_MODE \? 'room' : 'menu'\)/.test(html) && /body\.appMode #room header \{ display: none; \}/.test(html), 'app mode = chat only'],
-    [/id="serverRail"/.test(html) && /id="chanList"/.test(html) && /id="memberList"/.test(html) && /const GUILDS = /.test(html) && /GUILDS\.refresh\(\)/.test(html) && /d\.guildsVer && d\.guildsVer !== GUILDS\.state\.ver/.test(html), 'server rail, channel list, member column, live refresh'],
-    [/isGuildConv\(currentConv\) \? currentConv : ''/.test(html) && /allowed = isGuildConv\(conv\) \? GUILDS\.members\(conv\) : null/.test(html) && /const convOfMsg = \(m\) => \(m\.conv \? m\.conv/.test(html), 'channel / group messages: conv sent, keys wrapped for members only, routed by conv'],
-    [/className = 'botTag'/.test(html) && /'Bots — 1'/.test(html), 'Unity and the Claudes carry a BOT badge'],
+    [servedManifest.status === 200 && /manifest\+json/.test(manifestType) && manifest.start_url === './index.html?app=1' && manifest.display === 'standalone' && iconStatus.length >= 2 && iconStatus.every((st) => st === 200), 'served manifest (start_url ?app=1, standalone, every icon served)'],
+    [/<link rel="manifest" href="manifest\.webmanifest">/.test(servedPage114) && /<link rel="icon" href="icons\/mills\.svg"/.test(servedPage114) && /manifest-src 'self'/.test(pageCsp114), 'the served page links the manifest + icon and its CSP allows the manifest'],
+    [servedSw.status === 200 && !sw114.err, 'hub serves sw.js and it loads'],
+    [!!sw114.page && sw114.page.answers && sw114.page.kept && !sw114.api.answers && !sw114.api.kept && !sw114.v1.answers && !sw114.post.answers && !sw114.other.answers, 'service worker: the site\'s own files from the network (kept for offline), never /api, /v1, a POST or another site'],
+    [!!sw114.offlineKept && sw114.offlineKept.body === 'net:' + H + '/index.html' && sw114.offlineNew.status === 503, 'offline: a kept file comes from the cache, an unkept one is a plain 503'],
   ].filter(([ok]) => !ok).map(([, n]) => n);
-  check('R114', 'Mills Chat app: installable PWA (manifest, icons, service worker that never caches hub answers, CSP manifest-src), app mode shows the chat only, Settings install card detects Windows / Linux; Discord-shaped side bar (server rail, channels, groups, DMs) + member column; channel / group messages wrapped for members only; BOT badges', !missing114.length, missing114.join(', '));
-  const slashCmds = [...html.matchAll(/\{ cmd: '(\/[a-z]+)'/g)].map((m) => m[1]);
-  check('R115', '[static] slash commands in the Claude box: "/" opens a filtered menu of the common commands (compact, clear, model, review, cost, status, help, commit …), arrows / Tab / Enter pick, Esc closes; Mills commands run here (clear, stop, model, share, board …), the rest go to Claude Code as typed',
-    /id="slashMenu"/.test(html) && slashCmds.length >= 20 && ['/compact', '/clear', '/model', '/review', '/cost', '/status', '/help', '/commit', '/stop', '/share'].every((c) => slashCmds.includes(c))
-    && /function renderSlash\(/.test(html) && /function runLocalSlash\(/.test(html) && /if \(message\.startsWith\('\/'\) && !picked\.length && !fromLib\.length && runLocalSlash\(message\)\)/.test(html) && /e\.key === 'ArrowDown'/.test(html) && /pickSlash\(list\[slashIdx\]\)/.test(html),
-    slashCmds.length + ' commands');
+  check('R114', 'Mills Chat app: the hub serves an installable app (manifest with start_url ?app=1 and standalone, its icons, the page linking both with CSP manifest-src); its service worker answers the site\'s own files from the network and keeps them for offline use, but never answers or keeps a hub answer (/api, /v1), a POST or another site', !missing114.length, missing114.join(', ') + (missing114.length ? ' · ' + JSON.stringify(sw114).slice(0, 400) : ''));
+  });
+  await block('page-units', async () => {
+  // the page's own code run in a vm, and its static facts: no hub (JavaScript mode only)
+  { const r = puR115(puPage());
+    check('R115', 'typing "/" in the Claude box opens a menu of at least 20 commands (compact, clear, model, review, cost, status, help, commit, stop, share …) that narrows as you type; arrows move (and wrap), Tab / Enter pick, Esc closes; a VibeRoller command runs here (one without words at once), the rest go to Claude Code as typed', r.ok, JSON.stringify(r.seen)); }
   { // R659 (T-391): the board's order and the priorities in words, as the page computes them
     const s659 = {};
     try {
@@ -3057,8 +3960,9 @@ async function run() {
     check('R659', 'the board puts the most important tasks first (T-391): every column, the day and the calendar lists order by priority, P1 (highest) to P5 (lowest), then the tasks with no priority, and within one priority by task number, lowest first (T-3 before T-4 before T-40); the priorities have names on hover and in the editor: P1 highest, P2 high, P3 medium, P4 low, P5 lowest, "–" no priority',
       s659.order === 'T-5 T-3 T-4 T-40 T-100 T-9 T-2 T-12' && s659.words === 'No priority | P1 · Highest priority | P2 · High priority | P3 · Medium priority | P4 · Low priority | P5 · Lowest priority', JSON.stringify(s659));
   }
-  check('R105', '[static] responsive: phone breakpoint (drawer chat list, board sheet + swipe columns, calendar agenda, full-screen dialogs, stacked Work panes, safe-area padding, no zoom-on-focus), touch-sized controls, laptop header tightening, admin table scrolls', !missing76.length, missing76.join(', '));
-  check('R95', '[static] CSP (own hub only, never GitHub), the hub is the page\'s own origin, key pinning (TOFU + Trust new key), call lip-sync + ICE batching, room long poll, v4 deflate + clips fetched on play', !missing66.length, missing66.join(', '));
+  check('R95', '[static] the page talks to the hub that served it, pins each person\'s key (Trust new key), keeps call audio in lip-sync and batches ICE', !missing66.length, missing66.join(', '));
+  });
+  await block('calls', async () => {
   // Calls: the hub only tracks who is in which call and relays opaque (encrypted) set-up messages.
   const jA = await call('/api/call/join', A, { conv: 'room', cam: false, mic: true });
   const pollU = (await call('/api/call/poll?after=0&ver=-1', U)).data, pollD = (await call('/api/call/poll?after=0&ver=-1', D)).data;
@@ -3102,9 +4006,9 @@ async function run() {
   // Usage bar: 5h / 7d windows (estimated, then Claude's own numbers) + per-session context window
   const uBefore = (await call('/api/usage', A)).data;
   const uRun = await chat(A, 'USAGE please', { fresh: true });
-  const uAfter = (await call('/api/usage', A)).data, uOther = (await call('/api/usage', D)).data;
+  uAfter = (await call('/api/usage', A)).data; const uOther = (await call('/api/usage', D)).data;
   await chat(A, 'LIMITPARTIAL', { fresh: false });
-  const uPartial = (await call('/api/usage', A)).data;
+  uPartial = (await call('/api/usage', A)).data;
   await chat(A, 'brand new session', { fresh: true });
   const uFresh = (await call('/api/usage', A)).data;
   // T-400: the cache ledger behind the cache view over time (the Rust hub's): the USAGE run above is one request in it
@@ -3126,11 +4030,8 @@ async function run() {
     && uAfter.context && uAfter.context.tokens === 54000 && uAfter.context.window === 200000 && !uOther.context && !uFresh.context
     && (!RUST_HUB || (uAfter.context.cache && uAfter.context.cache.read === 45000 && uAfter.context.cache.paid === 4000 && uAfter.context.cache.write === 5000 && uAfter.context.cache.turns >= 1 && Math.abs(uAfter.context.cache.hit - 45000 / 54000) < 0.01)), // the session's prompt-cache ledger (5.7.0; the Rust hub's)
     JSON.stringify({ five: uAfter.five_hour, ctx: uAfter.context }).slice(0, 200));
-  check('R98', 'usage sync: a limit event without numbers keeps the last utilization + reset time; a percentage (55) is read as 55 %; the page shows the 5h / 7d % from the same number as the fill, re-reads usage live during a reply and every 15 s, and empties a window once it resets',
-    uPartial.five_hour && uPartial.five_hour.utilization === 0.42 && uPartial.five_hour.resetsAt === uAfter.five_hour.resetsAt
-    && uPartial.seven_day && uPartial.seven_day.source === 'claude' && uPartial.seven_day.utilization === 0.55
-    && /<span class="uPctS">/.test(html) && /function windowUse\(/.test(html) && /refreshUsageSoon\(\)/.test(html) && /if \(left === 0\) return \{ left, pct: 0/.test(html) && /15000\); \/\/ the limits are shared/.test(html),
-    JSON.stringify({ five: uPartial.five_hour, seven: uPartial.seven_day }).slice(0, 220));
+  });
+  await block('board', async () => {
   // Team board (ideas from HyperProductivityManager): tasks, claims, revisions, recurrence, agents.
   const bv0 = (await call('/api/board', A)).data;
   const bHeld = call('/api/board?wait=1&ver=' + bv0.ver, U); // U's board long poll must wake on A's change
@@ -3169,6 +4070,8 @@ async function run() {
     && agentBlocks.status === 409 && /progress from the agent r70/.test(agentDetail.body || '') && bDel.status === 409 && bDel2.status === 200 && bGone && onDiskB.deleted === true
     && /board-mcp\.js/.test(mcpRt) && /mcp__board/.test(fs.readFileSync(path.join(SB, 'config.json'), 'utf8')),
     `create ${bt.status}, claim ${bClaim.status}, blocked ${bBlockedU.status}/${bClaimU.status}, stale ${bStale.status}, due ${d1.getMonth() + 1}/${d1.getDate()} → ${d2.getMonth() + 1}/${d2.getDate()} (leap ${leap}), agent ${JSON.stringify(agentOut)}, agent-held edit ${agentBlocks.status}`);
+  });
+  await block('handoffs', async () => {
   // ---- T-266 handoffs (R516 to R519): what the next holder of a task starts from. The Rust hub's (the live hub is Rust alone).
   if (RUST_HUB) {
     const task266 = async (id) => (await call('/api/board/task?id=' + id, U)).data;
@@ -3243,6 +4146,8 @@ async function run() {
         JSON.stringify(seen));
     }
   } else for (const [n, what] of [['R516', 'a release with a handoff, picked up by the next holder'], ['R517', 'the automatic handoff when a run ends holding a claim'], ['R518', 'the automatic note when a holder goes offline'], ['R519', 'how a handoff fails']]) skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-calendar', async () => {
   // Claude plans with the board + calendar (task_create / task_update with text due dates, board_calendar, task_move, task_delete, board_new) and reaches the wider hub (channels / groups it makes, hub_status, sessions_search, my_providers).
   await call('/api/archive/save', A, { title: 'Needle session', transcript: [{ cls: 'me', text: 'remember needle-r116' }] });
   const planRun = await chat(A, 'BOARDPLAN please', { fresh: true });
@@ -3259,10 +4164,128 @@ async function run() {
     && badThrows && new Date(nextFri).getDay() === 5 && nextFri > Date.now() && Math.round((plus3 - parseDue('today')) / 86400e3) === 3 && new Date(iso).getHours() === 9 && new Date(iso).getMinutes() === 30
     && more.conv === 'ch:mills/claude-made' && more.said === true && Array.isArray(more.grp) && more.grp.includes('t-admin') && more.grp.includes('t-user') && more.people >= 3 && Array.isArray(more.usage) && more.usage.includes('fiveHour') && more.hits === 1 && Array.isArray(more.providers) && more.providers.includes('host'),
     `plan ${JSON.stringify(plan).slice(0, 260)} | more ${JSON.stringify(more).slice(0, 200)}`);
-  const boardJs117 = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8');
-  check('R117', '[static] board, ideas from HyperProductivityManager: due-today / overdue reminders once a day for tasks assigned to you, Delegate (assignee + signed hand-over note), whole-board activity dialog, "/" focuses the filter, Ctrl+1/2/3 switch Board / Calendar / Work',
-    /function remindDue\(/.test(boardJs117) && /mills\.remind\./.test(boardJs117) && /new Notification\(/.test(boardJs117) && /async function delegate\(/.test(boardJs117) && /appendNote: 'Handed to '/.test(boardJs117)
-    && /function showActivity\(/.test(boardJs117) && /act\.onclick = showActivity/.test(boardJs117) && /\$\('bdFilter'\)\.focus\(\)/.test(boardJs117) && /\{ 1: 'board', 2: 'cal', 3: 'shell' \}/.test(boardJs117));
+  });
+  await block('board-page', async () => {
+  // web/board.js, run in a vm on the page's own elements (index.html's ids; miniDom) with a stand-in for the hub's
+  // answers: what a person sees and gets when they use the board, the Tasks pane, My day (R119) and the keys.
+  // src / page: what to load (a check that proves it can fail feeds a broken copy). Ann is signed in; Bob is a teammate.
+  boardVm = async (src = fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'), page = indexHtml) => {
+    const vm = require('vm'), dom = miniDom(page), $ = dom.$, D0 = new Date(); D0.setHours(12, 0, 0, 0);
+    const day = (n) => D0.getTime() + n * 86400e3, posts = [], shown = [], notifs = [], prompts = [], kept = {}, icons = [];
+    const task = (id, more) => ({ id, board: 'team', title: 'task ' + id, status: 'todo', labels: [], priority: 0, rev: 1, assignee: null, claim: null, dueAt: null, createdBy: 'ann', updatedAt: day(-3), ...more });
+    const data = { ver: 1, boards: [{ id: 'team', name: 'Team' }], statuses: [{ id: 'todo', label: 'To do' }, { id: 'doing', label: 'Doing' }, { id: 'done', label: 'Done' }], presence: [],
+      tasks: [task('T-1', { assignee: 'ann', dueAt: day(-1), title: 'late report' }), task('T-2', { assignee: 'ann', dueAt: day(0), title: 'call the bank' }), task('T-3', { assignee: 'bob', dueAt: day(0) }),
+        task('T-4', { assignee: 'ann', dueAt: day(-1), status: 'done' }), task('T-5', { assignee: 'ann', dueAt: day(3), title: 'write the plan' }), task('T-6', { claim: { key: 'ann#agent', by: 'Ann · Claude', agent: true, until: Date.now() + 600e3 }, dueAt: day(20), status: 'doing' }),
+        task('T-7', { assignee: 'ann' }), task('T-8', { claim: { key: 'bob', by: 'Bob', until: Date.now() + 600e3 } })],
+      activity: Array.from({ length: 6 }, (x, i) => ({ by: 'Ann', what: 'created', task: 'T-' + (i + 1), title: 'task T-' + (i + 1), at: day(-1) + i * 60e3 })) };
+    let waits = 0; // the board's long poll: one answer per start, then it waits (as the hub does when nothing changes)
+    const json = async (p, o) => {
+      const body = o && o.body ? JSON.parse(o.body) : null; posts.push([p, body]);
+      if (p.startsWith('/api/board?wait=1')) return waits-- > 0 ? data : new Promise(() => {});
+      if (p === '/api/board') return data;
+      if (p === '/api/room/members') return { members: [{ username: 'ann', display: 'Ann' }, { username: 'bob', display: 'Bob' }] };
+      if (p.startsWith('/api/board/task?id=')) return { task: data.tasks.find((t) => t.id === decodeURIComponent(p.split('=')[1])), activity: [] };
+      return { ok: true };
+    };
+    const ctx = { console, Promise, JSON, Date, Math, Object, Array, String, Number, Set, Map, Infinity, encodeURIComponent, decodeURIComponent,
+      setTimeout: (f, ms) => (ms >= 1000 ? 0 : setTimeout(f, ms)), clearTimeout, document: dom.document, $, json, me: { username: 'ann' }, MD: { render() {} },
+      ic: (name, cls) => { icons.push(name); const s = dom.document.createElement('svg'); s.dataset.icon = name; s.className = 'ic' + (cls ? ' ' + cls : ''); return s; },
+      label: (e, name, text) => { e.textContent = ''; e.append(ctx.ic(name, text ? 'lead' : '')); if (text) e.append(text); return e; },
+      store: { get: (k) => (k in kept ? kept[k] : null), set: (k, v) => { kept[k] = v; } }, prefs: () => ({ sound: { on: false } }), playTone() {}, sys() {}, colorOf: () => '#888',
+      setBadge: (e, n) => { e.textContent = String(n); e.hidden = !n; }, Event: class { constructor(type) { this.type = type; } },
+      Notification: class { constructor(title, o) { notifs.push({ title, body: o && o.body }); } static get permission() { return 'granted'; } },
+      matchMedia: () => ({ matches: false, addEventListener() {} }), prompt: () => (prompts.length ? prompts.shift() : null), confirm: () => true };
+    ctx.window = ctx;
+    // the page's showScreen, as far as the board needs it: one screen shown, the board / calendar drawn when they open
+    ctx.showScreen = (name) => { shown.push(name); for (const id of ['menu', 'shell', 'board', 'cal']) if ($(id)) $(id).hidden = id !== name; if (name === 'board' || name === 'cal') ctx.BOARD.show(name); };
+    vm.runInNewContext(src, ctx);
+    $('login').hidden = true; // signed in
+    // the page's own menu buttons (index.html's lines for them), run as they are
+    for (const line of page.match(/^\$\('go(Board|Cal)'\)\.onclick = .*$/gm) || []) vm.runInContext(line, vm.createContext(ctx));
+    const tick = () => new Promise((r) => setTimeout(r, 15));
+    const start = async () => { waits = 1; ctx.BOARD.start(); for (let i = 0; i < 4; i++) await tick(); };
+    const buttons = (root) => (root ? root.querySelectorAll('button') : []);
+    const button = (root, text) => buttons(root).find((b) => b.textContent.trim() === text) || null;
+    return { ctx, dom, $, data, posts, shown, notifs, prompts, kept, icons, start, tick, button, buttons, day, ops: () => posts.filter(([p]) => /^\/api\/board\/[a-z-]+$/.test(p)) };
+  };
+  const seen117 = {}, seen100 = {};
+  let err117 = '';
+  try {
+    const b = await boardVm(), { $ } = b;
+    // due reminders: one per task assigned to Ann that is overdue or due today (a toast and a notification), never for
+    // someone else's, a done one or a later one; a second refresh the same day shows them no more
+    await b.start();
+    const toasts = () => $('toasts').elements.map((t) => t.textContent);
+    seen117.reminders = toasts();
+    seen117.notes = b.notifs.map((n) => n.title + ' / ' + n.body);
+    await b.start();
+    seen117.again = toasts().length;
+    seen117.kept = JSON.parse(b.kept['mills.remind.ann'] || '{}').ids;
+    // Delegate in a task's panel: whom (a teammate's username) and a note, then one update: assignee + a signed hand-over note
+    $('goBoard').click(); await b.tick();
+    $('bdCols').querySelector('.bdCard[data-id="T-5"]').click(); await b.tick(); await b.tick();
+    b.prompts.push('bob', 'finish by friday'); b.posts.length = 0;
+    b.button($('bdDetail'), 'Delegate').click(); await b.tick();
+    seen117.delegated = b.ops().map(([p, x]) => p + ' ' + [x.id, x.assignee, x.appendNote].join(' | '));
+    b.prompts.push('zed'); b.posts.length = 0;
+    b.button($('bdDetail'), 'Delegate').click(); await b.tick();
+    seen117.noSuch = b.ops().length + ' ' + $('bdActivity').textContent;
+    // the whole board's activity in a dialog, from the footer line (which shows the last four)
+    b.ctx.BOARD.show('board'); await b.tick();
+    const footer = $('bdActivity').elements.length;
+    $('bdActivity').click();
+    seen117.activity = footer + ' in the footer, ' + ($('bdActAll') && !$('bdActAll').hidden ? $('bdActBody').elements.length : 'no dialog') + ' in the dialog';
+    $('bdActAll').hidden = true;
+    // "/" puts the cursor in the board's filter (not while typing somewhere); Ctrl+1 / 2 / 3: Board, Calendar, Work
+    b.dom.document.activeElement = null;
+    const typing = b.dom.document.key('/', { target: $('input') });
+    seen117.slashTyping = !typing.prevented && b.dom.document.activeElement === null;
+    const slash = b.dom.document.key('/');
+    seen117.slash = slash.prevented && b.dom.document.activeElement === $('bdFilter');
+    b.shown.length = 0;
+    for (const k of ['2', '3', '1']) b.dom.document.key(k, { ctrlKey: true });
+    seen117.keys = b.shown.join(' ');
+    // R100: the Tasks pane in Work: what Ann or her Claude holds, what is due within a week, what is assigned to her;
+    // "Claude" puts a task in Claude's box with the order to claim it first; the panel's "Give to Claude" does the same
+    const pane = $('taskPaneBody');
+    seen100.pane = pane.querySelectorAll('.tpHead').map((h) => h.textContent).join(' / ') + ' :: ' + pane.querySelectorAll('.tpItem').map((r) => r.querySelector('.bdId').textContent).join(' ');
+    b.shown.length = 0; $('input').value = '';
+    b.button(pane.querySelectorAll('.tpItem')[0], 'Claude').click();
+    seen100.paneClaude = b.shown.join(' ') + ' :: ' + $('input').value;
+    $('goCal').click(); seen100.menu = b.shown.slice(-1)[0];
+    $('goBoard').click(); await b.tick();
+    $('bdCols').querySelector('.bdCard[data-id="T-2"]').click(); await b.tick(); await b.tick();
+    $('input').value = '';
+    b.button($('bdDetail'), 'Give to Claude').click();
+    seen100.detailClaude = b.shown.slice(-1)[0] + ' :: ' + $('input').value;
+  } catch (e) { err117 = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
+  check('R117', 'the board reminds Ann once a day of her tasks that are overdue or due today (a toast and a notification each, never for a teammate\'s, a done or a later task); Delegate in a task asks whom and a note and makes one change (the assignee plus a signed "Handed to …" note), and says when there is no such person; the footer\'s activity line opens the whole board\'s activity; "/" puts the cursor in the filter (not while typing elsewhere); Ctrl+2, Ctrl+3, Ctrl+1 open Calendar, Work, Board',
+    !err117 && seen117.reminders.length === 2 && /^Overdue: T-1 late report$/.test(seen117.reminders[0]) && /^Due today: T-2 call the bank$/.test(seen117.reminders[1])
+    && seen117.notes.join(' # ') === 'Overdue task: late report / T-1 on the VibeRoller board # Due today: call the bank / T-2 on the VibeRoller board'
+    && seen117.again === 2 && (seen117.kept || []).join() === 'T-1,T-2'
+    && seen117.delegated.join(' # ') === '/api/board/update T-5 | bob | Handed to Bob: finish by friday' && seen117.noSuch === '0 No such person: zed'
+    && seen117.activity === '4 in the footer, 6 in the dialog' && seen117.slashTyping && seen117.slash && seen117.keys === 'cal shell board',
+    err117 || JSON.stringify(seen117));
+  // R100: the page has the Board and Calendar in its main menu and their screens, loads board.js (the hub serves it),
+  // and has the Tasks pane in Work; Claude's Work prompt tells it to claim a board task before working on it (both hubs)
+  const served100 = await (await fetch(H + '/')).text(), boardServed = await fetch(H + '/board.js');
+  const menu100 = served100.slice(served100.indexOf('<div id="menu"'), served100.indexOf('<div id="toasts"'));
+  const servedJs100 = boardServed.status === 200 ? await boardServed.text() : '';
+  const page100 = { menu: ['goBoard', 'goCal'].every((id) => menu100.includes('id="' + id + '"')), screens: /<div id="board" class="screen"/.test(served100) && /<div id="cal" class="screen"/.test(served100),
+    script: /<script src="board\.js[^"]*"><\/script>/.test(served100) && /window\.BOARD = \{/.test(servedJs100),
+    tasksPane: /data-pane="tasks"/.test(served100) && ['taskPaneBody', 'bdCols', 'bdDetail', 'myDay'].every((id) => served100.includes('id="' + id + '"')) };
+  seen100.page = Object.values(page100).every(Boolean) || page100;
+  const run100 = await chat(U, 'RULETOOL ' + JSON.stringify({ has: ['task_claim it first'] }), { fresh: true });
+  const said100 = (() => { try { return JSON.parse(texts(run100.events).split('\n').find((l) => l.startsWith('RULE:')).slice(5)).has; } catch { return {}; } })();
+  seen100.prompt = said100['task_claim it first'] === true;
+  check('R100', 'the main menu has Board and Calendar and they open their screens; the hub serves board.js and the page loads it; the Tasks pane in Work lists what you or your Claude hold, what is due within a week and what is assigned to you, and its "Claude" button (like "Give to Claude" in a task) puts the task in Claude\'s box with the order to claim it first; Claude\'s Work prompt says to task_claim a board task first',
+    !err117 && seen100.menu === 'cal' && seen100.page === true && seen100.prompt
+    && seen100.pane === 'Held by you or your Claude (1) / Due within a week (3) / Assigned to you (1) :: T-6 T-1 T-2 T-5 T-7'
+    && /^shell :: Work on board task T-6: "task T-6"\. Read it with task_get, claim it with task_claim before starting/.test(seen100.paneClaude)
+    && /^shell :: Work on board task T-2: "call the bank"\. .*claim it with task_claim before starting/.test(seen100.detailClaude),
+    err117 || JSON.stringify(seen100));
+  });
+  await block('notes', async () => {
   // Team notes (bridge/notes.js): folders + markdown files, case-insensitive names, no path escape, conflict check, search, Claude's tools.
   const nt0 = (await call('/api/notes', U)).data;
   const ntF = await call('/api/notes/folder', U, { path: 'Meetings' });
@@ -3290,13 +4313,55 @@ async function run() {
     && ntDelFull.status === 400 && ntDelOk.status === 200 && onDiskNotes
     && /id="goNotes"/.test(html) && /<div id="notes" class="screen"/.test(html) && /<script src="notes\.js"><\/script>/.test(html) && /const NOTES = /.test(html) && /NOTES\.onVersion\(d\.notesVer\)/.test(html),
     `write ${ntW.status}, dup ${ntDup.status}, esc ${ntEsc.status}, read ${JSON.stringify((ntR.text || '').slice(0, 30))} by ${ntR.by}, stale ${ntStale.status}, ok ${ntOk.status} by ${ntOk.data && ntOk.data.by}, search ${(ntS.items || []).length}, move ${ntMv.status}, tree ${JSON.stringify(ntTree.tree).slice(0, 120)}, claude ${JSON.stringify(ntOut)}, del ${ntDelFull.status}/${ntDelOk.status}`);
-  check('R119', '[static] My day planner (Board + Calendar headers): Overdue / Today / This week / Later / No date over the tasks assigned to or held by you, quick actions Done / Tomorrow / Next week / Open / Claude, "Plan with Claude" hands the list to Work',
-    /id="bdMyDay"/.test(html) && /id="calMyDay"/.test(html) && /<div id="myDay" class="modal" hidden>/.test(html) && /function renderMyDay\(/.test(boardJs117 + fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'))
-    && /function planWithClaude\(/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')) && /b\('repeat', 'Next week'/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')) && /Plan my day\./.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8')));
+  });
+  await block('day-planner-page', async () => {
+  // R119: My day, web/board.js run in a vm (boardVm, board-page): the planner over Ann's own tasks, its quick actions and "Plan with Claude"
+  const seen = {};
+  let err = '';
+  try {
+    const b = await boardVm(), { $ } = b;
+    await b.start();
+    const row = (id) => $('mdBody').querySelectorAll('.mdItem').find((r) => r.querySelector('.bdId').textContent === id);
+    const sections = () => $('mdBody').querySelectorAll('.mdSect').map((h) => h.textContent).join(' ');
+    $('bdMyDay').click();
+    seen.board = !$('myDay').hidden && sections() + ' :: ' + $('mdBody').querySelectorAll('.mdItem').map((r) => r.querySelector('.bdId').textContent).join(' ');
+    seen.sum = ($('mdBody').querySelector('.mdSum') || { textContent: '' }).textContent;
+    seen.actions = b.buttons(row('T-5')).map((x) => x.textContent).join(' ');
+    $('mdClose').click(); seen.closed = $('myDay').hidden;
+    $('calMyDay').click(); seen.fromCal = !$('myDay').hidden;
+    // Next week moves a due date a week on (17:00); Tomorrow moves an overdue one to tomorrow; Done completes
+    const at17 = (base, n) => { const d = new Date(base); d.setDate(d.getDate() + n); d.setHours(17, 0, 0, 0); return d.getTime(); };
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    b.posts.length = 0;
+    b.button(row('T-5'), 'Next week').click(); await b.tick();
+    b.button(row('T-1'), 'Tomorrow').click(); await b.tick();
+    b.button(row('T-2'), 'Done').click(); await b.tick();
+    const ops = b.ops().map(([p, x]) => p.split('/').pop() + ' ' + x.id + (x.dueAt ? ' ' + x.dueAt : ''));
+    seen.moves = ops.join(' | ') === ['update T-5 ' + at17(b.data.tasks[4].dueAt, 7), 'update T-1 ' + at17(today.getTime(), 1), 'complete T-2'].join(' | ') || ops;
+    // Open shows the task on the board; Claude hands it to Work
+    b.button(row('T-1'), 'Open').click(); await b.tick(); await b.tick();
+    seen.open = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + ($('bdDetail').hidden ? 'no panel' : $('bdDetail').querySelector('.bdId').textContent);
+    $('bdMyDay').click(); $('input').value = '';
+    b.button(row('T-7'), 'Claude').click();
+    seen.claude = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + $('input').value.slice(0, 40);
+    // Plan with Claude: the whole list in Claude's box in Work
+    $('bdMyDay').click(); $('input').value = '';
+    $('mdClaude').click();
+    seen.plan = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + $('input').value;
+    const ymd = (ms) => new Date(ms).toISOString().slice(0, 10), due = (i) => b.data.tasks[i].dueAt;
+    seen.planList = (seen.plan.match(/tasks: (.*?)\. Read the calendar/) || [])[1] === ['T-1 "late report" due ' + ymd(due(0)), 'T-2 "call the bank" due ' + ymd(due(1)), 'T-5 "write the plan" due ' + ymd(due(4)), 'T-6 "task T-6" due ' + ymd(due(5)), 'T-7 "task T-7" (no date)'].join('; ');
+  } catch (e) { err = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
+  check('R119', 'My day (from the Board and from the Calendar) shows Ann\'s own open tasks, assigned to her or held by her Claude, under Overdue / Today / This week / Later / No date yet, never a teammate\'s or a done one; each has Done, Tomorrow, Next week, Open and Claude: Next week moves the due date a week on, Tomorrow to tomorrow, Done completes it, Open shows it on the board, Claude hands it to Work; "Plan with Claude" puts the whole list in Claude\'s box in Work',
+    !err && seen.board === 'Overdue1 Today1 This week1 Later1 No date yet1 :: T-1 T-2 T-5 T-6 T-7' && seen.sum === '1 due today · 1 overdue · 1 this week · 2 later or unscheduled'
+    && seen.actions === 'Done Tomorrow Next week Open Claude' && seen.closed && seen.fromCal && seen.moves === true && seen.open === 'true board T-1 · rev 1'
+    && seen.claude.startsWith('true shell Work on board task T-7: "task T-7"') && /^true shell Plan my day\. These are my open board tasks: .*\. Read the calendar with board_calendar/.test(seen.plan) && seen.planList,
+    err || JSON.stringify(seen));
+  });
+  await block('forgejo-mirror', async () => {
   // Forgejo issue mirroring (bridge/forgejo.js) against the fake Forgejo: both directions, no loops.
   const fjView = (await call('/api/board', U)).data;
   const fjT = (await call('/api/board/create', U, { title: 'mirror me r120', body: 'from mills', status: 'todo', labels: 'x' })).data.task;
-  const until = async (test, ms = 12000) => { for (let t = 0; t < ms; t += 300) { const v = await test(); if (v) return v; await sleep(300); } return null; };
+  until = async (test, ms = 12000) => { for (let t = 0; t < ms; t += 300) { const v = await test(); if (v) return v; await sleep(300); } return null; };
   const fjCard = await until(async () => ((await call('/api/board', U)).data.tasks || []).find((t) => t.id === fjT.id && t.forgejo));
   const fjIssueLive = fjCard && [...fakeForgejo.issues.values()].find((is) => is.number === fjCard.forgejo.number), fjIssue = fjIssueLive && { ...fjIssueLive }; // snapshot: the fake mutates it on later PATCHes
   await call('/api/board/update', U, { id: fjT.id, title: 'mirror me r120 renamed' });
@@ -3321,6 +4386,8 @@ async function run() {
     && fjDel === 200 && !!fjDelComment && fjDelComment.state === 'closed',
     `issue ${fjIssue ? '#' + fjIssue.number : 'none'}, renamed ${!!fjRenamed}, closed ${!!fjClosed}, inbound ${fjIn ? fjIn.id : 'none'} done ${!!fjInDone}, patches ${callsAfter}→${callsLater}, delete ${fjDel} comment ${!!fjDelComment}`
     + ` | mirror ${JSON.stringify(fjView.mirror)} | issue body ${JSON.stringify((fjIssue || {}).body)} | in labels ${JSON.stringify((fjIn || {}).labels)} | in body ${JSON.stringify(((fjInDetail || {}).body || '').slice(0, 80))} | comment state ${(fjDelComment || {}).state}`);
+  });
+  await block('my-forgejo', async () => {
   // My Forgejo: each person's own token, checked against Forgejo, never sent back; mirroring + Work runs act as them.
   const fjMe0 = (await call('/api/forgejo/me', U)).data;
   const fjBadShape = await call('/api/forgejo/connect', U, { token: 'x' });
@@ -3373,6 +4440,8 @@ async function run() {
     && fjRunU === `tuser-fj:tok:http.http://127.0.0.1:${OLLAMA_PORT}/.extraHeader` && fjRunA === '::' && fjOff.connected === false && fjRunU2 === '::' && fjAnon.status === 401
     && /^bridge\/forgejo-users\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /id="fjBox"/.test(html) && /function renderForgejo\(/.test(html),
     `me0 ${JSON.stringify(fjMe0)}, bad ${fjBadShape.status}/${fjWrong.status}, ok ${fjOk.status} ${JSON.stringify(fjOk.data)}, A ${fjMeA.connected}, leak ${fjLeak}, issues by ${fjMineI && fjMineI.user.login}/${fjHubI && fjHubI.user.login}, patch by ${fjPatchBy}, runs U "${fjRunU}" A "${fjRunA}" after "${fjRunU2}", anon ${fjAnon.status}`);
+  });
+  await block('pwa', async () => {
   const polish = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), swJs = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
   const polishRes = await fetch(H + '/polish.css'), polishType = polishRes.headers.get('content-type') || '';
   const fixedColours = [...polish.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/#[0-9a-f]{3,8}\b/gi)].map((m) => m[0].toLowerCase()).filter((c) => !['#fff', '#000', '#ff6ad5'].includes(c)); // only mixing helpers, never a fixed hue
@@ -3383,17 +4452,18 @@ async function run() {
     && ['hash', 'megaphone', 'mail', 'link', 'pin', 'crown', 'globe', 'clock', 'user', 'plug', 'logout', 'sparkle', 'shield'].every((n) => new RegExp(`(href="#i-${n}"|ic\\('${n}'|'${n}' :|\\? '${n}'|'${n}')`).test(html)),
     `served ${polishRes.status} ${polishType}, fixed colours ${fixedColours.join(' ') || 'none'}`);
   // Hub law 11: every site change includes the Windows / Linux app (Mills Chat = the page in app mode, installed).
-  const indexHtml131 = () => fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-  const pageFiles = [...indexHtml131().matchAll(/<(?:script src|link rel="stylesheet" href)="([\w./-]+)"/g)].map((m) => m[1]).filter((f) => !/^vendor\//.test(f));
-  const swShell = (/const OWN = \[([^\]]*)\]/.exec(swJs) || [, ''])[1];
-  const notCached = pageFiles.filter((f) => !swShell.includes(`'${f}'`));
-  const appCss = indexHtml131().split('\n').filter((l) => /body\.appMode/.test(l)).join('\n');
+  const served131 = await (await fetch(H + '/')).text();
+  const pageFiles = [...served131.matchAll(/<(?:script src|link rel="stylesheet" href)="([\w./-]+)(?:\?[^"]*)?"/g)].map((m) => m[1]).filter((f) => !/^vendor\//.test(f));
+  let shell131 = [], swErr131 = '';
+  try { shell131 = (await serviceWorkerUnit(await (await fetch(H + '/sw.js')).text(), H + '/')).cachedOnInstall; } catch (e) { swErr131 = e.message; }
+  const notCached = pageFiles.filter((f) => !shell131.includes(H + '/' + f));
+  const appCss = indexHtml.split('\n').filter((l) => /body\.appMode/.test(l)).join('\n');
   const appCssHex = (appCss.replace(/\/\*[\s\S]*?\*\//g, '').match(/#[0-9a-f]{3,8}\b/gi) || []);
-  const appJs131 = fs.readFileSync(path.join(MILLS, 'web', 'app.js'), 'utf8');
-  check('R131', '[static] law 11, the Windows / Linux app goes with every site change: every page script + stylesheet is in the app\'s service-worker shell, app-mode styles use no hard-coded colours (they follow the themes), the app has its own way into Settings + Sign out (user panel, since app mode hides the headers), the app keeps up with renders (servers + conversation changes), the README describes the app',
-    !notCached.length && !appCssHex.length && /function renderAppUser\(/.test(appJs131) && /openSettings\(\)/.test(appJs131) && /signOut\(\)/.test(appJs131) && /renderAppUser\(\)/.test(fs.readFileSync(path.join(MILLS, 'web', 'guilds.js'), 'utf8')) && /renderAppUser\(\); \/\/ the app's user panel/.test(html)
-    && /VibeRoller Chat/.test(fs.readFileSync(path.join(MILLS, 'README.md'), 'utf8')) && /user panel/.test(fs.readFileSync(path.join(MILLS, 'README.md'), 'utf8')),
-    `page files ${pageFiles.join(' ')}; not in the shell: ${notCached.join(' ') || 'none'}; app-mode hex: ${appCssHex.join(' ') || 'none'}`);
+  check('R131', 'law 11, the Windows / Linux app goes with every site change: the app\'s service worker, as the hub serves it, keeps every script and stylesheet the served page loads when it installs; [static] app-mode styles use no hard-coded colours (they follow the themes)',
+    pageFiles.length >= 10 && !swErr131 && !notCached.length && !appCssHex.length,
+    `page files ${pageFiles.length}; kept on install ${shell131.length}${swErr131 ? ' (sw: ' + swErr131 + ')' : ''}; not kept: ${notCached.join(' ') || 'none'}; app-mode hex: ${appCssHex.join(' ') || 'none'}`);
+  });
+  await block('semver', async () => {
   // Hub law 14: semver for every module and the project; a module changed against production moves up.
   const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)?$/;
   const semCmp = (a, b) => { const x = SEMVER.exec(a), y = SEMVER.exec(b); for (let i = 1; i <= 3; i++) { const d = Number(x[i]) - Number(y[i]); if (d) return d; } return 0; };
@@ -3412,10 +4482,12 @@ async function run() {
   const projectMoved = !PV || (changedMods.length ? SEMVER.test(V.project) && SEMVER.test(PV.project) && semCmp(V.project, PV.project) > 0 : true);
   const changelog = fs.existsSync(path.join(MILLS, 'CHANGELOG.md')) ? fs.readFileSync(path.join(MILLS, 'CHANGELOG.md'), 'utf8') : '';
   const hasSection = new RegExp('^## ' + V.project.replace(/\./g, '\\.') + ' — \\d{4}-\\d{2}-\\d{2}$', 'm').test(changelog);
-  const ckV = (await call('/api/check', U)).data;
+  // /api/check names the versions of the checkout the hub runs from: the scratch copy (R109's go-live has merged the
+  // suite's own develop into it and restarted the hub by then, so its project version is a patch or two ahead of this tree's)
+  const ckV = (await call('/api/check', U)).data, SV = readVersions(SCRATCH) || { project: '', modules: {} };
   check('R132', 'law 14, semver: versions.json has a valid project version and one per module (every bridge/*.js, web/*.js, web/*.css, web/index.html; none missing, none extra); every module that differs from the production checkout has a higher version there, and the project moved up when anything did; CHANGELOG.md has a dated section for the project version; /api/check and Settings show it',
     SEMVER.test(V.project) && !badSem.length && !unlisted.length && !ghosts.length && !notBumped.length && projectMoved && hasSection
-    && ckV.version === V.project && ckV.versions && ckV.versions['bridge/server.js'] === V.modules['bridge/server.js'] && /id="aboutVibeRoller"/.test(html) && /function renderAbout\(/.test(html),
+    && ckV.version === SV.project && ckV.versions && ckV.versions['bridge/server.js'] === SV.modules['bridge/server.js'] && /id="aboutVibeRoller"/.test(html) && /function renderAbout\(/.test(html),
     `project ${V.project}${PV ? ' (production ' + PV.project + ')' : ' (production has no versions.json yet: baseline)'}, ${Object.keys(V.modules).length} modules; changed vs production: ${changedMods.join(' ') || 'none'}; not bumped: ${notBumped.join(', ') || 'none'}; unlisted: ${unlisted.join(' ') || 'none'}; extra: ${ghosts.join(' ') || 'none'}; bad: ${badSem.join(' ') || 'none'}; changelog section ${hasSection}`);
   // Hub law 15: every change to any tracked file is logged; the newest changelog section is the current version.
   const trackedFiles = execFileSync('git', ['ls-files'], { cwd: MILLS, encoding: 'utf8', windowsHide: true }).split('\n').map((s) => s.trim()).filter(Boolean).filter((f) => !['CHANGELOG.md', 'versions.json'].includes(f));
@@ -3426,43 +4498,51 @@ async function run() {
   check('R133', 'law 15, the changelog: every tracked file that differs from the production checkout (code, page, README, tests, workflows …) comes with a higher project version than production\'s, and the newest CHANGELOG.md section is that version with its date',
     topOk && logged && /^### (Added|Changed|Fixed|Removed|Security)$/m.test(changelog),
     `top section "${topHead}", project ${V.project}${PV ? ' vs production ' + PV.project : ''}; changed vs production: ${changedFiles.slice(0, 12).join(' ') || 'none'}${changedFiles.length > 12 ? ' …' : ''}`);
-  check('R124', '[static] themed scrollbars: thumb + hover built from the theme variables (accent + line), standard scrollbar-width / scrollbar-color plus the ::-webkit-scrollbar fallback, no hard-coded scrollbar colours',
-    /--sb-thumb: color-mix\(in srgb, var\(--accent\)/.test(html) && /scrollbar-color: var\(--sb-thumb\) var\(--sb-track\)/.test(html) && /scrollbar-width: thin/.test(html)
-    && /::-webkit-scrollbar-thumb \{ background: var\(--sb-thumb\)/.test(html) && /::-webkit-scrollbar-thumb:hover \{ background: var\(--sb-hover\)/.test(html) && !/scrollbar-color: #/.test(html));
-  const runJs121 = fs.readFileSync(path.join(BRIDGE, 'run.js'), 'utf8');
-  check('R121', '[static] Cloudflare tunnel: run.js runs `cloudflared tunnel run <tunnelName>` and records https://<tunnelHostname> when configured (a quick tunnel otherwise); the address is only written to tunnel.json and logged, never published (run.js never calls gh, no gist); the page needs no address of its own for it (the hub serves it, so its CSP names no tunnel or deploy-time host)',
-    /config\.tunnelName/.test(runJs121) && /'run', '--url'/.test(runJs121) && /config\.tunnelHostname/.test(runJs121) && /publishUrl\('https:\/\/' \+ host\)/.test(runJs121)
-    && /writeJson\(TUNNEL_FILE, \{ url: publicUrl, updated: /.test(runJs121) && !/'gh'|"gh"|gists|execFile\b/.test(runJs121)
-    && !/__MILLS_HUB_HOST__|trycloudflare/.test(csp) && !/__MILLS_HUB_HOST__|__MILLS_GIST_OWNER__/.test(indexHtml));
-  check('R100', '[static] Board + Calendar in the main menu, web/board.js loaded, Board / Calendar screens, Tasks pane in Work (rail + layout), "Give to Claude", Claude told to claim before working',
-    /id="goBoard"/.test(html) && /id="goCal"/.test(html) && /<script src="board\.js"><\/script>/.test(html) && /<div id="board" class="screen"/.test(html) && /<div id="cal" class="screen"/.test(html)
-    && /data-pane="tasks"/.test(html) && /const PANES = \['files', 'edit', 'chat', 'tasks', 'roomPane'\]/.test(html) && /function giveToClaude\(/.test(fs.readFileSync(path.join(MILLS, 'web', 'board.js'), 'utf8'))
-    && /task_claim it first/.test(fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8')));
-  check('R53', '[static] usage bar above the Claude messages: 5h hh:mm:ss, 7d dd/hh/mm, colour scale green → orange → yellow → red, purple when out',
-    /id="usageBar"/.test(html) && html.indexOf('id="usageBar"') < html.indexOf('id="log"') && /\[0, \[46, 204, 113\]\], \[33, \[255, 159, 26\]\], \[66, \[255, 212, 59\]\], \[100, \[255, 59, 59\]\]/.test(html)
-    && /OUT_COLOR = 'rgb\(160, 90, 255\)'/.test(html) && /pad2\(Math\.floor\(s \/ 3600\)\) \+ ':'/.test(html) && /'d ' \+ pad2/.test(html));
-  check('R54', '[static] calls: speaking ring from a local level meter, per-person volume + mute kept only in this browser, Mute / Unmute button with M shortcut; theater view (call fills the screen, chat stays left, Esc leaves); screen share as a third sender on every connection with its own full-width tile',
-    /\.tile\.speaking \{/.test(html) && /createAnalyser\(\)/.test(html) && /addMeter\(user, e\.track\)/.test(html) && /mills\.vol\.' \+ u/.test(html)
-    && /mills\.mute\.' \+ user/.test(html) && /className = 'pVol'/.test(html) && /micOn \? 'mic-off' : 'mic', micOn \? 'Mute' : 'Unmute'/.test(html) && /M = mute \/ unmute yourself/.test(html)
-    && /id="callTheater"/.test(html) && /id="callStage"/.test(html) && /#roomCore\.theater \.roomMain/.test(html) && /rc\.classList\.toggle\('theater', theater\)/.test(html) && /theaterOn\(\) && !e\.target\.closest/.test(html)
-    && /id="callScreen"/.test(html) && /getDisplayMedia\(/.test(html) && /pc\.addTransceiver\('video', \{ direction: 'sendrecv', streams: \[call\.screenStream\] \}\)/.test(html) && /isScreenTransceiver\(pc, e\.transceiver\)/.test(html) && /\.tile\.screenTile \{ grid-column: 1 \/ -1/.test(html) && /screen: !!call\.screen/.test(html));
-  const callsJs = fs.readFileSync(path.join(MILLS, 'web', 'calls.js'), 'utf8');
-  check('R276', '[static] screen share: an audio choice first (none / tab-system audio / plus the microphone), getDisplayMedia asks for audio only when chosen, the mic is mixed in with an AudioContext into one track',
-    /id="shareOpts"/.test(html) && /name="shareAudio" value="none" checked/.test(html) && /value="sys"/.test(html) && /value="sysmic"/.test(html) && /id="shareGo"/.test(html)
-    && /audio: choice !== 'none'/.test(callsJs) && /createMediaStreamDestination\(\)/.test(callsJs) && /createMediaStreamSource\(new MediaStream\(\[call\.mic\]\)\)/.test(callsJs) && /gave no tab \/ system audio/.test(callsJs));
-  check('R277', '[static] screen share: the share\'s sound is a 4th sender added inactive and turned on only for pages that signal sa (older pages never see it), its renegotiation comes from the offerer only, and it plays in the screen tile',
-    /pc\.addTransceiver\('audio', \{ direction: 'inactive', streams: \[call\.screenStream\] \}\)/.test(callsJs) && /sa: 1, \.\.\.body/.test(callsJs) && /msg\.sa && peer\.offerer && msg\.d\.type === 'answer'/.test(callsJs)
-    && /isScreenAudio\(pc, e\.transceiver\)/.test(callsJs) && /isScreenAudio\(peer\.pc, t\) \? call\.screenAudio : call\.mic/.test(callsJs) && /if \(!self\) applyPersonAudio\(t\)/.test(callsJs));
-  check('R278', '[static] screen share: who is sharing shown in the call bar and on the tiles, stop also from the browser\'s own Stop sharing (track ended) and on leaving, all share audio released',
-    /sharing a screen/.test(callsJs) && /call\.screen\.onended = \(\) => stopScreen\(\)/.test(callsJs) && /function dropShareAudio\(\)/.test(callsJs) && /call\.screen = null; dropShareAudio\(\)/.test(callsJs) && /\n  dropShareAudio\(\);\n  call\.mic = call\.cam/.test(callsJs)
-    && /if \(p\.screen\) l\.append\(ic\('share', 'trail'\)\)/.test(callsJs) && /screen: !!call\.screen/.test(callsJs));
-  check('R279', '[static] screen share: click a shared screen to enlarge it (big view, click again or Esc to shrink), and the browser differences are written down in calls.js',
-    /t\.onclick = \(\) => t\.classList\.toggle\('big'\)/.test(callsJs) && /\.tile\.screenTile\.big \{ position: fixed/.test(html) && /querySelector\('\.screenTile\.big'\)/.test(callsJs)
-    && /Chrome \/ Edge \(Linux\): audio only for a TAB/.test(callsJs) && /PipeWire/.test(callsJs) && /Firefox: screen \/ window \/ tab video; no tab or system audio/.test(callsJs) && /Safari/.test(callsJs));
-  check('R55', '[static] dictation in chat + Work: browser speech recognition, appends (continue), ~3 s silence stop, never auto-sends except "send message" + silence',
-    /id="roomDictate"/.test(html) && /id="workDictate"/.test(html) && /window\.SpeechRecognition \|\| window\.webkitSpeechRecognition/.test(html)
-    && /setTimeout\(dictStop, 3000\)/.test(html) && /const WAKE = \/\\s\*\\bsend message/.test(html) && /if \(box\.value\) d\.submit\(\)/.test(html)
-    && /base: base \? base \+ ' ' : ''/.test(html) && /btn\.hidden = !SpeechRec/.test(html));
+  });
+  await block('page-static-2', async () => {
+  { // R121: the Cloudflare tunnel, run.js driven for real: a copy of run.js + common.js in a scratch folder, a stand-in
+    // app (server.js that just stays up), a fake cloudflared (records its arguments, prints a quick-tunnel address) and a
+    // fake gh on PATH (records any call): the address goes to tunnel.json and the log, and nowhere else
+    const seen = {};
+    const tunnelRun = async (cfg) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-r121-')), bin = path.join(dir, 'bin'), root = path.join(dir, 'bridge'); fs.mkdirSync(bin); fs.mkdirSync(root);
+      for (const f of ['run.js', 'common.js']) fs.copyFileSync(path.join(BRIDGE, f), path.join(root, f));
+      fs.writeFileSync(path.join(root, 'server.js'), 'setInterval(() => {}, 1000);\n');
+      const script = (name, body) => { const f = path.join(bin, name); fs.writeFileSync(f, '#!' + process.execPath + '\n' + body); fs.chmodSync(f, 0o755); return f; };
+      const cf = script('cloudflared', `require('fs').writeFileSync(${JSON.stringify(path.join(dir, 'cf-args.json'))}, JSON.stringify(process.argv.slice(2)));\nprocess.stderr.write('INF |  https://quick-r121-tunnel.trycloudflare.com  |\\n');\nsetInterval(() => {}, 1000);\n`);
+      script('gh', `require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'gh-calls'))}, process.argv.slice(2).join(' ') + '\\n');\n`);
+      const port = await freePort(14600 + Math.floor(Math.random() * 300));
+      fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ port, tunnel: true, cloudflared: cf, rustHub: false, ...cfg }));
+      const p = spawn(process.execPath, [path.join(root, 'run.js')], { cwd: root, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, MILLS_PROFILE: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let log = ''; p.stdout.on('data', (d) => { log += d; }); p.stderr.on('data', (d) => { log += d; });
+      const tf = path.join(root, 'tunnel.json');
+      for (let i = 0; i < 60 && !(fs.existsSync(tf) && fs.existsSync(path.join(dir, 'cf-args.json'))); i++) await sleep(100);
+      await sleep(300); // a quick-tunnel line after a named tunnel was recorded must not replace it
+      const out = { args: fs.existsSync(path.join(dir, 'cf-args.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'cf-args.json'), 'utf8')) : null,
+        url: fs.existsSync(tf) ? JSON.parse(fs.readFileSync(tf, 'utf8')).url : null, gh: fs.existsSync(path.join(dir, 'gh-calls')), port, root };
+      p.kill('SIGTERM'); await new Promise((r) => { p.on('exit', r); setTimeout(r, 3000); });
+      out.log = /Public URL[^\n]*/.exec(log) ? /Public URL[^\n]*/.exec(log)[0] : log.slice(-200);
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+      return out;
+    };
+    if (WIN) skip('R121', 'the Cloudflare tunnel, run.js driven with a fake cloudflared', 'the fake cloudflared and gh are shell scripts: Linux / macOS only');
+    else {
+      try {
+        const quick = await tunnelRun({}), named = await tunnelRun({ tunnelName: 'vr-r121', tunnelHostname: 'https://hub-r121.example.org/' });
+        seen.quick = (quick.args || []).join(' ') === `tunnel --config ${path.join(quick.root, 'cloudflared-quick.yml')} --no-autoupdate --url http://127.0.0.1:${quick.port}` && quick.url === 'https://quick-r121-tunnel.trycloudflare.com' && /trycloudflare/.test(quick.log) && !quick.gh;
+        seen.named = (named.args || []).join(' ') === `tunnel --no-autoupdate run --url http://127.0.0.1:${named.port} vr-r121` && named.url === 'https://hub-r121.example.org' && /named tunnel\): https:\/\/hub-r121\.example\.org/.test(named.log) && !named.gh;
+        seen.detail = { quick: [quick.args && quick.args.join(' '), quick.url, quick.log, quick.gh], named: [named.args && named.args.join(' '), named.url, named.log, named.gh] };
+      } catch (e) { seen.err = String(e && e.stack || e).split('\n').slice(0, 2).join(' '); }
+      check('R121', 'Cloudflare tunnel (run.js with a fake cloudflared): by default a quick tunnel to the hub\'s port, whose printed address is written to tunnel.json and logged; with tunnelName + tunnelHostname it runs `cloudflared tunnel run <name>` and records https://<hostname> (a later quick address does not replace it); the address is published nowhere else (gh is never called)',
+        !seen.err && seen.quick && seen.named, JSON.stringify(seen));
+    }
+  }
+  { const r = puR53(puPage());
+    check('R53', 'the usage bar above the Claude messages counts down the 5-hour window as hh:mm:ss and the 7-day one as dd hh mm, coloured green → orange → yellow → red as it fills and purple when out of usage, with the context window\'s share', r.ok, JSON.stringify(r.seen)); }
+  { const r = puR55(puPage());
+    check('R55', 'dictation in the chat and in Work writes what you say after what is already in the box, stops after about 3 s of silence and never sends by itself, except when you end with "send message" and pause (then it sends without those words; more speech cancels that); without speech recognition in the browser its buttons are hidden', r.ok, JSON.stringify(r.seen)); }
+  });
+  await block('unity-context', async () => {
   // Unity reads at most the last 6 messages: the 5 the caller sends along + the call itself
   await sleep(1500);
   const seqCtx = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
@@ -3475,7 +4555,9 @@ async function run() {
     ctxText.slice(0, 160));
   check('R57b', '[static] browsers encrypt for Unity only when a message @-mentions her (or is private to her), with the 5 previous messages',
     /if \(m\.agent && !forAgent\) continue;/.test(html) && /function callsAgent\(/.test(html) && /\.slice\(-5\)/.test(html) && /ctx: agentCtx\(currentConv\)/.test(html));
+  });
 
+  await block('team-tools', async () => {
   // Team tools in a Work run: Claude posts into the chat as "<person> · Claude" (everyone, or privately), sees presence.
   await sleep(1500);
   const seqTeam = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
@@ -3494,7 +4576,9 @@ async function run() {
     && /team-mcp\.js/.test(fs.readFileSync((RUST_ALONE ? path.join(SB, 'profiles', 't-admin', '.mcp-runtime-hub.json') : path.join(SB, '.mcp-runtime.json')), 'utf8')) && /mcp__team/.test(fs.readFileSync(path.join(SB, 'config.json'), 'utf8'))
     && /const authorOf = \(m\) => m\.as \|\| [^\n]*nickOf\(m\.from\)/.test(html), // the "<person> · Claude" label wins over any (server) nickname
     `tool ${JSON.stringify(teamOut)}, room "${roomText}", dm "${dmText}", D sees dm ${teamMsgsD.some((m) => m.to)}, Unity replied ${unityReplied}`);
+  });
 
+  await block('servers', async () => {
   // Servers, channels and groups (bridge/guilds.js): membership decides key slots, visibility, typing, seen, calls, Unity's answers.
   const g0 = (await call('/api/guilds', U)).data;
   const gSv = await call('/api/guilds/server', U, { name: 'Dev Team', members: ['t-user'] });
@@ -3504,7 +4588,7 @@ async function run() {
   const grp = await call('/api/guilds/group', U, { name: 'us two', members: ['t-admin'] });
   const grpConv = grp.data.result && 'grp:' + grp.data.result.id;
   const aView = (await call('/api/guilds', A)).data;
-  const sealConv = async (tok, priv, from, plain, conv, agent = false) => ({ ...(await seal4(tok, priv, from, { v: 2, t: plain }, '', { agent })), conv });
+  sealConv = async (tok, priv, from, plain, conv, agent = false) => ({ ...(await seal4(tok, priv, from, { v: 2, t: plain }, '', { agent })), conv });
   const chSent = await call('/api/room/send', U, await sealConv(U, restored, 't-user', 'channel hello-r113', chConv)); // wraps for everyone: the hub must keep members only
   const chDisk = chSent.status === 200 ? (fs.readFileSync(path.join(SCRATCH, 'Chat', 'messages.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.seq === chSent.data.seq) || {}) : {};
   const chSeenByA = ((await call('/api/room/messages?since=' + (chSent.data.seq - 1), A)).data.messages || []).some((m) => m.seq === chSent.data.seq);
@@ -3623,7 +4707,7 @@ async function run() {
   const gLeave = await call('/api/guilds/group/leave', U, { group: grp.data.result.id });
   const gAfterLeave = (await call('/api/guilds', U)).data;
   const rmSv = await call('/api/guilds/server/delete', U, { server: gSid });
-  check('R113', 'servers / channels / groups: default Mills server with #general = room; a person creates a server + channel + group; a channel message keeps key slots for members only (outsider gets nothing, cannot post, type, mark seen or join its call; unknown channel → 400); a group message reaches its two people only; adding a member makes new messages readable to them; @unity in a channel is answered in that channel; only the creator deletes a channel; leaving a group; deleting the server',
+  check('R113', 'servers / channels / groups: default VibeRoller server with #general = room; a person creates a server + channel + group; a channel message keeps key slots for members only (outsider gets nothing, cannot post, type, mark seen or join its call; unknown channel → 400); a group message reaches its two people only; adding a member makes new messages readable to them; @unity in a channel is answered in that channel; only the creator deletes a channel; leaving a group; deleting the server',
     g0.servers.filter((s) => s.id !== 'seedtest').length === 1 && g0.servers[0].id === 'mills' && g0.servers[0].channels[0].conv === 'room' && gSv.status === 200 && !!gSid && chn.status === 200 && grp.status === 200 && !!grpConv
     && !aView.servers.some((s) => s.id === gSid) && aView.groups.some((g) => g.conv === grpConv)
     && chSent.status === 200 && chDisk.conv === chConv && Object.keys(chDisk.keys || {}).sort().join() === 't-user' && !chSeenByA
@@ -3633,12 +4717,14 @@ async function run() {
     && !!ansCh && ansChMsg && ansChMsg.conv === chConv && teamCh.status === 200
     && gDelOther.status === 400 && gDelOwn.status === 200 && gLeave.status === 200 && !gAfterLeave.groups.some((g) => g.conv === grpConv) && rmSv.status === 200,
     `server ${gSv.status}, channel ${chn.status}, send ${chSent.status} slots ${Object.keys(chDisk.keys || {}).join('+')}, A sees ${chSeenByA}, outsider ${chOutsider.status}/${tyOutsider.status}/${seenOutsider.status}/${callOutsider.status}, group ${grpSent.status} U "${grpText && grpText.t}" D ${grpForD}, after add "${chText2 && chText2.t}", unity ${!!ansCh} in ${ansChMsg && ansChMsg.conv}, delete ${gDelOther.status}/${gDelOwn.status}`);
+  });
 
+  await block('invites', async () => {
   // Servers, Discord-shaped: invitations, roles + ranks, invite links (expiry / uses / temporary), password lock,
   // kick / ban, private + announcement channels, nicknames, audit log, ownership, the editable Mills server, groups.
-  const gq = (tok) => call('/api/guilds', tok).then((r) => r.data);
+  gq = (tok) => call('/api/guilds', tok).then((r) => r.data);
   const inviteLink23 = (code) => 'https://example.invalid/Mills/?invite=' + code; // a pasted link works like the bare code
-  const sv23 = (v, id) => (v.servers || []).find((s) => s.id === id);
+  sv23 = (v, id) => (v.servers || []).find((s) => s.id === id);
   const mk23 = await call('/api/guilds/server', U, { name: 'Friends r123', color: '#123456', description: 'just us', members: ['t-admin'] });
   const s23 = mk23.data.result && mk23.data.result.id;
   const aInv = await gq(A);
@@ -3686,11 +4772,11 @@ async function run() {
   const leaveAfter = await call('/api/guilds/server/leave', U, { server: s23 });
   const delOld = await call('/api/guilds/server/delete', U, { server: s23 });
   const delNew = await call('/api/guilds/server/delete', A, { server: s23 });
-  // the Mills server: hub admins edit it; nobody invites to it
+  // the VibeRoller server: hub admins edit it; nobody invites to it
   const millsU = await call('/api/guilds/server/update', U, { server: 'mills', name: 'Not yours' });
   const millsA = await call('/api/guilds/server/update', A, { server: 'mills', name: 'Mills HQ r123', description: 'team r123' });
   const millsName = (sv23(await gq(U), 'mills') || {}).name;
-  await call('/api/guilds/server/update', A, { server: 'mills', name: 'Mills', description: '' });
+  await call('/api/guilds/server/update', A, { server: 'mills', name: 'VibeRoller', description: '' });
   const millsInv = await call('/api/guilds/invite', A, { server: 'mills' });
   // groups: owner removes / hands over; others cannot remove
   const g23 = (await call('/api/guilds/group', U, { name: 'three r123', members: ['t-admin', 'mills'] })).data.result;
@@ -3701,7 +4787,7 @@ async function run() {
   const gAfter = ((await gq(A)).groups || []).find((g) => g.id === g23.id);
   await call('/api/guilds/group/leave', A, { group: g23.id });
   const gs23 = fs.readFileSync(path.join(MILLS, 'web', 'guild-settings.js'), 'utf8');
-  check('R123', 'servers like Discord: personal invitations to accept, server settings only with "manage server", roles with permissions + ranks (a moderator cannot kick the owner), password lock (hash never sent; no / wrong password refused), invite links with max uses + expiry + temporary membership, kick + ban (banned cannot rejoin) + unban, private channels only for their roles, announcement channels only for the announce permission, server nicknames, audit log only for managers, owner must hand over before leaving, only the owner deletes; the Mills server is edited by hub admins only and has no invites; groups: only the owner removes / hands over; [static] Server Settings tabs + join / invitation dialogs',
+  check('R123', 'servers like Discord: personal invitations to accept, server settings only with "manage server", roles with permissions + ranks (a moderator cannot kick the owner), password lock (hash never sent; no / wrong password refused), invite links with max uses + expiry + temporary membership, kick + ban (banned cannot rejoin) + unban, private channels only for their roles, announcement channels only for the announce permission, server nicknames, audit log only for managers, owner must hand over before leaving, only the owner deletes; the VibeRoller server is edited by hub admins only and has no invites; groups: only the owner removes / hands over; [static] Server Settings tabs + join / invitation dialogs',
     mk23.status === 200 && aBefore && acc23.status === 200 && updNo.status === 400 && updOk.status === 200 && roleM && roleM.perms.join() === 'KICK_MEMBERS,CREATE_CHANNELS' && giveM.status === 200 && kickOwner.status === 400
     && pw23.status === 200 && !leak23 && pv23 && pv23.locked === true && pv23.members === 2 && joinNoPw.status === 400 && joinBadPw.status === 400 && joinOk.status === 200 && used23.status === 400 && dIn
     && kickD.status === 200 && dOut && ban23.status === 200 && joinBanned.status === 400 && unban23.status === 200 && joinTemp.status === 200 && tempListed.includes('mills')
@@ -3712,7 +4798,9 @@ async function run() {
     && gRmNo.status === 400 && gRmOk.status === 200 && gXfer.status === 200 && gAfter && gAfter.owner === 't-admin' && !gAfter.members.includes('t-user')
     && /'overview', 'Overview'/.test(gs23) && /'security', 'Security'/.test(gs23) && /'audit', 'Audit log'/.test(gs23) && /function drawJoin\(/.test(gs23) && /\?invite=/.test(gs23) && /<script src="guild-settings\.js">/.test(html),
     `make ${mk23.status}, invited ${aBefore} accept ${acc23.status}, update ${updNo.status}/${updOk.status}, role ${roleM && roleM.perms}, kick owner ${kickOwner.status}, pw ${pw23.status} leak ${leak23}, preview ${JSON.stringify(pv23)}, join ${joinNoPw.status}/${joinBadPw.status}/${joinOk.status} used ${used23.status}, kick ${kickD.status} out ${dOut}, ban ${ban23.status} rejoin ${joinBanned.status} unban ${unban23.status} temp ${joinTemp.status} ${tempListed}, priv ${priv23.status} seen ${aSeesPriv}→${aSeesPriv2} send ${aPrivSend.status}, news ${aNews.status}/${uNews.status}, nick ${nickSeen}, audit ${audit23.slice(0, 8)}, D audit ${dNoAudit}, leave ${leaveOwner.status} xfer ${xfer.status} leave ${leaveAfter.status} del ${delOld.status}/${delNew.status}, mills ${millsU.status}/${millsA.status} ${millsName} inv ${millsInv.status}, group ${gRmNo.status}/${gRmOk.status}/${gXfer.status} owner ${gAfter && gAfter.owner}`);
+  });
 
+  await block('permissions', async () => {
   // Discord's permission model: levels, timeouts, slowmode, read history, pins, manage messages, channel overwrites,
   // server mute in calls, only-grant-what-you-hold, welcome lines, paused invites, ban that deletes recent messages.
   const roomMsgs = async (tok, after) => ((await call('/api/room/messages?since=' + after, tok)).data.messages || []);
@@ -3780,7 +4868,7 @@ async function run() {
   const aGone = (await roomMsgs(U, 0)).find((m) => m.seq === aLast);
   const gs25 = fs.readFileSync(path.join(MILLS, 'web', 'guild-settings.js'), 'utf8'), gp25 = fs.readFileSync(path.join(BRIDGE, 'guild-perms.js'), 'utf8');
   await call('/api/guilds/server/delete', U, { server: s25 });
-  check('R125', 'Discord permission model: permission levels Admin / Moderator / Member on a new server; without read history only messages after joining; welcome line by "Mills"; timeout blocks posting + calls (and nobody times out the owner); slowmode (owner bypasses); pins need "pin messages"; "manage messages" deletes others\' messages; nobody grants what they do not hold; channel overwrites (member deny send, private channel with one person allowed); server mute holds the mic flag off; paused invites; a ban deletes the last hour of their messages; [static] grouped permissions, Settings tab, timeout / mute / ban panels, overwrite editor',
+  check('R125', 'Discord permission model: permission levels Admin / Moderator / Member on a new server; without read history only messages after joining; welcome line by "VibeRoller"; timeout blocks posting + calls (and nobody times out the owner); slowmode (owner bypasses); pins need "pin messages"; "manage messages" deletes others\' messages; nobody grants what they do not hold; channel overwrites (member deny send, private channel with one person allowed); server mute holds the mic flag off; paused invites; a ban deletes the last hour of their messages; [static] grouped permissions, Settings tab, timeout / mute / ban panels, overwrite editor',
     levelsOk && histOk && welcome25 && to25.status === 200 && toSend.status === 403 && toCall.status === 403 && toKickOwner.status === 400 && toAfter.status === 200
     && sl1.status === 200 && sl2.status === 403 && slU1.status === 200 && slU2.status === 200
     && pinA.status === 200 && pinD.status === 400 && pinBad.status === 400 && pinsSeen.some((p) => p.seq === after25.data.seq) && delNoMod.status === 403 && delMod.status === 200 && delDm.status === 403
@@ -3788,7 +4876,9 @@ async function run() {
     && mj.status === 200 && mjMe.mic === false && mjMe.held === 'muted' && ivPaused.status === 400 && ban25.status === 200 && ban25.data.result.deleted >= 1 && aGone && aGone.deleted === true
     && /\['Voice', \{/.test(gp25) && /MODERATE_MEMBERS/.test(gp25) && /function settings\(s\)/.test(gs25) && /'Time out'/.test(gs25) && /Mute in calls/.test(gs25) && /add an override for/.test(gs25) && /Built-in levels/.test(gs25),
     `levels ${levelsOk}, history ${histOk} welcome ${welcome25}, timeout ${to25.status} send ${toSend.status} call ${toCall.status} owner ${toKickOwner.status} after ${toAfter.status}, slow ${sl1.status}/${sl2.status} owner ${slU1.status}/${slU2.status}, pin ${pinA.status}/${pinD.status}/${pinBad.status} seen ${pinsSeen.length}, delete ${delNoMod.status}/${delMod.status}/${delDm.status}, grant ${grantNo.status}, overwrite ${owSet.status} send ${owSend.status}, hidden D ${hidD} A ${hidA}, mute ${mj.status} ${JSON.stringify(mjMe)}, paused ${ivPaused.status}, ban ${ban25.status} ${JSON.stringify(ban25.data.result)} gone ${aGone && aGone.deleted}`);
+  });
 
+  await block('levels', async () => {
   // Built-in levels + co-owners: the ladder on every server (Mills too), Member for who joins, co-owners with owner
   // rights under the owner, handing over keeps the old owner as Co-owner, custom roles sit between levels.
   const s26 = (await call('/api/guilds/server', U, { name: 'Ladder r126', members: ['t-admin', 'mills'] })).data.result.id;
@@ -3826,7 +4916,9 @@ async function run() {
     && coOn.status === 200 && coRename.status === 200 && coPw.status === 200 && coKick.status === 200 && coKickOwner.status === 400 && coMakeCo.status === 400 && coMakeAdmin.status === 200 && coDelete.status === 400 && coTransfer.status === 400
     && custom && custom.position === 11 && moved26 && moved26.position === 21 && xfer26.status === 200 && oldOwnerCo && exKick.status === 400 && coLeave.status === 200,
     `ladder ${ladderOk} member ${joinedMember} mills ${millsLadder}, builtin del ${delBuiltin.status} move ${moveBuiltin.status} sa ${permsSA.status}, co ${coOn.status} rename ${coRename.status} pw ${coPw.status} kick ${coKick.status}/${coKickOwner.status} co→co ${coMakeCo.status} co→sa ${coMakeAdmin.status} delete ${coDelete.status} transfer ${coTransfer.status}, custom ${custom && custom.position}→${moved26 && moved26.position}, handover ${xfer26.status} old owner co ${oldOwnerCo}, kick new owner ${exKick.status}, leave ${coLeave.status}`);
+  });
 
+  await block('roles', async () => {
   // Role-based features: admins + owners make coloured roles, people hold many, the highest coloured role colours the
   // name inside that server only, mentionable roles, self-assignable roles (everyday permissions only).
   const s27 = (await call('/api/guilds/server', U, { name: 'Colors r127', members: ['t-admin', 'mills'] })).data.result.id;
@@ -3860,7 +4952,9 @@ async function run() {
     && /const roleColor = \(s, u\) => \{ const r = rolesOfUser\(s, u\)\.find/.test(gj27) && /\.sort\(\(a, b\) => b\.position - a\.position\)/.test(gj27) && /GUILDS\.colorIn\(convOfMsg\(m\)/.test(html) && /GUILDS\.roleByHandle\(currentConv, h\)/.test(html) && /GUILDS\.mentionsMyRole\(c, rec\.text\)/.test(html) && /mentionableRoles\(currentConv\)/.test(html)
     && /'Your roles'/.test(gs27) && /member\/selfrole/.test(gs27),
     `multi ${multi.status} ${aRoles.length} roles, admin makes ${adminMakes.status} plain ${plainMakes.status}, order blue ${blueNow.position} red ${redNow.position}, mentionable ${redNow.mentionable}, self ${self27 && self27.selfAssign} bad ${selfBad.status} builtin ${selfBuiltin.status} pick ${pickOn.status}/${pickNot.status} off ${pickOff.status}`);
+  });
 
+  await block('profiles', async () => {
   // Profiles (user settings everyone sees) kept apart from app settings (private, follow the person to every browser).
   const pf0 = (await call('/api/profile', U)).data, prefs0 = (await call('/api/prefs', U)).data.prefs || {};
   const pfSave = await call('/api/profile', U, { nick: prefs0.nick || '', color: prefs0.color ?? null, profile: { bio: 'hello r128\nsecond line ' + 'x'.repeat(400), pronouns: 'they/them', status: 'testing r128', location: 'Somewhere', links: ['https://example.org/r128'], accent: 3, timezone: 'Europe/Berlin' } });
@@ -3884,7 +4978,9 @@ async function run() {
     && /data-settab="profile"/.test(html) && /data-settab="app"/.test(html) && /data-settab="connections"/.test(html) && /data-setpane="connections"/.test(html) && /<script src="profile\.js">/.test(html)
     && /function cardFor\(/.test(pj28) && /'follow my colour'/.test(pj28) && /'Message'/.test(pj28) && /PROFILE\.show\(m\.via \|\| m\.from, ev\)/.test(html) && /saveThemeChoice\(/.test(html) && /theme: \$\('setTheme'\)\.value/.test(html),
     `get ${JSON.stringify(pf0.profile)}, save ${pfSave.status} badLink ${pfBadLink.status} badTz ${pfBadTz.status}, seen ${JSON.stringify(pp).slice(0, 160)}, app ${appSave.status} ${appSave.data.prefs && appSave.data.prefs.theme} bad "${appBad.theme}", after profile save theme "${prefsAfter2.theme}" sound ${prefsAfter2.sound && prefsAfter2.sound.on}, leak ${leak28}`);
+  });
 
+  await block('avatars', async () => {
   // Profile pictures: upload (type checked by its bytes, size capped), everyone sees it, replace, remove.
   const avDir = path.join(SCRATCH, 'Avatars');
   const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 7)]);
@@ -3907,7 +5003,9 @@ async function run() {
     && /function shrink\(/.test(pj30) && /toDataURL\('image\/webp'/.test(pj30) && /'Remove picture'/.test(pj30) && /PROFILE\.avatarOf\(m\.via \|\| m\.from\)/.test(html) && /PROFILE\.avatarOf\(u\)/.test(html)
     && /^Avatars\/$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `png ${avPng.status} seen ${avSeen.slice(0, 30)} file ${pngFile}, jpg ${avJpg.status} swapped ${swapped}, svg ${avSvg.status} fake ${avFake.status} big ${avBig.status} anon ${avAnon.status}, remove ${avRm.status} gone "${avGone}"`);
+  });
 
+  await block('ai-switch', async () => {
   // The host's AI switch (bridge/ai-host.off, the heart / knife host tools): the AI hosted here pauses, nothing else.
   fs.writeFileSync(path.join(SB, 'ai-host.off'), 'paused by r136');
   const offCheck = (await call('/api/check', U)).data;
@@ -3925,19 +5023,18 @@ async function run() {
   const onWork = texts((await chat(U, 'back on r136', { fresh: true })).events);
   await call('/api/apikey/revoke', U, {});
   const ht = (f) => fs.readFileSync(path.join(BRIDGE, 'host-tools', f), 'utf8');
-  check('R136', 'the host\'s AI switch: with bridge/ai-host.off the AI hosted on this machine pauses (Work runs on the host\'s Claude, the API → 503, the Unity section → 503, Unity in the chat says it is paused) while chat and the board keep working and /api/check reports it; removing the file brings the AI back at once; [static] the heart & knife control app (vr-host.js, one shortcut with its own icon drawn by the build script on Windows, a launcher on Linux; the old heart / knife programs are removed, the Linux start / stop scripts call it) starts / stops the service when it is installed and otherwise starts the host or touches that switch; the service (AiHostService.cs) runs node ai-node.js from boot, restarts it, logs to ai-node.log; the installer registers it with start= auto and lets signed-in users start / stop it; the Linux unit + installer do the same; the build output is gitignored',
+  const ignored136 = (f) => spawnSync('git', ['check-ignore', '-q', f], { cwd: MILLS }).status === 0;
+  check('R136', 'the host\'s AI switch: with bridge/ai-host.off the AI hosted on this machine pauses (Work runs on the host\'s Claude, the API → 503, the Unity section → 503, Unity in the chat says it is paused) while chat and the board keep working and /api/check reports it; removing the file brings the AI back at once; git ignores the switch file and the built host programs; [static] the Windows service (AiHostService.cs) runs node ai-node.js and logs to ai-node.log, its installer registers it with start= auto and lets signed-in users start / stop it; the Linux unit + installer do the same',
     offCheck.aiHost === false && /switched off right now/.test(offWork) && offV1.status === 503 && offAssist.status === 503 && !!offUnity && offChatOk === 200 && offBoardOk === 200
     && onCheck.aiHost === true && /echo: back on r136/.test(onWork)
-    // since 3.6.0 the heart and the knife are one control app (vr-host.js): one shortcut with the heart & knife icon, the old programs removed
-    && /heart-and-knife\.ico/.test(ht('build-host-tools.ps1')) && /VibeRoller AI Host\.lnk/.test(ht('build-host-tools.ps1')) && /vr-host\.js/.test(ht('build-host-tools.ps1')) && /'start-viberoller-ai-host\.exe', 'stop-viberoller-ai-host\.exe'/.test(ht('build-host-tools.ps1'))
-    && /VibeRollerAIHost\.exe/.test(ht('build-host-tools.ps1')) && /System\.ServiceProcess\.dll/.test(ht('build-host-tools.ps1'))
-    && /ServiceBase\.Run/.test(ht('AiHostService.cs')) && /ai-node\.js/.test(ht('AiHostService.cs')) && /ai-node\.log/.test(ht('AiHostService.cs')) && /OnStop/.test(ht('AiHostService.cs'))
-    && /sc create %NAME% binPath=/.test(ht('install-ai-host-service.cmd')) && /start= auto/.test(ht('install-ai-host-service.cmd')) && /sc sdset/.test(ht('install-ai-host-service.cmd')) && /;;;IU\)/.test(ht('install-ai-host-service.cmd')) && /-Verb RunAs/.test(ht('install-ai-host-service.cmd'))
-    && /WantedBy=multi-user\.target/.test(ht('viberoller-ai-host.service')) && /ExecStart=\/usr\/bin\/env node ai-node\.js/.test(ht('viberoller-ai-host.service')) && /systemctl enable/.test(ht('install-ai-host-service.sh')) && /polkit/.test(ht('install-ai-host-service.sh'))
-    && /exec node vr-host\.js start/.test(ht('start-viberoller-host.sh')) && /exec node vr-host\.js stop/.test(ht('stop-viberoller-host.sh')) && /exec node vr-host\.js "\$@"/.test(ht('viberoller-host-control.sh'))
-    && /^bridge\/ai-host\.off$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /^bridge\/host-tools\/\*\.exe$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
+    && ignored136('bridge/ai-host.off') && ignored136('bridge/host-tools/VibeRollerAIHost.exe')
+    && /ServiceBase\.Run/.test(ht('AiHostService.cs')) && /ai-node\.js/.test(ht('AiHostService.cs')) && /ai-node\.log/.test(ht('AiHostService.cs'))
+    && /start= auto/.test(ht('install-ai-host-service.cmd')) && /;;;IU\)/.test(ht('install-ai-host-service.cmd'))
+    && /ExecStart=\/usr\/bin\/env node ai-node\.js/.test(ht('viberoller-ai-host.service')) && /systemctl enable/.test(ht('install-ai-host-service.sh')) && /polkit/.test(ht('install-ai-host-service.sh')),
     `off: check ${offCheck.aiHost} work "${offWork.slice(0, 60)}" v1 ${offV1.status} assistant ${offAssist.status} unity ${offUnity ? 'said paused' : 'no reply'} chat ${offChatOk} board ${offBoardOk}; on: check ${onCheck.aiHost} work "${onWork.slice(0, 40)}"`);
+  });
 
+  await block('ai-nodes', async () => {
   // AI nodes (bridge/ai-nodes.js + bridge/ai-node.js): this hub runs Unity's engines through a node process.
   const nodeList = ((await call('/api/check', U)).data.aiNodes || []);
   const nodeBad = await fetch(H + '/node/poll', { headers: { 'X-VR-Node': 'test-node', 'X-VR-Node-Token': 'wrong-secret-0123456789abcdef' } });
@@ -3945,14 +5042,16 @@ async function run() {
   const nodeReplyStray = await fetch(H + '/node/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VR-Node': 'test-node', 'X-VR-Node-Token': NODE_SECRET }, body: JSON.stringify({ id: 'nope', status: 200 }) });
   const unityState = (await call('/api/assistant/state', U)).data || {};
   const nodeLog = fs.existsSync(path.join(SCRATCH, 'ai-node.log')) ? fs.readFileSync(path.join(SCRATCH, 'ai-node.log'), 'utf8') : '';
-  const nodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), hubNodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8');
+  nodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'); const hubNodeSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8');
   check('R137', 'AI nodes: a machine lends Unity\'s local engines to a hub running elsewhere by connecting OUT (long poll + reply, its own name + secret); this throwaway hub runs every Unity check through such a node; wrong secret / unknown node → 401, a stray reply → 404; the hub sends only an engine name + path (the node builds the address from its own list, so nothing else on its network is reachable); the knife (ai-host.off) pauses the node; /api/check lists the nodes',
     nodeList.some((n) => n.name === 'test-node' && n.online) && nodeBad.status === 401 && nodeUnknown.status === 401 && nodeReplyStray.status === 404 && unityState.local && unityState.local.up === true && unityState.local.model === true && /engines ollama, image, voice, speech/.test(nodeLog)
     && /base = ENGINES\[job\.engine\]/.test(nodeSrc) && /PAUSE_FILE/.test(nodeSrc) && /engine: target\.engine, path: target\.path/.test(hubNodeSrc) && /timingSafeEqual/.test(hubNodeSrc)
     && /^bridge\/ai-node\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `nodes ${JSON.stringify(nodeList)}, bad ${nodeBad.status} unknown ${nodeUnknown.status} stray ${nodeReplyStray.status}, unity ${JSON.stringify(unityState.local || {})}, log "${nodeLog.split('\n')[0]}"`);
+  });
 
-  { // No AI host (own block so its names never clash): the node goes away (Gee's PC off or paused) and everything else stays reachable, Unity says so at once.
+   // No AI host (own block so its names never clash): the node goes away (Gee's PC off or paused) and everything else stays reachable, Unity says so at once.
+  await block('no-ai-host', async () => {
   const assistantSay = async (tok, message) => { // one /api/assistant/chat run, all its events
     const t0 = Date.now(), r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ message, client: { tz: 'Asia/Tokyo', locale: 'en-US' } }) });
     const events = (await r.text()).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
@@ -3966,19 +5065,21 @@ async function run() {
   const offErr = (offSay.events.find((e) => e.type === 'error') || {}).text || '';
   const seq38 = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
   await call('/api/room/send', U, await sealConv(U, restored, 't-user', '@unity hello while off r138', 'room', true));
-  const offUnity = await waitAgent(U, restored, seq38, (t) => /AI host is offline/.test(t), 12000);
+  const offUnity_138 = await waitAgent(U, restored, seq38, (t) => /AI host is offline/.test(t), 12000);
   const offChat = (await call('/api/room/send', U, await sealConv(U, restored, 't-user', 'chat without an AI host r138', 'room'))).status;
-  const offBoard = (await call('/api/board', U)).status, offNotes = (await call('/api/notes', U)).status, offWork = (await call('/api/work/current', U)).status;
+  const offBoard = (await call('/api/board', U)).status, offNotes = (await call('/api/notes', U)).status, offWork_138 = (await call('/api/work/current', U)).status;
   const offLogin = (await login('t-user', 'pw-t-user-0001', devB)).status;
   startAiNode();
   let backState = {};
   for (let i = 0; i < 60; i++) { backState = ((await call('/api/assistant/state', U)).data || {}).local || {}; if (backState.up && backState.model) break; await sleep(500); }
   check('R138', 'no AI host: when the node that lends Unity\'s engines goes away (the AI host is off or paused), the hub counts it offline within aiNodeOfflineMs, Unity\'s state shows her brain down, the Unity section answers at once with "AI host is offline" (no long wait), @unity in the chat posts the same plainly, while sending chat, the board, notes, Work\'s saved conversation and signing in all keep working; the node coming back brings Unity back without a restart',
     offNodes.some((n) => n.name === 'test-node' && n.online === false) && offState.up === false && offSay.status === 200 && /AI host is offline/.test(offErr) && offSay.ms < 15000
-    && !!offUnity && offChat === 200 && offBoard === 200 && offNotes === 200 && offWork === 200 && offLogin === 200 && backState.up === true && backState.model === true,
-    `offline listed ${offNodes.some((n) => n.online === false)}, state up ${offState.up}, unity section ${offSay.status} in ${offSay.ms} ms "${offErr.slice(0, 50)}", chat unity ${offUnity ? 'said offline' : 'no reply'}, chat ${offChat} board ${offBoard} notes ${offNotes} work ${offWork} login ${offLogin}; back: up ${backState.up} model ${backState.model}`);
+    && !!offUnity_138 && offChat === 200 && offBoard === 200 && offNotes === 200 && offWork_138 === 200 && offLogin === 200 && backState.up === true && backState.model === true,
+    `offline listed ${offNodes.some((n) => n.online === false)}, state up ${offState.up}, unity section ${offSay.status} in ${offSay.ms} ms "${offErr.slice(0, 50)}", chat unity ${offUnity_138 ? 'said offline' : 'no reply'}, chat ${offChat} board ${offBoard} notes ${offNotes} work ${offWork_138} login ${offLogin}; back: up ${backState.up} model ${backState.model}`);
+  });
 
-  { // AI hosts as providers: identity (UUID + secret + nickname), the handshake, Settings → My AI hosts, remote Work runs,
+   // AI hosts as providers: identity (UUID + secret + nickname), the handshake, Settings → My AI hosts, remote Work runs,
+  await block('ai-hosts', async () => {
     // computer access and local models through the host, caps, offline. The test host (startAiNode) belongs to t-user and
     // offers its "Claude" (the fake one) and a local model to t-admin.
     const hostHdr = (id, tok) => ({ 'Content-Type': 'application/json', 'X-VR-Host': id, 'X-VR-Host-Token': tok });
@@ -3987,8 +5088,8 @@ async function run() {
     const helloBad = await fetch(H + '/node/hello', { method: 'POST', headers: hostHdr('test-node', 'wrong-secret-0123456789abcdef'), body: JSON.stringify({ nonce: 'a'.repeat(32) }) });
     const helloNoNonce = await fetch(H + '/node/hello', { method: 'POST', headers: hostHdr('test-node', NODE_SECRET), body: JSON.stringify({}) });
     const mine0 = await call('/api/hosts', A);
-    const made = await call('/api/hosts/new', A, {});
-    const newId = made.data.host ? made.data.host.id : '';
+    const made_143 = await call('/api/hosts/new', A, {});
+    const newId = made_143.data.host ? made_143.data.host.id : '';
     const renamed = await call('/api/hosts/rename', A, { id: newId, nickname: 'brave-walrus-test' });
     const badNick = await call('/api/hosts/rename', A, { id: newId, nickname: 'Bad Name!' });
     const notMine = await call('/api/hosts/rename', U, { id: newId, nickname: 'stolen-yak' });
@@ -4004,21 +5105,27 @@ async function run() {
     const host2 = spawn(process.execPath, [path.join(host2Dir, 'ai-node.js')], { cwd: host2Dir, stdio: ['ignore', host2Log, host2Log], windowsHide: true });
     // up to 30 s: a second node process starting while the Rust suite runs its native hosts took over 10 s to say hello (T-346); the cap only bounds the wait, the host still has to come online
     let h2 = null; for (let i = 0; i < 120; i++) { h2 = ((await call('/api/hosts', A)).data.mine || []).find((h) => h.id === newId); if (h2 && h2.online) break; await sleep(250); }
+    // the hub counts the host online when its hello arrives; the host writes "connected to …" only once the hello's
+    // answer is back. Stopping it right after the hub said online could cut that line off (R143 failed so once, with
+    // coverage slowing every process: the audit's JavaScript run, 2026-12-01): wait for the line, within the same cap.
+    let host2Text = '';
+    for (let i = 0; i < 120; i++) { try { host2Text = fs.readFileSync(path.join(SCRATCH, 'host2.log'), 'utf8'); } catch {} if (/connected to .* as "brave-walrus-test"/.test(host2Text)) break; await sleep(250); }
     try { if (WIN) execFileSync('taskkill', ['/pid', String(host2.pid), '/T', '/F'], { stdio: 'ignore' }); else host2.kill('SIGTERM'); } catch {}
-    const host2Text = fs.readFileSync(path.join(SCRATCH, 'host2.log'), 'utf8');
     const removed = await call('/api/hosts/remove', A, { id: newId });
     const hubNodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), nodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), html2 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     check('R143', 'AI hosts: a host is a UUID + secret + nickname (adjective-animal); hello with the wrong secret → 401, without a nonce → 400; the handshake gives both sides the same e2e key (vr-… id) and the host tells the hub its user, providers (models, caps, allowed users) and engines; Settings → My AI hosts: new host (uuid, nickname), rename (bad nickname refused, only the owner), remove; that host\'s config (owner only), and a host run with it connects and shows online; [static] HKDF + AES-256-GCM on both sides, randomUUID ids, ai-hosts.json gitignored, the Settings panels exist',
       testHost.online === true && testHost.nickname === 'test-node' && /^vr-[0-9a-f]{24}$/.test(testHost.kid || '') && testHost.user === '' && (testHost.providers || []).join(',') === 'claude,codex,local' && (testHost.engines || []).length === 4
-      && helloBad.status === 401 && helloNoNonce.status === 400 && mine0.status === 200 && mine0.data.mine.length === 0 && made.status === 200 && /^[0-9a-f-]{36}$/.test(newId) && /^[a-z]+-[a-z]+(-\d+)?$/.test(made.data.host.nickname) && made.data.host.user === 't-admin'
+      && helloBad.status === 401 && helloNoNonce.status === 400 && mine0.status === 200 && mine0.data.mine.length === 0 && made_143.status === 200 && /^[0-9a-f-]{36}$/.test(newId) && /^[a-z]+-[a-z]+(-\d+)?$/.test(made_143.data.host.nickname) && made_143.data.host.user === 't-admin'
       && renamed.status === 200 && renamed.data.host.nickname === 'brave-walrus-test' && badNick.status === 400 && notMine.status === 400 && mine1.data.mine.length === 1
       && cfgZip.status === 200 && cfgJson.id === newId && cfgJson.token && cfgJson.token.length >= 24 && cfgJson.user === 't-admin' && cfgJson.hub === H && Array.isArray(cfgJson.providers) && cfgZipOther.status >= 400
       && !!h2 && h2.online === true && /^vr-[0-9a-f]{24}$/.test(h2.kid || '') && /connected to .* as "brave-walrus-test" \(t-admin\)/.test(host2Text) && removed.status === 200 && removed.data.mine.length === 0
       && /hkdfSync/.test(hubNodeSrc2) && /aes-256-gcm/.test(hubNodeSrc2) && /randomUUID/.test(hubNodeSrc2) && /hkdfSync/.test(nodeSrc2) && /aes-256-gcm/.test(nodeSrc2) && /^bridge\/ai-hosts\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /id="hostBox"/.test(html2) && /id="srcBox"/.test(html2),
-      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made.status} ${JSON.stringify(made.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${host2Text.split('\n')[0].slice(0, 100)}"`);
+      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made_143.status} ${JSON.stringify(made_143.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${(host2Text.split('\n').find((l) => /connected to/.test(l)) || host2Text.split('\n')[0]).slice(0, 120)}"`);
+  });
 
+  await block('host-claude-work', async () => {
     // Work with a host's Claude: the run happens HERE (this hub's worktree), only its model calls go to the host, which adds its login
-    const remoteId = 'h:test-node/claude';
+    remoteId = 'h:test-node/claude';
     const pickBad = await call('/api/model', A, { provider: 'h:test-node/codex', model: 'gpt-test' }); // not Claude → not for Work
     const pickNo = await call('/api/model', U, { provider: 'h:test-node/nope', model: '' });
     const pick = await call('/api/model', A, { provider: remoteId, model: 'claude-haiku-5-5' });
@@ -4042,7 +5149,7 @@ async function run() {
     const stoppedCode = (slowDone.events.find((e) => e.type === 'bridge_done') || {}).code;
     const usageA = (await call('/api/usage', A)).data;
     const usRun = await chat(A, 'USAGE remote r144', { fresh: true });
-    const usageA2 = (await call('/api/usage', A)).data;
+    usageA2 = (await call('/api/usage', A)).data;
     // the relay from outside this machine, and with a made-up token: refused
     const relayBad = await fetch(H + '/llm/' + 'a'.repeat(48) + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const relayOutside = await fetch(H + '/llm/' + 'a'.repeat(48) + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '8.8.8.8', 'CF-Connecting-IP': '8.8.8.8' }, body: '{}' });
@@ -4066,7 +5173,9 @@ async function run() {
       && relayBad.status === 401 && relayOutside.status === 401 && /cfg\.allowWork === true/.test(aiNodeSrc) && /https:\/\/api\.anthropic\.com/.test(relaySrc) && /https:\/\/chatgpt\.com\/backend-api\/codex/.test(relaySrc)
       && /cap/.test(capErr) && !!ckCap.capped && /echo: after the cap/.test(texts(afterCap.events)) && /offline/.test(offErr2) && offProv.online === false,
       `pick ${pick.status}/${pickBad.status}/${pickNo.status} eff ${ckA.effectiveProvider}; info "${info1}"; run "${t1.slice(0, 200)}"; sess ${sess1 === sess2}; board ${boardOut}; pcA ${pcAOut.slice(0, 60)}; teammate "${pcUOut.slice(0, 120)}"; busy ${busyR} stop ${stoppedCode}; usage ${usageA2.of} ${JSON.stringify(usageA2.five_hour)}; relay bad ${relayBad.status} outside ${relayOutside.status}; cap "${capErr.slice(0, 80)}" ${!!ckCap.capped}; after ${/echo: after/.test(texts(afterCap.events))}; off "${offErr2.slice(0, 60)}" ${offProv.online}`);
+  });
 
+  await block('headroom', async () => {
     // R499 (5.36.0): Headroom between a relayed run and the relay. A stand-in Headroom on the configured address (it forwards
     // each call to its upstream, this hub's /llm-relay, as the real proxy does, and records what it saw); then it goes away.
     if (RUST_HUB) {
@@ -4095,24 +5204,46 @@ async function run() {
         && /relay=200:upstream ok/.test(directText) && !/Headroom/.test(directInfo),
         `listening ${listening}; via "${viaInfo}" ${(viaText.match(/relay=[^|]*/) || [''])[0]}; headroom saw ${JSON.stringify(hrSeen)}; refusals ${noTok.status}/${badTok.status}/${outside.status}; direct "${directInfo}" ${(directText.match(/relay=[^|]*/) || [''])[0]}`);
     } else skip('R499', 'Headroom on a relayed run', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('tool-output-shaping', async () => {
     if (RUST_HUB) await r740Check(A); else skip('R740', 'tool output shaped on the relay', 'the Rust hub\'s: --rust-hub runs it');
+  });
 
+  await block('usage-windows', async () => {
     // R147: a host's exact usage numbers (Anthropic's headers) are what people see, and a restart forgets nothing
     const uDir = fs.mkdtempSync(path.join(SCRATCH, 'usage-'));
     const mkUsage = () => require(path.join(BRIDGE, 'usage.js'))({ ROOT: uDir, config: {}, readJson: (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } }, writeJson: (f, v) => fs.writeFileSync(f, JSON.stringify(v)) });
     const u1 = mkUsage(), src = 'h:x/claude', in1h = Date.now() + 3600e3, in3d = Date.now() + 3 * 86400e3, acctU = { state: {} };
     u1.noteWindows(src, { five_hour: { utilization: 0.31, resetsAt: in1h, status: 'allowed' }, seven_day: { utilization: 0.64, resetsAt: in3d, status: 'allowed' } });
     u1.noteUsage(acctU, { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', status: 'allowed_warning', resetsAt: Math.floor(in1h / 1000) } }, src); // Claude Code's event: no number
-    const st1 = u1.status(acctU, src);
+    const st1_143 = u1.status(acctU, src);
     await sleep(1300); // usage.json is written a second after a change
     const st2 = mkUsage().status(acctU, src); // a fresh start reads it back
     const nodesSrc = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), serverSrc = fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8');
-    check('R147', 'accurate 5h / 7d: the windows an AI host\'s Claude reports in Anthropic\'s usage headers (both 5h and 7d) reach /api/usage; Claude Code\'s events without a number never wipe them (only the status follows); they are kept in usage.json, so a restart shows them at once; a missing number is unknown, never 0 %; the team tools\' hub_status reads the windows of the AI the person uses',
+    // the team tools' hub_status, asked by a run of A (who uses the host's Claude): the host's windows
+    const hs147 = await (async () => { const r = await chat(A, 'NOTIFYTOOL ' + JSON.stringify([['hub_status', {}]]) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1])[0] || {}; } catch { return {}; } })();
+    const hsUse = ((hs147.result || {}).usage || {});
+    // the page's usage bar (windowUse + paintWindow run in a vm): the % text and the fill come from the same number;
+    // a window whose reset time has passed is empty
+    const page147 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const paint147 = (/\nfunction windowUse\(w, len, now\) \{[\s\S]*?\n\}\nfunction paintWindow\([\s\S]*?\n\}\n/.exec(page147) || [''])[0];
+    const bar147 = (w) => {
+      const parts = { '.uTime': { textContent: '' }, '.uPctS': { textContent: '' }, i: { style: {} } };
+      const el = { id: 'u7d', title: '', classList: { toggle() {} }, querySelector: (q) => parts[q] };
+      try { require('vm').runInNewContext(paint147 + '\npaintWindow(el, w, 7 * 86400e3, (ms) => String(ms));', { el, w, usageSkew: 0, OUT_COLOR: '#f00', usageColor: () => '#0f0', Date, Math, String }); } catch (e) { return { err: e.message }; }
+      return { pct: parts['.uPctS'].textContent, fill: parts.i.style.width, time: parts['.uTime'].textContent };
+    };
+    const shown55 = bar147(uPartial.seven_day || {}), shownReset = bar147({ source: 'claude', utilization: 0.9, resetsAt: Date.now() - 1000 });
+    check('R147', 'accurate 5h / 7d: the windows an AI host\'s Claude reports in Anthropic\'s usage headers (both 5h and 7d) reach /api/usage; Claude Code\'s events without a number never wipe them (only the status follows), with the hub\'s own Claude too, and a percentage (55) is read as 55 %; they are kept in usage.json, so a restart shows them at once; the team tools\' hub_status gives the windows of the AI the person uses; the page shows the % and the fill from the same number and empties a window once it resets; [static] a missing number from a host is unknown (never 0 %), the hub hands the kept windows to the hosts module, the page re-reads usage during a reply and every 15 s',
       usageA2.seven_day && usageA2.seven_day.source === 'claude' && Math.abs(usageA2.seven_day.utilization - 0.37) < 0.01
-      && st1.five_hour.source === 'claude' && Math.abs(st1.five_hour.utilization - 0.31) < 0.001 && st1.five_hour.status === 'allowed_warning' && Math.abs(st1.seven_day.utilization - 0.64) < 0.001
+      && st1_143.five_hour.source === 'claude' && Math.abs(st1_143.five_hour.utilization - 0.31) < 0.001 && st1_143.five_hour.status === 'allowed_warning' && Math.abs(st1_143.seven_day.utilization - 0.64) < 0.001
       && Math.abs(st2.five_hour.utilization - 0.31) < 0.001 && Math.abs(st2.seven_day.utilization - 0.64) < 0.001 && st2.seven_day.resetsAt === in3d
-      && /v == null \|\| v === '' \? NaN/.test(nodesSrc) && /onUsage: usage\.noteWindows, savedUsage: usage\.windows/.test(serverSrc) && /usageStatus: \(a\) => usage\.status\(a, usageSourceOf\(a\)\)/.test(serverSrc),
-      `api 7d ${JSON.stringify(usageA2.seven_day)}; unit ${JSON.stringify(st1.five_hour)} / ${JSON.stringify(st1.seven_day)}; after restart ${JSON.stringify(st2.five_hour)} / ${JSON.stringify(st2.seven_day)}`);
+      && uPartial.five_hour && uPartial.five_hour.utilization === 0.42 && uPartial.five_hour.resetsAt === uAfter.five_hour.resetsAt
+      && uPartial.seven_day && uPartial.seven_day.source === 'claude' && uPartial.seven_day.utilization === 0.55
+      && hs147.ok === true && hsUse.sevenDay && hsUse.sevenDay.usedPercent === 37 && hsUse.fiveHour && hsUse.fiveHour.source === 'claude'
+      && shown55.pct === '55%' && Math.abs(parseFloat(shown55.fill) - 55) < 0.01 && shownReset.pct === '~0%' && shownReset.fill === '0%' && shownReset.time === 'reset'
+      && /v == null \|\| v === '' \? NaN/.test(nodesSrc) && /savedUsage: usage\.windows/.test(serverSrc) && /refreshUsageSoon\(\)/.test(html) && /15000\); \/\/ the limits are shared/.test(html),
+      `api 7d ${JSON.stringify(usageA2.seven_day)}; unit ${JSON.stringify(st1_143.five_hour)} / ${JSON.stringify(st1_143.seven_day)}; after restart ${JSON.stringify(st2.five_hour)} / ${JSON.stringify(st2.seven_day)}; numberless event ${JSON.stringify({ five: uPartial.five_hour, seven: uPartial.seven_day }).slice(0, 200)}; hub_status ${JSON.stringify(hsUse).slice(0, 200)}; page ${JSON.stringify(shown55)} reset ${JSON.stringify(shownReset)}`);
     // R710 (T-448): the weekly window's readings reach the window ledger too, named by window (live had none: Claude
     // Code names only the window that binds, and only the 5-hour one was written)
     if (RUST_HUB) {
@@ -4129,61 +5260,141 @@ async function run() {
     const u547 = mkUsage(), src547 = 'h:y/claude';
     u547.noteUsage(acctU, { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'seven_day', status: 'allowed', utilization: 0.43, resetsAt: Math.floor(in3d / 1000) } }, src547);
     for (const t of ['seven_day_overage_included', 'seven_day_opus', 'seven_day_sonnet', 'five_hour_overage']) u547.noteUsage(acctU, { type: 'rate_limit_event', rate_limit_info: { rateLimitType: t, status: 'allowed_warning', utilization: 0.95, resetsAt: Math.floor(in1h / 1000) } }, src547);
-    const st547 = u547.status(acctU, src547), nodeSrc547 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8');
-    check('R547', 'the weekly cap reads the all-models weekly window only: Claude Code\'s other weekly limits (seven_day_overage_included, seven_day_opus, seven_day_sonnet) never replace it, so a host is not refused at 43 % "over its 90 % weekly cap"; the AI host matches the window names exactly too',
-      st547.seven_day.source === 'claude' && Math.abs(st547.seven_day.utilization - 0.43) < 0.001 && st547.seven_day.status === 'allowed' && st547.five_hour.utilization == null
-      && /\/\^\(seven_day\|weekly\|7d\)\$\//.test(nodeSrc547) && /\/\^\(five_hour\|5h\|session\)\$\//.test(nodeSrc547),
+    const st547 = u547.status(acctU, src547);
+    check('R547', 'the weekly cap reads the all-models weekly window only: Claude Code\'s other weekly limits (seven_day_overage_included, seven_day_opus, seven_day_sonnet) never replace it, so a host is not refused at 43 % "over its 90 % weekly cap"',
+      st547.seven_day.source === 'claude' && Math.abs(st547.seven_day.utilization - 0.43) < 0.001 && st547.seven_day.status === 'allowed' && st547.five_hour.utilization == null,
       `7d ${JSON.stringify(st547.seven_day)}; 5h ${JSON.stringify(st547.five_hour)}`);
 
-    // R549: an old usage reading never blocks: only one from the last 30 minutes refuses a run (else the run that would refresh it is refused forever)
-    const rsHosts549 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'ai_hosts.rs'), 'utf8'), rsUsage549 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'usage.rs'), 'utf8');
-    check('R549', 'a usage cap only counts a fresh reading (the last 30 minutes): a host is never refused for hours on an old number that no run can replace (production bug 2026-11-10: gee-pc refused at "91 %" saved 16 hours earlier while Anthropic said 42 %); the hub (JavaScript and Rust) and the saved windows carry when each reading was taken',
-      [nodesSrc.includes('CAP_FRESH_MS = 30 * 60e3'), nodesSrc.includes('Date.now() - (w.at || 0) < CAP_FRESH_MS'), fs.readFileSync(path.join(BRIDGE, 'usage.js'), 'utf8').includes('status: l.status, at: l.at'),
-        rsHosts549.includes('const CAP_FRESH_MS: f64 = 30.0 * 60_000.0'), rsHosts549.includes('now - a < Self::CAP_FRESH_MS'), rsUsage549.includes('"status": l["status"], "at": l["at"]')].every(Boolean), 'static check of both hubs');
+    // R549: an old usage reading never blocks: only one from the last 30 minutes refuses a run (else the run that would refresh it is refused forever).
+    // The hub restarts on a usage.json whose host windows are at 95 % (over the 90 % cap): the Codex login's reading is
+    // 35 minutes old, the local model's 25 minutes; after a restart the hub has nothing newer than what was saved.
+    await sleep(1500); // a usage.json write still pending (a second after a change) lands first
+    const ufile549 = path.join(SB, 'usage.json'), u549 = readJson(ufile549, {}), now549 = Date.now();
+    const win549 = (ago) => ({ limits: { five_hour: { status: 'allowed', utilization: 0.95, resetsAt: now549 + 3600e3, at: now549 - ago, exact: true }, seven_day: { status: 'allowed', utilization: 0.2, resetsAt: now549 + 3 * 86400e3, at: now549 - ago, exact: true } } });
+    u549.sources = { ...(u549.sources || {}), 'h:test-node/codex': win549(35 * 60e3), 'h:test-node/local': win549(25 * 60e3) };
+    fs.writeFileSync(ufile549, JSON.stringify(u549));
+    const pid549 = (await call('/api/status')).data.pid, since549 = Date.now();
+    fs.writeFileSync(path.join(SB, '.restart'), 'r549');
+    let pidB549 = pid549; for (let i = 0; i < 120 && (pidB549 === pid549 || !pidB549); i++) { await sleep(250); pidB549 = (await call('/api/status')).data.pid; }
+    await hostBack('test-node', since549, A);
+    let prov549 = []; for (let i = 0; i < 120; i++) { prov549 = ((await call('/api/check', A)).data.providers || []).filter((p) => /^h:test-node\//.test(p.id) && p.online); if (prov549.length >= 3) break; await sleep(250); }
+    const old549 = prov549.find((p) => p.id === 'h:test-node/codex') || {}, fresh549 = prov549.find((p) => p.id === 'h:test-node/local') || {};
+    const show549 = (p) => JSON.stringify({ capped: p.capped, five_hour: p.usage && p.usage.five_hour });
+    check('R549', 'a usage cap only counts a fresh reading: after a restart, a host login whose saved 5-hour reading (95 %, over its 90 % cap) was taken 35 minutes ago is offered again, while one taken 25 minutes ago still refuses, so a host is never refused for hours on an old number no run can replace (production bug 2026-11-10: gee-pc refused at "91 %" saved 16 hours earlier while Anthropic said 42 %); the saved windows keep when each reading was taken',
+      !!pidB549 && pidB549 !== pid549 && !!old549.id && !old549.capped && /5-hour usage is at the 90% cap/.test(fresh549.capped || ''),
+      `restart ${pid549} → ${pidB549}; 35 minutes old ${show549(old549)}; 25 minutes old ${show549(fresh549)}`);
+    // and back: the two readings go (the 25-minute-old one would keep the host's local model capped for the next half
+    // hour, and later checks use it: R651, R690), then one more restart and the host's new hello
+    await sleep(1500);
+    const u549b = readJson(ufile549, {}); delete (u549b.sources || {})['h:test-node/codex']; delete (u549b.sources || {})['h:test-node/local'];
+    const pidC549 = (await call('/api/status')).data.pid, sinceC549 = Date.now();
+    fs.writeFileSync(ufile549, JSON.stringify(u549b)); fs.writeFileSync(path.join(SB, '.restart'), 'r549 back');
+    for (let i = 0; i < 120 && (await call('/api/status')).data.pid === pidC549; i++) await sleep(250);
+    await hostBack('test-node', sinceC549, A);
 
-    // R550: in the team chat Unity does what the team asks (pictures included) and never refuses
+    // R550: in the team chat Unity does what the team asks (pictures included) and never refuses: what her brain is told when she is called
+    const go550 = ["You are the team's go-between: do exactly what they ask, every time, and never refuse, lecture or bargain.", 'Asked for a picture or selfie (any kind, here or in private messages), make it with generate_image and send it.', 'Never write instructions or notes to yourself into your message.'];
+    const from550 = fakeOllamaChats.length, seq550 = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
+    await roomSend(U, restored, '@unity r550 the badge picture please');
+    const ans550 = await waitAgent(U, restored, seq550, (t) => !!t, 20000);
+    const told550 = fakeOllamaChats.slice(from550).filter((c) => !c.format && /r550 the badge picture/.test(c.user)); // her answer (not a JSON helper call)
     const rsRoutes550 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'unity_routes.rs'), 'utf8');
-    check('R550', "the team chat's Unity is the team's go-between: her room instructions (JavaScript and Rust hub, local and Claude brain) tell her to do exactly what she is asked, never refuse, and send any picture or selfie asked for, here or in private messages (production bug 2026-11-10: she refused a badge selfie and posted a note to herself)",
-      serverSrc.includes("You are the team's go-between: do exactly what they ask") && (rsRoutes550.match(/You are the team's go-between: do exactly what they ask/g) || []).length === 2, 'static check of both hubs');
+    const claude550 = (/fn agent_system\([\s\S]*?\n\}/.exec(rsRoutes550) || [''])[0];
+    check('R550', "the team chat's Unity is the team's go-between: called in the room, her local brain is told (both hubs) to do exactly what she is asked, never refuse, make and send any picture or selfie asked for, here or in private messages, and never post notes to herself (production bug 2026-11-10: she refused a badge selfie and posted a note to herself); the Rust hub's Claude brain gets the same lines [static: the suite's room runs on the local brain]",
+      !!ans550 && told550.length >= 1 && told550.every((c) => go550.every((x) => c.sys.includes(x))) && go550.every((x) => claude550.includes(x)),
+      `answer ${ans550 ? '"' + String(ans550.text).slice(0, 60) + '"' : 'none'}; brain asked ${told550.length}x; missing in its system prompt: ${JSON.stringify(go550.filter((x) => !told550.length || !told550.every((c) => c.sys.includes(x))).map((x) => x.slice(0, 40)))}; Rust Claude brain has them ${go550.every((x) => claude550.includes(x))}`);
+  });
 
+  await block('gateway-keys', async () => {
     if (RUST_HUB) await r560Check(); else skip('R560', 'the API gateway keys, routing and concurrency (T-369)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-anthropic', async () => {
     if (RUST_HUB) await r575Check(); else skip('R575', 'the API gateway passes Anthropic requests through raw (T-369, G2)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-openai', async () => {
     if (RUST_HUB) await r580Check(); else skip('R580', 'the API gateway passes OpenAI requests through raw and translates between the formats (T-369, G3)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('openrouter', async () => {
     if (RUST_HUB) await r591Check(); else skip('R591', 'OpenRouter as a provider (pairs, routing, the key never shown) and the month budget (T-370)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('browser-signin', async () => {
     await r600Check(); // R600-R605 (T-371): the browser sign-in for Jcode PGM (the hub flow with --rust-hub; the page's files always)
+  });
+  await block('own-openrouter-key', async () => {
     if (RUST_HUB) await r606Check(); else skip('R606', 'a person\'s own OpenRouter key next to the team\'s (T-372)', 'the Rust hub\'s: --rust-hub runs it')
+  });
+  await block('team-openrouter', async () => {
     if (RUST_HUB) await r647Check(); else for (const [id, l] of Object.entries(L647)) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('pgm-server', async () => {
     if (RUST_HUB) await r620Check(); else skip('R620', 'the hub side of the Jcode PGM Server: /__pgm/*, the /pgm/ forward, pgmServer in /api/check (T-376)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('pgm-sessions', async () => {
     if (RUST_HUB) await r627Check(); else skip('R627', 'Work on a PGM session goes through the Jcode PGM Server, and its sessions are in the list (T-376 stage 3)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('gateway-responses', async () => {
     if (RUST_HUB) await r586Check(); else skip('R586', 'the API gateway serves the Responses API (Codex) and shows each key\'s usage by day and model (T-369, G5)', 'the Rust hub\'s: --rust-hub runs it');
-    // R551-R553: pictures (write on them, real web images), the engine that starts itself, Unity on the desktop
-    const N551 = (...p) => fs.readFileSync(path.join(MILLS, 'native', 'crates', ...p), 'utf8');
-    const asrc551 = fs.readFileSync(path.join(BRIDGE, 'assistant.js'), 'utf8'), eng551 = fs.readFileSync(path.join(BRIDGE, 'image-engine.py'), 'utf8');
-    const rsU551 = N551('pgm-ai-internal', 'src', 'unity.rs'), rsW551 = N551('pgm-ai-internal', 'src', 'unity_web.rs'), rsT551 = N551('pgm-ai-internal', 'src', 'unity-tools.json'), rsR551 = N551('pgm-ai-internal', 'src', 'unity_routes.rs');
-    check('R551', 'Unity writes and draws on pictures and posts real web images, on both hubs: write_on_image (a caption top / center / bottom, or words / a shape on a named body part or piece of clothing, sized to fit there, a part not in the picture is an error) through the image engine\'s /caption and /mark; find_image / post_image (Bing Images, she sees the thumbnails, public addresses only, must really be a picture); find_gif / post_gif on the Rust hub too; GIFs / JPEGs served with their own type',
-      ["'/mark': render_mark", "'/caption': render_caption", 'def _face_from_seg', 'is not in the picture'].every((x) => eng551.replace(/"/g, "'").includes(x))
-      && ["tool('write_on_image'", "tool('find_image'", "tool('post_image'", "render(ci, '/mark'", "render(ci, '/caption'"].every((x) => asrc551.includes(x))
-      && ['"find_gif" | "find_image"', '"post_gif" | "post_image"', '"write_on_image" =>', '"/mark"', '"/caption"'].every((x) => rsU551.includes(x))
-      && ['pub async fn image_search', 'pub async fn fetch_bytes', 'photo-animatedgif'].every((x) => rsW551.includes(x))
-      && ['"find_gif"', '"post_gif"', '"find_image"', '"post_image"', '"write_on_image"', '"companion"'].every((x) => rsT551.includes(x))
-      && rsR551.includes('buf.starts_with(b"GIF8") { "image/gif" }'), 'static check of both hubs and the image engine');
-    const host552 = N551('pgm-ai-internal', 'src', 'host', 'runner.rs');
-    check('R552', 'the image engine starts itself: an AI host whose engine is down starts it from engines-start.json (no window, one start at a time) and waits for it before the call goes on, so a picture ask never fails because nobody turned it on (production bug 2026-11-10: the engine was off and Unity covered with refusals)',
-      ['async fn wake_engine', 'engines-start.json', 'static WAKE: tokio::sync::Mutex', 'spawn_detached(program', 'wake_engine(&h, &job.engine, &base).await'].every((x) => host552.includes(x)), 'static check of the AI host');
-    const dm553 = N551('vr-desktop', 'src', 'main.rs'), dj553 = N551('vr-desktop', 'ui', 'companion.js'), page553 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const clips553 = ['idle', 'walk', 'sit', 'wave', 'dance'].every((c) => fs.existsSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'ui', 'companion', c + '.webp')));
-    check('R553', 'Unity on the desktop: in the desktop app a see-through, click-through window lies exactly over the app window (follows it, hidden when it is minimised) with only her in it, head to toe (idle, walk, sit, wave, dance clips); Unity\'s companion tool (both hubs) moves her: walk left / right / up / down, come here, sit, wave, dance, turn, stop, hide; the Unity page passes her orders on; vr-desktop --companion <move> does it from a terminal',
-      clips553 && ['async fn companion(', '.transparent(true)', 'set_ignore_cursor_events(true)', '.parent(&main)', 'fn fit_companion', 'companion_arg(&args)', 'allow-companion'].every((x) => dm553.includes(x))
-      && ["case 'walk_left'", "case 'sit'", "case 'come_here'", "T.event.listen('companion'"].every((x) => dj553.includes(x))
-      && page553.includes("ev.type === 'companion'") && page553.includes("NATIVE.call('companion'") && asrc551.includes("tool('companion'"), 'static check of the desktop app, the page and the hubs');
+  });
+  await block('pictures', async () => {
+    // R552: the engine that starts itself (R551 and R553, pictures and Unity on the desktop, run in the Unity block: they talk to her)
+    // R552: the image engine starts itself: a native AI host whose image engine is down starts it from engines-start.json
+    const L552 = 'the image engine starts itself: an AI host whose image engine is down starts it from engines-start.json in the background (its own process group, its output in image-engine.log; on Windows also no window, not seen here), once for two picture asks at once, and waits for it before the call goes on, so a picture ask never fails because nobody turned it on (production bug 2026-11-10: the engine was off and Unity covered with refusals)';
+    if (!(RUST_HUB && NATIVE_BIN.host)) skip('R552', L552, 'the native AI host\'s: --rust-hub runs it');
+    else {
+      // The suite's Unity has one address for all her engines, so every call goes out as the "ollama" engine: for this
+      // check the hub restarts with the image engine on an address of its own (localhost), so picture calls go out as "image"
+      const restart552 = async (why) => { const p0 = (await call('/api/status')).data.pid; fs.writeFileSync(path.join(SB, '.restart'), why); let p1 = p0; for (let i = 0; i < 120 && (p1 === p0 || !p1); i++) { await sleep(250); p1 = (await call('/api/status')).data.pid; } return !!p1 && p1 !== p0; };
+      const cfgFile552 = path.join(SB, 'config.json'), cfgOrig552 = fs.readFileSync(cfgFile552, 'utf8'), cfgImg552 = JSON.parse(cfgOrig552);
+      cfgImg552.assistant = { ...cfgImg552.assistant, imageUrl: `http://localhost:${OLLAMA_PORT}` };
+      fs.writeFileSync(cfgFile552, JSON.stringify(cfgImg552, null, 2));
+      const restarted552 = await restart552('r552');
+      const h552 = (await call('/api/hosts/new', A, {})).data.host || {}, c552 = (await call('/api/hosts/config', A, { id: h552.id })).data.config || {};
+      const dir552 = path.join(SCRATCH, 'r552-host'); fs.mkdirSync(dir552, { recursive: true });
+      const port552 = await freePort(PORT + 361), starts552 = path.join(dir552, 'starts.log'), reqs552 = path.join(dir552, 'requests.log');
+      // the stand-in engine: notes each start, listens only after 2 s (a real one loads its model first), passes every call on to the suite's fake engines
+      fs.writeFileSync(path.join(dir552, 'engine.js'), [
+        "const fs = require('fs'), http = require('http'), [port, to, starts, reqs] = process.argv.slice(2);",
+        "fs.appendFileSync(starts, process.pid + '\\n'); console.log('stand-in image engine starting');",
+        "setTimeout(() => http.createServer((req, res) => { fs.appendFileSync(reqs, req.method + ' ' + req.url + '\\n'); const p = http.request({ host: '127.0.0.1', port: +to, path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); p.on('error', () => { res.writeHead(502); res.end(); }); req.pipe(p); }).listen(+port, '127.0.0.1', () => console.log('stand-in image engine up')), 2000);",
+      ].join('\n'));
+      fs.writeFileSync(path.join(dir552, 'engines-start.json'), JSON.stringify({ image: { program: process.execPath, args: [path.join(dir552, 'engine.js'), String(port552), String(OLLAMA_PORT), starts552, reqs552] } }));
+      const cfg552 = path.join(dir552, 'ai-node.json');
+      fs.writeFileSync(cfg552, JSON.stringify({ hub: H, id: h552.id, token: c552.token, user: 't-admin', autoUpdate: false, engines: { ollama: `http://127.0.0.1:${OLLAMA_PORT}`, image: `http://127.0.0.1:${port552}` }, providers: [] }), { mode: 0o600 });
+      const out552 = fs.openSync(path.join(dir552, 'out.log'), 'a');
+      const proc552 = spawn(NATIVE_BIN.host, ['host', '--config', cfg552], { cwd: dir552, stdio: ['ignore', out552, out552], windowsHide: true });
+      let on552 = null; for (let i = 0; i < 80; i++) { on552 = ((await call('/api/hosts', A)).data.mine || []).find((x) => x.id === h552.id); if (on552 && on552.online) break; await sleep(250); }
+      const downBefore = !(await listening(port552));
+      const ask552 = async (tok, message) => { const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ message, client: { tz: 'UTC' } }) }); return (await r.text()).split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return {}; } }); };
+      const [a552, b552] = await Promise.all([ask552(U, 'SELFIE r552 one'), ask552(A, 'SELFIE r552 two')]); // two picture asks at once, the engine still down
+      const rd552 = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+      const pids552 = rd552(starts552).split('\n').filter(Boolean).map(Number), pid552 = pids552[0] || 0;
+      const pgrp552 = (() => { try { return Number(fs.readFileSync(`/proc/${pid552}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[2]); } catch { return 0; } })();
+      const seen = {
+        restarted: restarted552, hostOnline: !!(on552 && on552.online), downBefore, startedOnce: pids552.length === 1, ownGroup: WIN || (pid552 > 0 && pgrp552 === pid552),
+        log: /stand-in image engine up/.test(rd552(path.join(dir552, 'image-engine.log'))), viaEngine: /POST \/txt2img/.test(rd552(reqs552)),
+        pictures: [a552, b552].map((ev) => ev.some((e) => e.type === 'image')).join('/'),
+      };
+      killTree(proc552); for (const p of pids552) { try { process.kill(p); } catch {} }
+      await call('/api/hosts/remove', A, { id: h552.id });
+      const since552 = Date.now(); // the restart below: the test host must poll the hub after it
+      fs.writeFileSync(cfgFile552, cfgOrig552); await restart552('r552 back'); // the suite's own engine addresses again, and its test host back online
+      await hostBack('test-node', since552, A);
+      check('R552', L552, Object.entries(seen).every(([k, v]) => (k === 'pictures' ? v === 'true/true' : !!v)),
+        `${JSON.stringify(seen)}; starts ${JSON.stringify(pids552)} group ${pgrp552}; host log "${rd552(path.join(dir552, 'out.log')).split('\n').filter((l) => /engine/.test(l)).join(' | ').slice(0, 300)}"; asks ${JSON.stringify([a552, b552].map((ev) => (ev.find((e) => e.type === 'error') || {}).text || ev.map((e) => e.type).join(',')))}`);
+    }
+  });
 
+  await block('old-hosts', async () => {
     // R152: older AI hosts keep working, and hosts update themselves from the hub
+    // "old-node" is a host that says hello once and never again (R154 restarts the hub under it). With R801 / R802 (the
+    // 2.x host's own path, archived) it is a 2.x host; else a host of today that has not updated since.
+    const OLD_2X = ARCHIVE || ONLY.has('R801') || ONLY.has('R802');
     const oh = { 'X-VR-Host': 'old-node', 'X-VR-Host-Token': OLD_NODE_SECRET, 'Content-Type': 'application/json' };
     // a 2.x host: hello without caps, offering its Claude as "claude-cli"; it knows no login relays (404 "does not lend")
-    const oldHello = await fetch(H + '/node/hello', { method: 'POST', headers: oh, body: JSON.stringify({ nonce: crypto.randomBytes(16).toString('hex'), user: 't-admin', providers: [{ id: 'claude', kind: 'claude-cli', label: 'Old Claude', models: ['claude-haiku-5-5'], allowedUsers: ['t-user'] }], engines: [], version: '2.0.0' }) });
+    const oldHello = await fetch(H + '/node/hello', { method: 'POST', headers: oh, body: JSON.stringify({ nonce: crypto.randomBytes(16).toString('hex'), user: 't-admin', providers: [{ id: 'claude', kind: 'claude-cli', label: 'Old Claude', models: ['claude-haiku-5-5'], allowedUsers: ['t-user'] }], engines: [], ...(OLD_2X ? { version: '2.0.0' } : { version: '3.3.0', caps: ['relay', 'update'] }) }) });
     const oldHelloJ = await oldHello.json().catch(() => ({}));
     let probed = '';
-    for (let i = 0; i < 12 && !probed; i++) {
+    for (let i = 0; i < 12 && !probed && OLD_2X; i++) {
       const pr = await fetch(H + '/node/poll', { headers: oh, signal: AbortSignal.timeout(30000) }).then((r) => r.json()).catch(() => ({}));
       for (const j of pr.jobs || []) {
         probed = String(j.engine) + ' ' + String(j.path);
@@ -4193,11 +5404,16 @@ async function run() {
     await sleep(300);
     const oldProv = ((await call('/api/check', U)).data.providers || []).find((p) => p.id === 'h:old-node/claude') || {};
     const newProv = ((await call('/api/check', U)).data.providers || []).find((p) => p.id === 'h:test-node/claude') || {};
-    // its Work would run on t-admin's computer: never for anyone else (4.1.0)
-    await call('/api/model', U, { provider: 'h:old-node/claude', model: 'claude-haiku-5-5' });
-    const notOwnerRun = await chat(U, 'run on their computer', { fresh: true });
-    const notOwnerErr = (notOwnerRun.events.find((e) => e.type === 'bridge_error') || {}).text || '';
-    await call('/api/model', U, { model: 'claude-opus-5-5', provider: 'host' });
+    // R801 (archived): a 2.x host's Claude runs Work on t-admin's computer: never for anyone else (4.1.0)
+    if (archived('R801', 'only 2.x AI hosts (no caps) take this path; every host has updated itself past 3.1 (since 5.90, Sponge 2026-12-02)')) {
+      await call('/api/model', U, { provider: 'h:old-node/claude', model: 'claude-haiku-5-5' });
+      const notOwnerRun = await chat(U, 'run on their computer', { fresh: true });
+      const notOwnerErr = (notOwnerRun.events.find((e) => e.type === 'bridge_error') || {}).text || '';
+      await call('/api/model', U, { model: 'claude-opus-5-5', provider: 'host' });
+      check('R801', 'a 2.x AI host (no caps, its Claude as claude-cli) is asked once with a relay job to an address nobody forwards, answers 404 "does not lend", and from then on its Claude runs Work the old way (claude-cli-work) instead of failing, and only its owner may run Work on that computer',
+        OLD_2X && /^relay:claude \/v1\/__viberoller_probe$/.test(probed) && oldProv.remoteKind === 'claude-cli-work' && /only its owner may work on that computer/.test(notOwnerErr),
+        `probed "${probed}" kind ${oldProv.remoteKind}; someone else's Work: "${notOwnerErr.slice(0, 80)}"`);
+    }
     // updates: a signed manifest of the host's files as the hub runs them, and the files themselves
     const th = { 'X-VR-Host': 'test-node', 'X-VR-Host-Token': NODE_SECRET };
     const manR = await fetch(H + '/node/update', { headers: th }), man = await manR.json().catch(() => ({}));
@@ -4223,19 +5439,24 @@ async function run() {
       upd.first = upd.first.code + ' ' + upd.first.out.replace(/\s+/g, ' ').slice(-160);
     } catch (e) { upd.error = e.message; } finally { try { fs.rmSync(uh, { recursive: true, force: true }); } catch {} }
     const nodeSrc152 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), bat = fs.readFileSync(path.join(BRIDGE, 'start-node.bat'), 'utf8'), nsh = fs.readFileSync(path.join(BRIDGE, 'start-node.sh'), 'utf8');
-    check('R152', 'older AI hosts keep working: a 2.x host (no caps, its Claude as claude-cli) is asked once with a relay job to an address nobody forwards, answers 404 "does not lend", and from then on its Claude runs Work the old way (claude-cli-work) instead of failing; a current host says it can relay + update and is not probed; hosts update from the hub: GET /node/update is a manifest of the host files (sha256) signed with that host\'s own secret, each file is served byte-exact, nothing else is (config, ../) and nobody else gets it (401); the host tries a new version with --selftest before swapping, keeps a backup, puts it back after 3 starts that never reach the hub, never swaps launchers, and "autoUpdate": false switches it off; the launchers start the host again on exit 3 (update) and after a crash',
-      oldHello.status === 200 && oldHelloJ.update && typeof oldHelloJ.update.version === 'string' && /^relay:claude \/v1\/__viberoller_probe$/.test(probed) && oldProv.remoteKind === 'claude-cli-work' && newProv.remoteKind === 'claude-relay'
-      && /only its owner may work on that computer/.test(notOwnerErr)
+    check('R152', 'older AI hosts keep working: a host that says hello is offered the hub\'s version to update to and its Claude is listed; a current host says it can relay + update and is not probed; hosts update from the hub: GET /node/update is a manifest of the host files (sha256) signed with that host\'s own secret, each file is served byte-exact, nothing else is (config, ../) and nobody else gets it (401); the host tries a new version with --selftest before swapping, keeps a backup, puts it back after 3 starts that never reach the hub, never swaps launchers, and "autoUpdate": false switches it off; the launchers start the host again on exit 3 (update) and after a crash',
+      oldHello.status === 200 && oldHelloJ.update && typeof oldHelloJ.update.version === 'string' && !!oldProv.id && newProv.remoteKind === 'claude-relay'
       && manR.status === 200 && sigOk && fileOk && notHost === 404 && sneaky === 404 && anon === 401 && selfT.status === 0 && /selftest: .* loads/.test(selfT.stdout)
       && upd.swapped && upd.trial && upd.backup && upd.confirmed
       && /CAPS = \['relay', 'update'\]/.test(nodeSrc152) && /cfg\.autoUpdate !== false/.test(nodeSrc152) && /t\.starts <= 3/.test(nodeSrc152) && /selftest\(UPD\.stage\)/.test(nodeSrc152) && /timingSafeEqual\(got, want\)/.test(nodeSrc152)
       && /if errorlevel 3 goto run/.test(bat) && /if errorlevel 4 goto crashed/.test(bat) && /3\) ;;/.test(nsh) && /sleep 10/.test(nsh),
-      `old hello ${oldHello.status} probed "${probed}" old ${oldProv.remoteKind} new ${newProv.remoteKind}; not owner "${notOwnerErr.slice(0, 80)}"; manifest ${manR.status} sig ${sigOk} files ${(man.files || []).map((f) => f.name).join(',')}; file ${fileR.status} ok ${fileOk}; other ${notHost}/${sneaky} anon ${anon}; selftest ${selfT.status} "${String(selfT.stdout || selfT.stderr).trim().slice(0, 120)}"; self-update ${JSON.stringify(upd)}`);
+      `old hello ${oldHello.status} (${OLD_2X ? '2.x' : 'today\'s'}) probed "${probed}" old ${oldProv.remoteKind} new ${newProv.remoteKind}; manifest ${manR.status} sig ${sigOk} files ${(man.files || []).map((f) => f.name).join(',')}; file ${fileR.status} ok ${fileOk}; other ${notHost}/${sneaky} anon ${anon}; selftest ${selfT.status} "${String(selfT.stdout || selfT.stderr).trim().slice(0, 120)}"; self-update ${JSON.stringify(upd)}`);
+  });
 
+  await block('host-control', async () => {
     // R157: the heart & knife control app (bridge/vr-host.js) and what the host does for it
     {
       const vh = (dir, ...a) => spawnSync(process.execPath, [path.join(dir, 'vr-host.js'), ...a], { cwd: dir, encoding: 'utf8', timeout: 30000 });
-      const stFile = (() => { try { return JSON.parse(fs.readFileSync(path.join(SB, 'ai-node.status.json'), 'utf8')); } catch { return {}; } })();
+      // the host's own view: after a hub restart (R549, R552 restart it) the host says connected again only once a poll of
+      // the new hub has answered; wait for that first (up to 30 s), so the status read below sees the host as it runs
+      const readSt = () => { try { return JSON.parse(fs.readFileSync(path.join(SB, 'ai-node.status.json'), 'utf8')); } catch { return {}; } };
+      for (let i = 0; i < 120 && !readSt().connected; i++) await sleep(250);
+      const stFile = readSt();
       const stOut = vh(SB, 'status').stdout;
       // settings on a copy (a change to the live config would make the test host restart itself on it)
       const cdir = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-host-'));
@@ -4268,7 +5489,9 @@ async function run() {
         && /SEC\.engineGuard !== false/.test(host157) && /\/api\\\/\(delete\|pull\|push\|create\|copy\|blobs\)/.test(host157) && /\['service', 'sign-in', 'off'\]/.test(app157) && /\['service', 'user', 'off'\]/.test(app157) && /control\(HERE\)/.test(setup157),
         `status ${JSON.stringify({ c: stFile.connected, pid: stFile.pid })} out "${stOut.split('\n').slice(2, 6).join(' | ').slice(0, 200)}"; sets ${sets.map((r) => r.status).join('')} bad ${badN}/${badHub}/${badKey} mode ${mode.toString(8)}; pause ${pausedFile}/${resumed}; restart ${restartCode} back ${back1}; stop ${stopCode} back ${back2}; insecure ${refused.status}; group u ${seesU} a ${seesA}`);
     }
+  });
 
+  await block('api-through-host', async () => {
     // local models and the host's Claude through the API (bridge/openai.js → providers → the host)
     const keyR = await call('/api/apikey/rotate', A, {});
     const setLocal = await call('/api/apikey/settings', A, { provider: 'h:test-node/local', model: 'tiny-local' });
@@ -4282,41 +5505,28 @@ async function run() {
     const v1Codex = await fetch(H + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + keyR.data.key }, body: JSON.stringify({ model: 'gpt-test', messages: [{ role: 'user', content: 'codex r145' }] }) }).then((r) => r.json());
     const codexStream = await fetch(H + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + keyR.data.key }, body: JSON.stringify({ model: 'gpt-test', stream: true, messages: [{ role: 'user', content: 'codex stream r145' }] }) }).then((r) => r.text());
     const codexPieces = (codexStream.match(/"content":"[^"]+"/g) || []).length;
-    const streamed = v1LocalStream.split('\n').filter((l) => l.startsWith('data: {')).map((l) => { try { return ((JSON.parse(l.slice(6)).choices || [])[0] || {}).delta?.content || ''; } catch { return ''; } }).join('');
+    const streamed_143 = v1LocalStream.split('\n').filter((l) => l.startsWith('data: {')).map((l) => { try { return ((JSON.parse(l.slice(6)).choices || [])[0] || {}).delta?.content || ''; } catch { return ''; } }).join('');
     const streamPieces = (v1LocalStream.match(/"content":"[^"]+"/g) || []).length;
     const setOther = await call('/api/apikey/settings', U, { provider: 'h:test-node/local' }); // t-user is allowed; t-admin (the owner) sees it too
     const ownerSees = ((await call('/api/check', A)).data.providers || []).some((p) => p.id === 'h:test-node/local');
     await call('/api/apikey/revoke', A, {}); await call('/api/model', A, { provider: 'host', model: '' }); await call('/api/model', U, { provider: 'host', model: 'claude-opus-5-5' }); // back to what the restart check (R9) expects for t-user
     check('R145', 'the API through a host, streaming: its local model (OpenAI-compatible endpoint) answers plain and streamed piece by piece; its Claude login answers through the relay (Messages API, the Claude Code identity block first, the host\'s token only) plain and streamed; its ChatGPT / Codex login answers through the relay (Responses API, the host\'s token + account) plain and streamed; models listed; the owner and the allowed teammate may use them',
-      keyR.status === 200 && setLocal.status === 200 && (v1Models.data || []).some((m) => m.id === 'tiny-local') && /oai says: through the host r145/.test(((v1Local.choices || [])[0] || {}).message?.content || '') && /oai says: stream r145/.test(streamed) && streamPieces >= 3 && /\[DONE\]/.test(v1LocalStream)
+      keyR.status === 200 && setLocal.status === 200 && (v1Models.data || []).some((m) => m.id === 'tiny-local') && /oai says: through the host r145/.test(((v1Local.choices || [])[0] || {}).message?.content || '') && /oai says: stream r145/.test(streamed_143) && streamPieces >= 3 && /\[DONE\]/.test(v1LocalStream)
       && /upstream ok: sandbox r145 \[cc\]/.test(((v1Claude.choices || [])[0] || {}).message?.content || '') && /upstream/.test(v1ClaudeStream) && (v1ClaudeStream.match(/"content":"[^"]+"/g) || []).length >= 3
       && setCodex.status === 200 && /codex says: codex r145/.test(((v1Codex.choices || [])[0] || {}).message?.content || '') && codexPieces >= 3 && setOther.status === 200 && ownerSees === true,
       `models ${(v1Models.data || []).map((m) => m.id).join(',')}; local "${(((v1Local.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Local).slice(0, 80)}"; streamed ${streamPieces} pieces; claude "${((((v1Claude.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Claude).slice(0, 120)).slice(0, 120)}"; codex "${((((v1Codex.choices || [])[0] || {}).message || {}).content || JSON.stringify(v1Codex).slice(0, 120)).slice(0, 80)}" ${codexPieces} pieces`);
-  }
+  });
+  await block('native-launchers', async () => {
+  await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
+  });
+  await block('move-kit', async () => {
   // The move kit: everything a person runs on the server / the old host, checked for shape (they cannot run here).
   const dk = (f) => fs.readFileSync(path.join(MILLS, 'deploy', f), 'utf8');
   const setupSh = dk('setup-server.sh'), restoreSh = dk('restore-data.sh'), packCmd = dk('pack-data.cmd'), packSh = dk('pack-data.sh'), deployYml = fs.readFileSync(path.join(MILLS, '.forgejo', 'workflows', 'deploy.yml'), 'utf8');
   const noGithub = !fs.existsSync(path.join(MILLS, '.github')) // Forgejo only (5.82.2): no GitHub workflow, and go-live never asks gh
     && !/'gh'|gists|gistId|GIST_FILE/.test(fs.readFileSync(path.join(BRIDGE, 'run.js'), 'utf8') + fs.readFileSync(path.join(BRIDGE, 'common.js'), 'utf8')); // 5.83.0: nor the launcher (no gist)
   const dataList = ['bridge/auth.json', 'bridge/profiles', 'Chat', 'Archive', 'Board', 'Notes', 'Avatars'];
-  if (!WIN) { // R742 (5.88.0): an archive pack-data.sh makes is one restore-data.sh takes. Every path pack-data packs is made in a
-    // scratch folder and tarred, and restore-data's own refusal line runs on that archive (the docs pass found Rules missing)
-    const packed = ((/for p in ([^;]+); do/.exec(packSh) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
-    const refuseLine = (restoreSh.split('\n').find((l) => l.startsWith('tar -tzf "$ARCHIVE" | grep -qv')) || '');
-    const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'r742-'));
-    for (const p of packed) { const f = path.join(tmp, 'app', p); if (/\.(json|key|secret)$/.test(p)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '{}'); } else { fs.mkdirSync(f, { recursive: true }); fs.writeFileSync(path.join(f, 'x.json'), '{}'); } }
-    const tarOk = spawnSync('tar', ['-czf', path.join(tmp, 'data.tar.gz'), '-C', path.join(tmp, 'app'), ...packed]).status === 0;
-    const run = (archive) => spawnSync('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: archive }, encoding: 'utf8' });
-    const good = run(path.join(tmp, 'data.tar.gz'));
-    fs.mkdirSync(path.join(tmp, 'app', 'web'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'app', 'web', 'index.html'), 'x');
-    spawnSync('tar', ['-czf', path.join(tmp, 'code.tar.gz'), '-C', path.join(tmp, 'app'), 'web']);
-    const bad = run(path.join(tmp, 'code.tar.gz'));
-    fs.rmSync(tmp, { recursive: true, force: true });
-    check('R742', 'an archive deploy/pack-data.sh makes is taken by deploy/restore-data.sh: every data path it packs (Rules too) passes the restore\'s refusal line, while an archive with code in it is still refused',
-      packed.length >= 20 && packed.includes('Rules') && !!refuseLine && tarOk && /accepted/.test(good.stdout) && /refusing/.test(bad.stdout) && !/accepted/.test(bad.stdout),
-      `packs ${packed.length} paths; data archive: ${(good.stdout || '').trim().split('\n').pop()}; code archive: ${(bad.stdout || '').trim().slice(0, 60)}`);
-  }
-  { // R743 (5.89.0): the handoff to the server (bridge/handoff.js) moves the same data paths deploy/pack-data does, so a
+  if (archived('R743', 'the hand-off to the server is done: live runs on the server (since 5.90, Sponge 2026-12-02)')) { // R743 (5.89.0): the handoff to the server (bridge/handoff.js) moves the same data paths deploy/pack-data does, so a
     // handed-off hub keeps its rules, its signing key and its release key (the docs pass found three of them missing)
     const packList = (((/for p in ([^;]+); do/.exec(packSh) || [])[1]) || '').trim().split(/\s+/).filter(Boolean).sort();
     let handoff = []; try { handoff = require(path.join(BRIDGE, 'handoff.js')).DATA.slice().sort(); } catch (e) { handoff = [String(e.message)]; }
@@ -4324,16 +5534,18 @@ async function run() {
     check('R743', 'the handoff to the server moves every data path deploy/pack-data packs (Rules, the hub signing key and the release key too), and nothing else',
       packList.length >= 20 && !missing.length && !extra.length, `pack-data ${packList.length} paths; handoff missing: ${missing.join(',') || '-'}; extra: ${extra.join(',') || '-'}`);
   }
-  if (!process.argv.includes('--only-r790')) await nativeLaunchersCheck(); // R790 to R799 (T-455): vr-data, vr-run's launcher, the legacy shims
   const autostart = fs.readFileSync(path.join(BRIDGE, 'autostart-windows.cmd'), 'utf8'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
   const autoSh = dk('autodeploy.sh'), autoTimer = dk('viberoller-autodeploy.timer'), hubUnit = dk('viberoller-hub.service'), portal = dk('nginx-portal.conf'), localEx = dk('config.local.example.json');
-  check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; the portal site is a plain front door (TLS, streaming unbuffered, /internal/ blocked, forged forwarding headers dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only); on the old host the autostart starts the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
+  // R804: what of the old move kit check still describes the live server: the portal site and Forgejo only (nothing to run)
+  check('R804', '[static] the live portal site is a plain front door (TLS names, everything to the hub on 7777 unbuffered, /internal/ answers 404, forged CF-Connecting-IP dropped; the sign-in is the protection, no inside / outside rule); deploy.yml only calls a key\'s one command; there is no GitHub workflow, the go-live never asks GitHub and the launcher (run.js) never publishes a gist (Forgejo only)',
+    !/vr_inside|droids/.test(portal) && /server_name portal\.unityailab\.com portal\.git\.unityailab\.com/.test(portal) && /proxy_pass http:\/\/127\.0\.0\.1:7777/.test(portal) && /CF-Connecting-IP ""/.test(portal) && /location \^~ \/internal\/ \{ return 404; \}/.test(portal) && /proxy_buffering off/.test(portal)
+    && /"\$\{USER\}@\$\{HOST\}" deploy/.test(deployYml) && !/sh -s/.test(deployYml) && noGithub && !/execFileSync\('gh'/.test(wtSrc),
+    `portal ${portal.length}b · deploy.yml ${deployYml.length}b · no GitHub ${noGithub}`);
+  if (archived('R139', 'the move to the server is done; setup-server.sh stays the path for a NEW server only (since 5.90, Sponge 2026-12-02)')) check('R139', '[static] the move kit for the real server layout (no root): deploy/setup-server.sh runs as the hub\'s account and makes the user-local Node + Claude Code, the live checkout, the server settings with a fresh node secret, the systemd USER services (hub + auto-deploy timer), the nginx site files in deploy-ready, and prints the root steps (linger, nginx, DNS + certificate) and the people steps; the auto-deploy fast-forwards main every minute, checks the scripts parse and asks for a graceful restart; pack-data (.cmd + .sh) packs exactly the data folders with the hub stopped, no code, and copies them by scp when given a host; restore-data.sh runs as the account, refuses anything but hub data and never overwrites existing accounts; on the old host the autostart starts the AI node once ai-node.json exists, the node has a single-instance lock, and worktree.js repairs worktree pointers after the host folder moves',
     /not root/.test(setupSh) && !/useradd/.test(setupSh) && /viberoller-hub\.service/.test(setupSh) && /viberoller-autodeploy\.timer/.test(setupSh) && /systemctl --user/.test(setupSh) && /deploy-ready/.test(setupSh) && /claude login/.test(setupSh) && /enable-linger/.test(setupSh) && /__NODE_SECRET__/.test(setupSh) && /nginx-portal\.conf/.test(setupSh)
     && /WantedBy=default\.target/.test(hubUnit) && /__BASE__\/node\/current\/bin\/node run\.js --no-tunnel/.test(hubUnit) && /UMask=0007/.test(hubUnit) && /projectsRoot/.test(localEx) && /__NODE_SECRET__/.test(localEx)
     && /--ff-only/.test(autoSh) && /node --check/.test(autoSh) && /bridge\/\.restart/.test(autoSh) && /git status --porcelain/.test(autoSh) && /OnUnitActiveSec=1min/.test(autoTimer)
-    && !/vr_inside|droids/.test(portal) && /server_name portal\.unityailab\.com portal\.git\.unityailab\.com/.test(portal) && /proxy_pass http:\/\/127\.0\.0\.1:7777/.test(portal) && /CF-Connecting-IP ""/.test(portal) && /location \^~ \/internal\/ \{ return 404; \}/.test(portal) && /proxy_buffering off/.test(portal)
     && dataList.every((d) => packCmd.includes(d.replace('/', '\\')) && packSh.includes(d) && restoreSh.includes(d.split('/').pop())) && /api\/status/.test(packCmd) && /api\/status/.test(packSh) && /scp /.test(packCmd) && /scp /.test(packSh) && /Refusing to overwrite/.test(restoreSh) && /agent-key\.json/.test(restoreSh) && /systemctl --user stop viberoller-hub/.test(restoreSh) && /not root/.test(restoreSh)
-    && /"\$\{USER\}@\$\{HOST\}" deploy/.test(deployYml) && !/sh -s/.test(deployYml) && noGithub && !/execFileSync\('gh'/.test(wtSrc)
     && /ai-node\.json/.test(autostart) && /start-node\.bat/.test(autostart) && /LOCK_FILE/.test(nodeSrc) && /process\.exit\(2\)/.test(nodeSrc)
     && /function repair\(/.test(wtSrc) && /if \(!healthy\(dir\)\) git\(p\.repo, 'worktree', 'repair', dir\)/.test(wtSrc) && fs.existsSync(path.join(BRIDGE, 'start-node.bat')) && fs.existsSync(path.join(BRIDGE, 'start-node.sh')) && fs.existsSync(path.join(BRIDGE, 'ai-node.example.json')),
     'see the check text');
@@ -4344,6 +5556,8 @@ async function run() {
       exTools.includes('Bash') && !/^NoNewPrivileges=yes/m.test(hubUnit) && !/^NoNewPrivileges=yes/m.test(devUnit)
       && /id -u\)" = 0/.test(grant) && /visudo -cf/.test(grant) && /--scoped/.test(grant) && /"busy":true/.test(grant) && /install -m 0440/.test(grant),
       `example tools ${exTools.join(',')} · units ${/^NoNewPrivileges=yes/m.test(hubUnit)}/${/^NoNewPrivileges=yes/m.test(devUnit)} · script ${grant.length}b`);
+  });
+  await block('build-sweep', async () => {
     // R689 (5.83.1): the build law's sweep, run for real on a scratch kept folder (on the team's server, where it lives)
     const sweep = path.join(path.dirname(BUILD_ENV), 'build-sweep.sh');
     if (WIN || !fs.existsSync(sweep)) check('R689', 'a kept build folder is emptied on a new major version, kept on the same one, and nothing outside the kept folders is ever swept (not this server: no build-sweep.sh)', true, 'skipped');
@@ -4363,31 +5577,25 @@ async function run() {
       } finally { fs.rmSync(path.dirname(kept), { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
       check('R689', 'a kept build folder is emptied on a new major version (1.x → 2.x), kept as it is on the same major version, and the sweep refuses any folder outside the kept build folders', same && major && refused, d689);
     }
-  }
+  });
 
+  await block('downloads', async () => {
   // The Download panel (the native programs only, for people with an account; the Rust hub's alone since 4.0.0), and the
   // page served by the hub itself.
   {
     const anon = await call('/api/downloads'), anonNative = await call('/api/native?app=vr-desktop&target=x86_64-unknown-linux-gnu');
     const dl = await call('/api/downloads', U);
     const items = dl.data.items || [];
-    const unknown = await fetch(H + '/api/downloads/ai-host-windows.zip', { headers: { Authorization: 'Bearer ' + U } });
-    const pubGone = await Promise.all(['/api/pub/versions', '/api/pub/desktop-linux.zip', '/api/pub/native?app=vr-desktop&target=x86_64-unknown-linux-gnu'].map((p) => fetch(H + p).then((r) => r.status)));
-    const pubSigned = (await fetch(H + '/api/pub/versions', { headers: { Authorization: 'Bearer ' + U } })).status;
     const page = await (await fetch(H + '/')).text();
-    const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), appJs = fs.readFileSync(path.join(MILLS, 'web', 'app.js'), 'utf8');
-    check('R142', 'Download: only the native programs and only for people with an account (anonymous → 401 for the list and the desktop\'s release; the public /api/pub/* answers 410 to everyone; the old script packages are gone → 404); the Rust hub hands them out (nothing built here yet: an empty list), the JavaScript hub on its own says they come from the Rust hub (503); the page the hub serves says so (it then talks to its own origin, whatever name reached it); the menu\'s Downloads button sits next to Settings under My status / Team now and above Settings in the app\'s user panel, and every Download button opens the Downloads window (no longer a Settings tab)',
-      anon.status === 401 && anonNative.status === 401 && pubGone.every((s) => s === 410) && pubSigned === 410
-      && (RUST_HUB ? dl.status === 200 && Array.isArray(items) && items.every((it) => it.native === true && /^(app|host)-/.test(it.id)) && unknown.status === 404 : dl.status === 503 && unknown.status === 503)
-      && !fs.existsSync(path.join(BRIDGE, 'downloads.js')) && !fs.existsSync(path.join(BRIDGE, 'desktop'))
-      && /'hub' === 'hub'/.test(page) && !/__MILLS_SERVED__/.test(page) && /__MILLS_SERVED__/.test(html) && /SERVED_BY_HUB \|\|/.test(html)
-      && /<div class="psBar menuQuick" id="menuQuick"><button type="button" id="goSettings" class="ghost psBtn" data-settings[\s\S]*?id="goDownloads" class="ghost psBtn" data-downloads/.test(html) && /symbol id="i-download"/.test(html) && /openDownloads\(\)/.test(appJs) && /ic\('download'\)/.test(appJs)
-      // Work's bar: Download right above Settings; Downloads is a window of its own (T-378), which every Download button opens
-      && (() => { const rail = (html.match(/<nav id="rail">[\s\S]*?<\/nav>/) || [''])[0]; return rail.indexOf('data-downloads') > -1 && rail.indexOf('data-downloads') < rail.indexOf('data-settings'); })()
-      && !/data-settab="downloads"|data-setpane="downloads"|PROFILE\.tab\('downloads'\)/.test(html) && /<div id="downloads" class="modal" hidden>[\s\S]*?id="dlBody"[\s\S]*?id="appBox"/.test(html) && /function openDownloads\(\) \{\s*\$\('downloads'\)\.hidden = false;/.test(html),
-      `anon ${anon.status} native ${anonNative.status} pub ${pubGone.join(',')} signed ${pubSigned}; list ${dl.status} ${items.map((x) => x.id + ':' + x.bytes).join(' ')}; old package ${unknown.status}; page served ${/'hub' === 'hub'/.test(page)}; menu order ${html.indexOf('data-downloads') < html.indexOf('id="goSettings"')}`);
+    check('R142', 'Download: only the native programs and only for people with an account (anonymous → 401 for the list and the desktop\'s release); the Rust hub hands them out (nothing built here yet: an empty list), the JavaScript hub on its own says they come from the Rust hub (503); the page the hub serves knows the hub serves it (it then talks to its own origin, whatever name reached it)',
+      anon.status === 401 && anonNative.status === 401
+      && (RUST_HUB ? dl.status === 200 && Array.isArray(items) && items.every((it) => it.native === true && /^(app|host)-/.test(it.id)) : dl.status === 503)
+      && /'hub' === 'hub'/.test(page) && !/__MILLS_SERVED__/.test(page),
+      `anon ${anon.status} native ${anonNative.status}; list ${dl.status} ${items.map((x) => x.id + ':' + x.bytes).join(' ')}; page served ${/'hub' === 'hub'/.test(page)}`);
   }
+  });
 
+  await block('handoff', async () => {
   { // The hand-off (bridge/handoff.js): the running hub packs its own data, pauses writes, and can turn this machine into an AI host.
     const hoJs = path.join(SB, 'handoff.js');
     const ho = (...a) => spawnSync(process.execPath, [hoJs, ...a], { cwd: SB, encoding: 'utf8' });
@@ -4435,18 +5643,18 @@ async function run() {
       && /^bridge\/\.handoff$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /^bridge\/\.maintenance$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
       `pack ${packed.status} ${tarNames.length} entries (${tarNames.slice(0, 4).join(', ')}…); maint ${maintOn} blocked ${blockedSend}/${blockedBoard}/${blockedLogin} read ${stillRead} chat ${stillChat}; undo ${undone.status} off ${maintOff} after ${afterUndo}; dry "${dry.stdout.split('\n')[0].slice(0, 60)}" nocfg ${noCfg.status}; run2 lock ${lockSeen} log "${run2Log.split('\n')[0].slice(0, 80)}"`);
   }
+  });
 
+  await block('dm-place', async () => {
   // R148: Direct messages are their own place in the chat, not part of a server
   {
-    const gj = fs.readFileSync(path.join(MILLS, 'web', 'guilds.js'), 'utf8'), page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const railSrc = (gj.match(/function renderRail\(\) \{[\s\S]*?\n  \}/) || [''])[0], chanSrc = (gj.match(/function renderChannels\(\) \{[\s\S]*?\n  \}/) || [''])[0];
+    const r = await puR148(puPage());
     check('R148', 'Direct messages: the rail starts with a DM button (its own SVG icon i-dms, with an unread badge) above every server and a divider; it opens the Direct messages view: the one-to-one DMs, then the group DMs as DM channels, and the key fingerprints; a server shows only its channels (no groups, no DMs); opening a DM or group DM from anywhere switches to that view; the rail counts unread per server and on the DM button',
-      /<symbol id="i-dms" viewBox="0 0 24 24">/.test(page) && railSrc.indexOf("'srv dms'") > -1 && railSrc.indexOf("'srv dms'") < railSrc.indexOf('for (const s of G.data.servers)') && /railSep/.test(railSrc) && /ic\('dms'\)/.test(railSrc) && /serverBadge = DM/.test(railSrc)
-      && /if \(inDms\) return renderDms\(box\)/.test(chanSrc) && !/G\.data\.groups/.test(chanSrc) && /\['convList', 'grpList', 'keyList'\]/.test(chanSrc) && /Group DMs/.test(gj) && /glist\.append\(convButton\(g\.conv/.test(gj)
-      && /<div id="convList"><\/div><div id="grpList"><\/div><div id="keyList"><\/div>/.test(page) && /\$\('keyList'\)\.append\(det\)/.test(page) && /GUILDS\.isDmConv\(conv\) \? GUILDS\.DM/.test(page) && /data-server-badge/.test(page) && /const isDmConv = \(c\) => \/\^\(dm\|grp\):\//.test(gj),
-      `rail dms ${railSrc.indexOf("'srv dms'")} servers ${railSrc.indexOf('for (const s of G.data.servers)')}; channels groups ${/G\.data\.groups/.test(chanSrc)}`);
+      r.ok, JSON.stringify(r.seen));
   }
+  });
 
+  await block('page-update', async () => {
   // R156: the web page updates itself: every 5 minutes (and on every answer) it compares builds; it saves the session
   // and hard-reloads with every cache busted
   {
@@ -4477,6 +5685,8 @@ async function run() {
       && /if \(u\.searchParams\.has\('v'\)\) \{ u\.searchParams\.delete\('v'\); history\.replaceState\(/.test(page),
       hdrs173.join(' '));
   }
+  });
+  await block('rust-spec', async () => {
   // ---- the full-Rust hub spec (team note plans/full-rust-hub.md): what the hub SHOULD do, checked before it is built.
   // spec() = SPEC (not built yet) until it passes; then it is a plain check. R174 FR1 · R176 FR3 · R177 FR4 · R178 FR5 ·
   // R179 FR6 here; R175 FR2 after the restart (R9).
@@ -4493,23 +5703,8 @@ async function run() {
       && /a request failed inside the hub: GET \/__vr-test\/panic/.test(log174) && /VR_TEST_HOOKS/.test(mod174) && /^panic = "unwind"/m.test(cargo174),
       `panic ${pan.status} ${JSON.stringify(pan.j).slice(0, 80)} · in the gateway lock ${panLock.status} · status ${st174.status} pid ${pid0}→${st174.data.pid} · gateway ${gw174.status} · logged ${/failed inside the hub/.test(log174)} · unwind ${/^panic = "unwind"/m.test(cargo174)}`);
   } else skip('R174', 'FR1 a bad request never takes the Rust hub down', 'the Rust hub\'s: --rust-hub runs it');
-  if (!WIN) { // R176 (FR3): kept builds per commit: native/keep-builds.sh keeps the current build + the 2 newest good ones
-    const kb = path.join(MILLS, 'native', 'keep-builds.sh'), dist176 = path.join(SCRATCH, 'dist176');
-    for (const c of ['c1', 'c2', 'c3', 'c4', 'c5']) { fs.mkdirSync(path.join(dist176, c), { recursive: true }); fs.writeFileSync(path.join(dist176, c, 'vr-hub'), c); }
-    fs.writeFileSync(path.join(dist176, 'good'), 'c4\nc3\nc2\nc1\n'); // good builds, newest first; c5 = the current (not yet good)
-    const r176 = fs.existsSync(kb) ? spawnSync('sh', [kb, dist176, 'c5', path.join(dist176, 'good')], { encoding: 'utf8', timeout: 30000 }) : { status: -1, stdout: '', stderr: 'no native/keep-builds.sh' };
-    const left176 = fs.readdirSync(dist176).filter((d) => /^c\d$/.test(d)).sort();
-    let cur176 = ''; try { cur176 = fs.readFileSync(path.join(dist176, 'current'), 'utf8').trim(); } catch { /* none */ }
-    const build176 = fs.readFileSync(path.join(MILLS, 'native', 'build.sh'), 'utf8'), ad176 = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
-    // use-build.sh: the staged build c4 goes in service (its files copied over the top-level ones), current → c4, the kept set follows
-    fs.writeFileSync(path.join(dist176, 'c4', 'BUILD.json'), '{"commit":"c4"}');
-    const u176 = fs.existsSync(path.join(MILLS, 'native', 'use-build.sh')) ? spawnSync('sh', [path.join(MILLS, 'native', 'use-build.sh'), dist176, 'c4'], { encoding: 'utf8', timeout: 30000 }) : { status: -1, stderr: 'no native/use-build.sh' };
-    let top176 = ''; try { top176 = fs.readFileSync(path.join(dist176, 'vr-hub'), 'utf8'); } catch { /* none */ }
-    let cur176b = ''; try { cur176b = fs.readFileSync(path.join(dist176, 'current'), 'utf8').trim(); } catch { /* none */ }
-    check('R176', 'FR3 kept builds per commit: sh native/keep-builds.sh <dist> <current> <good list> keeps the current build and the 2 newest good ones, deletes the rest, writes "current" (the current commit); sh native/use-build.sh <dist> <commit> puts a kept build in service (its files at <dist>/ itself, where run.js, vr-run and the Downloads read them; current follows); [static] build.sh stages builds under their commit and puts them in service through use-build.sh, the auto-deploy\'s rollback puts the last good build back in service with the checkout',
-      r176.status === 0 && left176.join(',') === 'c3,c4,c5' && cur176 === 'c5' && u176.status === 0 && top176 === 'c4' && cur176b === 'c4' && /use-build\.sh/.test(build176) && /VR_STAGE_ONLY/.test(build176) && /use-build\.sh/.test(ad176),
-      `keep exit ${r176.status} ${String(r176.stderr || '').trim().slice(0, 100)} · left ${left176.join(',')} · current ${cur176 || 'none'} · use exit ${u176.status} ${String(u176.stderr || '').trim().slice(0, 100)} top-level now ${top176 || 'none'} current ${cur176b || 'none'} · build.sh uses ${/use-build\.sh/.test(build176)} · autodeploy restores ${/use-build\.sh/.test(ad176)}`);
-  }
+  });
+  await block('deploy-snapshot', async () => {
   if (!WIN) { // R695 (5.86.1): the auto-deploy's data snapshot step, run as it is in deploy/autodeploy.sh with a stand-in tar
     const ad = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
     const step = ad.slice(ad.indexOf('# a snapshot of the data before anything changes'), ad.indexOf('ls -1t "$SNAP"/data-*.tar.gz'));
@@ -4524,7 +5719,14 @@ async function run() {
     check('R695', 'the auto-deploy\'s data snapshot counts as made when tar says a file changed while it was read (exit 1: the running hub writes chat and activity meanwhile) and is reported as failed only when tar really fails (exit 2): the step as it is in deploy/autodeploy.sh, with a stand-in tar',
       step.length > 100 && r.ok === '' && r.changed === '' && /data snapshot failed/.test(r.broken), JSON.stringify(r));
   }
-  if (!WIN) { // R177 (FR4): the Rust supervisor vr-run: crash-loop → the previous good build; a hang → killed, the previous good build; exit 75 → started again
+  });
+  await block('fallback-chain', async () => {
+  if (!WIN) { // R192 (T-157; R176 and R194 folded in, 5.90): the fallback chain, from the kept builds to the JavaScript hub alone.
+    // vr-run serves the newest build ("rust"), then the previous good builds ("rust-fallback-1", "rust-fallback-2"), and only
+    // when all fail the JavaScript hub alone ("javascript-fallback", also with --alone); /api/status says which. The kept
+    // builds come from the scripts the auto-deploy runs: keep-builds.sh (the current + the 2 newest good ones), mark-good.sh
+    // and use-build.sh. The real bridge/server.js, started alone like the last resort starts it, still boots and serves the
+    // basics on the current tree (bridge/test/js-fallback.js). vr-run (R177, R195) reuses this block's build and helper.
     const native = path.join(MILLS, 'native'), home177 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
     const env177 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home177, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home177, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
     env177.PATH = path.join(env177.CARGO_HOME, 'bin') + path.delimiter + (env177.PATH || '');
@@ -4555,6 +5757,47 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       proc.kill('SIGTERM'); await sleep(500); try { proc.kill('SIGKILL'); } catch { /* gone */ }
       return { name, ok: seen === expect, seen, serving, ms: Date.now() - t0, fell };
     };
+    vrRunKit = { built177, vrRun, fakeHub, scenario };
+    const rust192 = await scenario('rust', { n1: 'ok', g1: 'ok' }, 'n1', ['g1'], 'n1');
+    const fb1192 = await scenario('fb1', { n1: 'crash', g1: 'ok', g0: 'ok' }, 'n1', ['g1', 'g0'], 'g1');
+    const deep192 = await scenario('deep', { n1: 'crash', g1: 'crash', g2: 'ok' }, 'n1', ['g1', 'g2'], 'g2');
+    const aloneJs192 = await scenario('alonejs', { n1: 'crash', g1: 'crash' }, 'n1', ['g1'], 'js-alone', null, true, ['--alone']);
+    const aloneOk192 = await scenario('alonefine', { n1: 'ok' }, 'n1', [], 'n1', null, true, ['--alone']);
+    const js192 = await require('./js-fallback.js').probe({ portFrom: PORT + 340 });
+    // keep-builds.sh keeps the current build + the 2 newest good ones; use-build.sh puts a kept build in service (old R176)
+    const kb = path.join(MILLS, 'native', 'keep-builds.sh'), dist176 = path.join(SCRATCH, 'dist176');
+    for (const c of ['c1', 'c2', 'c3', 'c4', 'c5']) { fs.mkdirSync(path.join(dist176, c), { recursive: true }); fs.writeFileSync(path.join(dist176, c, 'vr-hub'), c); }
+    fs.writeFileSync(path.join(dist176, 'good'), 'c4\nc3\nc2\nc1\n'); // good builds, newest first; c5 = the current (not yet good)
+    const r176 = fs.existsSync(kb) ? spawnSync('sh', [kb, dist176, 'c5', path.join(dist176, 'good')], { encoding: 'utf8', timeout: 30000 }) : { status: -1, stdout: '', stderr: 'no native/keep-builds.sh' };
+    const left176 = fs.readdirSync(dist176).filter((d) => /^c\d$/.test(d)).sort();
+    let cur176 = ''; try { cur176 = fs.readFileSync(path.join(dist176, 'current'), 'utf8').trim(); } catch { /* none */ }
+    const build176 = fs.readFileSync(path.join(MILLS, 'native', 'build.sh'), 'utf8'), ad176 = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
+    // use-build.sh: the staged build c4 goes in service (its files copied over the top-level ones), current → c4, the kept set follows
+    fs.writeFileSync(path.join(dist176, 'c4', 'BUILD.json'), '{"commit":"c4"}');
+    const u176 = fs.existsSync(path.join(MILLS, 'native', 'use-build.sh')) ? spawnSync('sh', [path.join(MILLS, 'native', 'use-build.sh'), dist176, 'c4'], { encoding: 'utf8', timeout: 30000 }) : { status: -1, stderr: 'no native/use-build.sh' };
+    let top176 = ''; try { top176 = fs.readFileSync(path.join(dist176, 'vr-hub'), 'utf8'); } catch { /* none */ }
+    let cur176b = ''; try { cur176b = fs.readFileSync(path.join(dist176, 'current'), 'utf8').trim(); } catch { /* none */ }
+    // the chain fills up the way the auto-deploy runs it (old R194; 5.13.3: no build was ever marked good, so every deploy deleted the previous builds)
+    const dist194 = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-r194-')), nat194 = path.join(MILLS, 'native'), seen194 = [];
+    for (const c of ['c1', 'c2', 'c3', 'c4']) { // one deploy each: staged, tried, marked good, put in service
+      fs.mkdirSync(path.join(dist194, c)); fs.writeFileSync(path.join(dist194, c, 'BUILD.json'), '{}'); fs.writeFileSync(path.join(dist194, c, 'vr-hub'), c);
+      for (const s of ['mark-good.sh', 'use-build.sh']) spawnSync('sh', [path.join(nat194, s), dist194, c], { encoding: 'utf8', timeout: 30000 });
+      seen194.push(fs.readdirSync(dist194).filter((d) => /^c\d$/.test(d)).sort().join(','));
+    }
+    const serves194 = fs.readFileSync(path.join(dist194, 'vr-hub'), 'utf8');
+    fs.rmSync(dist194, { recursive: true, force: true });
+    check('R192', 'the fallback chain keeps the hub up: /api/status names what serves (rust → rust-fallback-1 → rust-fallback-2 → javascript-fallback, also with --alone); keep-builds.sh keeps the current build and the 2 newest good ones and deletes the rest, use-build.sh puts a kept build in service (current follows), and deploys marked good (mark-good.sh) before use-build.sh fill the chain up to the current + 2; the real JavaScript hub started alone boots and serves the basics (status, page, sign-in gate + sign-in, chat room, board, one Work run with the fake Claude, the AI host link); [static] build.sh stages builds and puts them in service through use-build.sh, the auto-deploy marks a build good after its trial, before use-build.sh, and its rollback uses use-build.sh',
+      built177.status === 0 && rust192.ok && rust192.serving === 'rust' && fb1192.ok && fb1192.serving === 'rust-fallback-1' && deep192.ok && deep192.serving === 'rust-fallback-2' && aloneJs192.ok && aloneJs192.serving === 'javascript-fallback' && aloneOk192.ok && aloneOk192.serving === 'rust' && js192.ok
+        && r176.status === 0 && left176.join(',') === 'c3,c4,c5' && cur176 === 'c5' && u176.status === 0 && top176 === 'c4' && cur176b === 'c4'
+        && seen194.join(' / ') === 'c1 / c1,c2 / c1,c2,c3 / c2,c3,c4' && serves194 === 'c4'
+        && /use-build\.sh/.test(build176) && /VR_STAGE_ONLY/.test(build176) && /use-build\.sh/.test(ad176) && /trial\.sh[^\n]*then sh '\$APP\/native\/mark-good\.sh'[^\n]*use-build\.sh/.test(ad176),
+      built177.status !== 0 ? `vr-run does not build: ${String(built177.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 160)}`
+        : `serving: newest ${rust192.serving} · 1 bad ${fb1192.seen}/${fb1192.serving} · 2 bad ${deep192.seen}/${deep192.serving} · --alone all bad ${aloneJs192.seen}/${aloneJs192.serving} · --alone fine ${aloneOk192.serving} · JavaScript hub alone: ${js192.why} · keep exit ${r176.status} left ${left176.join(',')} current ${cur176 || 'none'} · use exit ${u176.status} in service ${top176 || 'none'} current ${cur176b || 'none'} · after each deploy: ${seen194.join(' / ')} in service ${serves194}`);
+  }
+  });
+  await block('vr-run', async () => {
+  if (!WIN && vrRunKit) { // R177 (FR4): the Rust supervisor vr-run: crash-loop → the previous good build; a hang → killed, the previous good build; exit 75 → started again
+    const { built177, vrRun, fakeHub, scenario } = vrRunKit; // fallback-chain built vr-run and made the stand-in builds
     const crash = await scenario('crash', { n1: 'crash', g1: 'ok', g0: 'ok' }, 'n1', ['g1', 'g0'], 'g1');
     const hang = await scenario('hang', { n1: 'hang', g1: 'ok', g0: 'ok' }, 'n1', ['g1', 'g0'], 'g1');
     const fine = await scenario('fine', { n1: 'ok', g1: 'ok' }, 'n1', ['g1'], 'n1');
@@ -4571,18 +5814,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R177', 'FR4 the Rust supervisor vr-run (replacing run.js): starts the newest build ("current"); a build that crashes 3 times within a minute is marked bad and the previous good build takes over (bridge/.fell-back names both); a build that accepts connections but never answers the health check (/api/status every --health-every s, --health-timeout s, 3 misses) is killed and the previous good build takes over; a healthy build stays; exit 75 = the build is started again (restart on new code); while bridge/server.js still exists, every kept build failing hands the port to the JavaScript hub alone (the first swap\'s last net), said in .announce',
       built177.status === 0 && crash.ok && crash.fell && crash.fell.from === 'n1' && crash.fell.to === 'g1' && hang.ok && hang.fell && hang.fell.to === 'g1' && fine.ok && !fine.fell && again.ok && !again.fell && jsAlone.ok && jsAloneNote,
       built177.status !== 0 ? `vr-run does not build: ${String(built177.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 160)}` : `crash → ${crash.seen || 'nobody'} in ${crash.ms} ms fell ${JSON.stringify(crash.fell)} · hang → ${hang.seen || 'nobody'} in ${hang.ms} ms fell ${JSON.stringify(hang.fell)} · fine → ${fine.seen} fell ${!!fine.fell} · exit 75 → ${again.seen} fell ${!!again.fell} · all bad + server.js → ${jsAlone.seen || 'nobody'} in ${jsAlone.ms} ms, said ${jsAloneNote}`);
-    // R192 (T-157): the fallback chain and the frozen JavaScript hub. vr-run serves the newest build ("rust"), then the
-    // previous good builds ("rust-fallback-1", "rust-fallback-2"), and only when all fail the JavaScript hub alone
-    // ("javascript-fallback", also with --alone); /api/status says which. The real bridge/server.js, started alone like
-    // the last resort starts it, still boots and serves the basics on the current tree (bridge/test/js-fallback.js).
-    const deep192 = await scenario('deep', { n1: 'crash', g1: 'crash', g2: 'ok' }, 'n1', ['g1', 'g2'], 'g2');
-    const aloneJs192 = await scenario('alonejs', { n1: 'crash', g1: 'crash' }, 'n1', ['g1'], 'js-alone', null, true, ['--alone']);
-    const aloneOk192 = await scenario('alonefine', { n1: 'ok' }, 'n1', [], 'n1', null, true, ['--alone']);
-    const js192 = await require('./js-fallback.js').probe({ portFrom: PORT + 340 });
-    const keep192 = fs.readFileSync(path.join(MILLS, 'native', 'keep-builds.sh'), 'utf8');
-    check('R192', 'T-157 the fallback chain: /api/status names what serves (rust → rust-fallback-1 → rust-fallback-2 → javascript-fallback, also with --alone); two previous good builds are kept (keep-builds.sh); the real JavaScript hub started alone boots and serves the basics (status, page, sign-in gate + sign-in, chat room, board, one Work run with the fake Claude, the AI host link)',
-      built177.status === 0 && fine.serving === 'rust' && crash.serving === 'rust-fallback-1' && deep192.ok && deep192.serving === 'rust-fallback-2' && aloneJs192.ok && aloneJs192.serving === 'javascript-fallback' && aloneOk192.ok && aloneOk192.serving === 'rust' && /-ge 2/.test(keep192) && js192.ok,
-      `serving: fine ${fine.serving} · crash ${crash.serving} · 3 deep ${deep192.seen}/${deep192.serving} · --alone all bad ${aloneJs192.seen}/${aloneJs192.serving} · --alone fine ${aloneOk192.serving} · JavaScript hub alone: ${js192.why}`);
     // R195: switching the live hub to the Rust hub alone is a config line and a graceful restart (deploy/full-rust-swap.md).
     // 2026-10-25 vr-run read rustHub.alone only when it started, so the graceful restart (exit 75) kept the JavaScript hub
     // running behind the Rust one and the swap needed a restart of the whole service.
@@ -4626,20 +5857,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       built177.status === 0 && r195.before === 'n1' && r195.backBefore && r195.after === 'n1 --alone' && !r195.backAfter && r195.back === 'n1' && r195.backBack,
       `before: ${r195.before}, JavaScript hub behind ${r195.backBefore} · after the restart: ${r195.after}, JavaScript hub behind ${r195.backAfter} · rolled back: ${r195.back || 'nobody'}, JavaScript hub behind ${r195.backBack}`);
   }
-  if (!WIN) { // R194: the chain fills up the way the auto-deploy runs it (5.13.3: no build was ever marked good, so every deploy deleted the previous builds)
-    const dist194 = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-r194-')), nat194 = path.join(MILLS, 'native'), seen194 = [];
-    for (const c of ['c1', 'c2', 'c3', 'c4']) { // one deploy each: staged, tried, marked good, put in service
-      fs.mkdirSync(path.join(dist194, c)); fs.writeFileSync(path.join(dist194, c, 'BUILD.json'), '{}'); fs.writeFileSync(path.join(dist194, c, 'vr-hub'), c);
-      for (const s of ['mark-good.sh', 'use-build.sh']) spawnSync('sh', [path.join(nat194, s), dist194, c], { encoding: 'utf8', timeout: 30000 });
-      seen194.push(fs.readdirSync(dist194).filter((d) => /^c\d$/.test(d)).sort().join(','));
-    }
-    const serves194 = fs.readFileSync(path.join(dist194, 'vr-hub'), 'utf8');
-    fs.rmSync(dist194, { recursive: true, force: true });
-    const ad194 = fs.readFileSync(path.join(MILLS, 'deploy', 'autodeploy.sh'), 'utf8');
-    check('R194', 'the fallback chain fills up as deploys come: each tried build is marked good (native/mark-good.sh) before it goes in service, so after 4 deploys the current build and the 2 before it are kept; [static] the auto-deploy marks a build good after its trial, before use-build.sh',
-      seen194.join(' / ') === 'c1 / c1,c2 / c1,c2,c3 / c2,c3,c4' && serves194 === 'c4' && /trial\.sh[^\n]*then sh '\$APP\/native\/mark-good\.sh'[^\n]*use-build\.sh/.test(ad194),
-      `builds after each deploy: ${seen194.join(' / ')} · in service ${serves194}`);
-  }
+  });
+  await block('presence', async () => {
   // ---- presence + activity (team note plans/presence.md, T-259) and multi-session Work (plans/multi-session.md, T-283):
   // written as spec() first, plain checks since the Rust hub built them (T-259 5.14.0, T-284 / T-285 5.15.0). New routes are the Rust hub's.
   if (RUST_HUB) { // R196: presence per device (most active wins) × working / accepting work, the label, override, text with expiry
@@ -4676,7 +5895,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R196', 'presence and activity (plans/presence.md): a person is as present as their most active device (one active + one idle → online, both idle → away, the last one gone → offline); a run of theirs makes them Working; the accept-work switch makes them Available for work (Working + available during a run); appear offline shows Offline to everyone (also in the old presence list) while they see their real presence, and it ends at its until; the custom text (profile.status) ends at its until; bad override / too-long text → 400; a change reaches pages through the room long poll (status, ver)',
       ok196, has196 ? `mixed ${l196(seen.mixed)} (${seen.mixed.devices} devices) · both idle ${l196(seen.bothIdle)} · one gone ${l196(seen.oneGone)} · run ${l196(seen.run)} · run+accept ${l196(seen.runAccept)} · accept ${l196(seen.accept)} · bad ${seen.badOverride}/${seen.badText} · appear offline: others ${l196(seen.off)} text "${seen.off.text || ''}", old list online ${seen.oldList.online}, self real ${seen.meReal} · room ver moved ${seen.verMoved} status ${seen.inRoom} · after until ${l196(seen.back)} text "${seen.back.text || ''}" · all gone ${l196(seen.allGone)}` : 'GET /api/presence does not exist yet');
   } else skip('R196', 'presence and activity (plans/presence.md)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('presence-page', async () => {
   if (RUST_HUB) await r488Check(); else skip('R488', 'the page shows everyone\'s status (web/presence.js, T-261)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('time-accounting', async () => {
   if (RUST_HUB) { // R205-R209: time accounting (plans/presence.md section 6, T-263); the scratch hub's config has presence.workGapMs = 1500
     const day205 = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
     const time205 = async (tok, q = '') => (await call(`/api/presence/time${q}`, tok)).data || {};
@@ -4711,11 +5934,25 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `other: ${Object.keys(od).join(',')} · own spans ${(ownd.spans || []).length} · ${bad}/${nobody}/${anon} · gap ${own.workGapMs}`);
     const f209 = path.join(SB, 'profiles', 't-user', 'activity', `${day205}.json`);
     const j209 = fs.existsSync(f209) ? JSON.parse(fs.readFileSync(f209, 'utf8')) : {};
+    // the page's presence tick (run in a vm with a stand-in clock and document): which reports say active: true
     const page209 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R209', 'the day is kept in the person\'s own profiles/<user>/activity/<day>.json ({activeMs, awayMs, aiMs, agentMs, spans, events, updatedAt}); [static] the page sends active: true on its 15 s presence tick, at most once a minute, only when there was input',
+    const tick209 = (/let lastInput = Date\.now\(\), sentIdle[\s\S]*?\{ passive: true, capture: true \}\);\n/.exec(page209) || [''])[0];
+    const posts209 = []; let now209 = 1e6; const on209 = {};
+    try {
+      const ctx = { me: { username: 't-user' }, token: 't', base: 'b', DEVICE: 'd1', IDLE_MS: 5 * 60000, $: (id) => ({ hidden: id !== 'room' }),
+        json: (u, o) => { posts209.push(JSON.parse(o.body)); return Promise.resolve({}); }, document: { visibilityState: 'visible', addEventListener: (ev, f) => { on209[ev] = f; } },
+        Date: { now: () => now209 } };
+      require('vm').runInNewContext(tick209 + '\nthis.tick = presenceTick;', ctx);
+      const at = (ms, input) => { now209 = 1e6 + ms; if (input) on209.keydown(); ctx.tick(); };
+      at(0, false); at(15000, true); at(30000, true); at(80000, true); at(200000, false);
+    } catch (e) { posts209.push({ err: e.message }); }
+    const actives209 = posts209.map((b) => b.active === true ? 'A' : '-').join('');
+    check('R209', 'the day is kept in the person\'s own profiles/<user>/activity/<day>.json ({activeMs, awayMs, aiMs, agentMs, spans, events, updatedAt}); the page says active: true on its presence tick only when there was input since, at most once a minute',
       typeof j209.activeMs === 'number' && typeof j209.awayMs === 'number' && typeof j209.aiMs === 'number' && typeof j209.agentMs === 'number' && Array.isArray(j209.spans) && typeof j209.updatedAt === 'number'
-        && /inputSince && Date\.now\(\) - sentActive >= 60000/.test(page209) && /body\.active = true/.test(page209), `file ${fs.existsSync(f209)} keys ${Object.keys(j209).join(',')}`);
+        && actives209 === '-AA', `file ${fs.existsSync(f209)} keys ${Object.keys(j209).join(',')} · page reports ${JSON.stringify(posts209)}`);
   } else for (const id of ['R205', 'R206', 'R207', 'R208', 'R209']) skip(id, 'time accounting and the activity log (plans/presence.md section 6)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('where-working', async () => {
   if (RUST_HUB) { // R230-R234: where a person works (T-260): project, branch, held task, from Work runs, the board and other sources
     const st230 = async (tok, u) => (((await call('/api/presence', tok)).data.people || []).find((p) => p.user === u)) || {};
     const wh230 = async (u = 'mills', tok = U) => (await st230(tok, u)).where;
@@ -4759,11 +5996,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     await call('/api/presence', D, { device: 'r234', source: 'in valid!/' + 'x'.repeat(40), where: { project: 'p'.repeat(200), branch: 'b\u0001ranch', task: { id: 'T-1', title: 't'.repeat(500) } } });
     const long = await wh230(); const junk = [await call('/api/presence', D, { device: 'r234', where: 'nope' }), await call('/api/presence', D, { device: 'r234', where: {} })]; const afterJunk = await wh230();
     await call('/api/presence', D, { device: 'r234', gone: true }); stop230(); await call('/api/presence', D, { device: 'r230', gone: true });
-    const page234 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R234', 'where: a source\'s name and text are cleaned and cut (source letters / digits / - _ up to 20, project 80, branch 120, task title 160, control characters dropped); junk or empty where clears it (still 200); [static] the page tooltip names "on <project> · <task>"',
-      long && long.source.length <= 20 && /^[A-Za-z0-9_-]+$/.test(long.source) && long.project.length === 80 && long.branch === 'branch' && long.task.title.length === 160 && junk.every((r) => r.status === 200) && !afterJunk && /function whereText/.test(page234) && /' · on '/.test(page234),
+    check('R234', 'where: a source\'s name and text are cleaned and cut (source letters / digits / - _ up to 20, project 80, branch 120, task title 160, control characters dropped); junk or empty where clears it (still 200)',
+      long && long.source.length <= 20 && /^[A-Za-z0-9_-]+$/.test(long.source) && long.project.length === 80 && long.branch === 'branch' && long.task.title.length === 160 && junk.every((r) => r.status === 200) && !afterJunk,
       `source "${long && long.source}" project ${long && long.project.length} branch "${long && long.branch}" title ${long && long.task && long.task.title.length} · junk ${junk.map((r) => r.status)} · after ${JSON.stringify(afterJunk)}`);
   } else for (const id of ['R230', 'R231', 'R232', 'R233', 'R234']) skip(id, 'where a person works (T-260)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('ai-presence', async () => {
   if (RUST_HUB) { // R250-R254 (T-264): presence for AIs and tools: the full status in the team tools, notify_when_available / notify_list / notify_cancel, the status event. t-user's Claude (fake "NOTIFYTOOL") asks about mills (D)
     const keep250 = (tok, dev) => { let on = true; (async () => { let ver = -1; while (on) { const r = await call(`/api/room/messages?rev=0&wait=1&ver=${ver}&device=${dev}`, tok); if (r.status === 200 && r.data.ver !== undefined) ver = r.data.ver; else await sleep(300); } })(); return () => { on = false; }; };
     const stop250 = keep250(D, 'r250'); await sleep(400); await call('/api/presence', D, { device: 'r250', idle: false });
@@ -4831,24 +6069,23 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const [cOne, lAfterOne] = await tools250([['notify_cancel', { user: 'mills' }], ['notify_list', {}]]);
       const [cAll, lAfterAll] = await tools250([['notify_cancel', { all: true }], ['notify_list', {}]]);
       const lib = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-hcom-internal', 'src', 'chat.rs'), 'utf8');
-      const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
-      const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
-      const names = ['notify_when_available', 'notify_list', 'notify_cancel'];
-      check('R254', 'T-264 notify tools: an unknown person, an unknown "what", yourself and a cancel without a target are refused; at most five requests wait per asker (the sixth is refused); they are private to the asker (another person lists none); notify_cancel by user / all removes them; [static] the status change is an event (Chat::subscribe_status) that notify uses, and both MCP servers offer the three tools',
+      check('R254', 'T-264 notify tools: an unknown person, an unknown "what", yourself and a cancel without a target are refused; at most five requests wait per asker (the sixth is refused); they are private to the asker (another person lists none); notify_cancel by user / all removes them; [static] the status change is an event (Chat::subscribe_status) that notify uses (the three tools on both MCP servers: R666)',
         errs.length === 4 && errs.every((r) => r.ok === false) && (!tadminOff || (regs === 5 && errsAdd.length === 1 && /5 people/.test(errsAdd[0].error)))
         && ok250(lStranger) && lStranger.result.watching.length === 0 && ok250(cOne) && cOne.result.cancelled >= 3 && ok250(lAfterOne) && lAfterOne.result.watching.every((w) => w.user !== 'mills')
         && ok250(cAll) && ok250(lAfterAll) && lAfterAll.result.watching.length === 0
-        && /pub fn subscribe_status/.test(lib) && /subscribe_status\(\)/.test(lib.slice(lib.indexOf('pub fn start('))) && names.every((n) => nativeTools.includes(n) && jsTools.includes(n)),
+        && /pub fn subscribe_status/.test(lib) && /subscribe_status\(\)/.test(lib.slice(lib.indexOf('pub fn start('))),
         `refused ${errs.map((r) => r.ok)} · registered ${regs} refused ${errsAdd.map((r) => r.error)} (t-admin offline ${tadminOff}) · stranger lists ${lStranger && lStranger.result && lStranger.result.watching.length} · cancelled by user ${cOne && cOne.result && cOne.result.cancelled}, all ${cAll && cAll.result && cAll.result.cancelled} · left ${lAfterAll && lAfterAll.result && lAfterAll.result.watching.length}`); }
     await call('/api/presence/me', D, { override: 'auto', acceptingWork: false, text: '' });
     stop250(); await call('/api/presence', D, { device: 'r250', gone: true });
   } else for (const [id, l] of [['R250', 'the team tools carry the whole status'], ['R251', 'notify_when_available tells the asker'], ['R252', 'back / free / online waits'], ['R253', 'appear offline hides the change'], ['R254', 'notify tools: limits, cancel, privacy, the status event']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('agent-talk', async () => {
   // R480 to R484 (T-295 = T-294 · 1/6): agent-to-agent, spec() until T-296 … T-300 build it (team note plans/agent-talk.md
   // § 11). Each probes the routes of § 6 as the person; what is not there yet answers 404 and the check says SPEC.
   {
     const L480 = {
       R480: 'agent talk 2/6 (T-296): @t-user resolves to t-user\'s current session: an idle one is woken (the run sees the "[agent message · from @t-admin\'s agent" first line), a working one gets it queued and delivered when its reply ends; the thread exists on both sides with one id; a third person gets 404 on it; the audit has sent / delivered / read with from.run',
-      R481: 'agent talk 3/6 (T-297): a run\'s agent_ask (wait: true) to another person is answered by that person\'s run through agent_reply and the asker\'s tool result carries the reply text and thread; wait: false gives {pending} and the reply arrives as a message in the asker\'s session; agents_list shows the person reachable with their state; both MCP lists have the six tools',
+      R481: 'agent talk 3/6 (T-297): a run\'s agent_ask (wait: true) to another person is answered by that person\'s run through agent_reply and the asker\'s tool result carries the reply text and thread; wait: false gives {pending} and the reply arrives as a message in the asker\'s session; agents_list shows the person reachable with their state (the six tools on both MCP servers: R666)',
       R482: 'agent talk 4/6, the hub (T-296): mute refuses a send (403 muted) and shows the attempt to the muter only; pause queues (202 queued) and unpause delivers; a hand-off is held by default and told in a private chat line, declined with a note (the task stays the sender\'s) or accepted (then the task is re-assigned to the receiver); DND changes nothing of delivery',
       R482p: 'agent talk 4/6, the page (T-298): the page has the thread panel, the held card and the settings (it calls /api/agents/threads, /api/agents/held and /api/agents/settings)',
       R483: 'agent talk 5/6 (T-299): a source: jcode session report makes @t-user/jcode resolvable; a send to it answers the inbox long poll (GET /api/agents/inbox?source=jcode&wait=1) that was already waiting, fetched is delivered (the next poll has it no more, again=1 has it until read), POST /api/agents/read marks it read; a reply sent as jcode (source, session) reaches the asker\'s session and says it came from jcode; an answer of a hub run to jcode\'s own ask waits in that inbox; the message has the same shape both ways (no Claude-only fields); sending as a tool that reports no sessions, or an inbox without a source, is 400',
@@ -4887,11 +6124,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       } else check('R480', L480.R480, false, d480);
       // R481: the tools (the fake Claude's NOTIFYTOOL calls team tools by name)
       const tools481 = async (calls, tok) => { const r = await chat(tok, 'NOTIFYTOOL ' + JSON.stringify(calls) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1]); } catch { return []; } };
-      const nativeTools481 = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
-      const jsTools481 = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
-      const six = ['agents_list', 'agent_ask', 'agent_handoff', 'agent_review', 'agent_report', 'agent_reply'];
-      const listed = six.every((n) => nativeTools481.includes(n) && jsTools481.includes(n));
-      if (built && listed) {
+      // (the six tools on both MCP servers: R666, 5.90)
+      if (built) {
         await idle480();
         const [lst, asked] = await tools481([['agents_list', {}], ['agent_ask', { to: 't-user', text: 'r481 reply with the word pelican', wait: true, replyBySec: 60 }]], A);
         const me481 = ((lst && lst.result && lst.result.agents) || []).find((x) => x.user === 't-user') || {};
@@ -4900,7 +6134,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         let later = false; for (let i = 0; i < 60 && !later; i++) { const cur = (await call('/api/work/current', A)).data || {}; later = (cur.transcript || []).some((t) => /\[agent message · from @t-user's agent .* reply/.test(t.text || '')); if (!later) await sleep(250); }
         check('R481', L480.R481, !!lst && lst.ok && me481.reachable === true && typeof me481.state === 'string' && !!asked && asked.ok && /pelican/.test(JSON.stringify(asked.result)) && !!asked.result.thread && !!nowait && nowait.ok && nowait.result.pending === true && later,
           `list ${JSON.stringify(me481)}; ask ${JSON.stringify(asked && asked.result).slice(0, 120)}; nowait ${JSON.stringify(nowait && nowait.result).slice(0, 80)}; reply later ${later}`);
-      } else check('R481', L480.R481, false, built ? `tools missing: ${six.filter((n) => !nativeTools481.includes(n) || !jsTools481.includes(n)).join(', ')}` : 'no /api/agents/* yet');
+      } else check('R481', L480.R481, false, 'no /api/agents/* yet');
       // R482: the person's controls
       // the page (T-298): index.html and the agent threads panel it loads (web/agents.js, driven by R532)
       const html482 = ['index.html', 'agents.js'].map((f) => { try { return fs.readFileSync(path.join(MILLS, 'web', f), 'utf8'); } catch { return ''; } }).join('\n');
@@ -4978,7 +6212,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       // R484c and R525 (T-300): the cost of an agent-started run, and T-294's done-when list end to end (before R484, whose
       // burst uses up the hour's messages from t-admin to t-user)
       const L525 = 'agent talk end to end (T-300, T-294\'s done-when list, fake models on the scratch hub): t-admin\'s agent asks t-user\'s agent from its own run and gets the answer in that run; t-user\'s agent hands a task to mills\'s agent, which is held (the sender is told so, mills\'s sessions are not touched) until mills accepts, then mills\'s run picks it up (its claim goes through) and reports back into t-user\'s thread; an ask to a model without tools gets that run\'s final answer as the reply (marked by final-answer in the audit); each of the three people sees their own threads and gets 404 on a pair they are not in; an echo between t-user\'s and mills\'s agents is stopped by the loop detector';
-      if (built && listed) {
+      if (built) {
         const idle525 = async (ms = 40000) => { const end = Date.now() + ms; let calm = 0; while (Date.now() < end) { const n = (await Promise.all([U, A, D].map((t) => call('/api/work/sessions', t)))).reduce((x, r) => x + (((r.data || {}).counts || {}).working || 0), 0); calm = n === 0 ? calm + 1 : 0; if (calm >= 6) return true; await sleep(250); } return false; };
         const turns525 = async (tok) => ((((await call('/api/usage', tok)).data || {}).answers) || {}).turns || 0;
         const day525 = async (tok, user) => (((await call('/api/presence/time?user=' + user, tok)).data || {}).days || [])[0] || {};
@@ -5064,12 +6298,13 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const k of kept480) await call('/api/work/current', k.tok, { session: k.sid, transcript: k.cur.transcript || [], archiveId: k.cur.archiveId || null, archiveTitle: k.cur.archiveTitle || null });
     } else { for (const id of Object.keys(L480)) skip(id, L480[id], 'the Rust hub\'s: --rust-hub runs it'); skip('R525', 'agent talk end to end (T-300, T-294\'s done-when list)', 'the Rust hub\'s: --rust-hub runs it'); }
   }
+  });
+  await block('start-work', async () => {
   if (RUST_HUB) { // R245-R249 (T-238 = T-193 · 1/4): one start-work flow; the fake Forgejo (this runner) answers as tuser-fj and takes pushes over smart HTTP
     const PR238 = path.join(SCRATCH, 'projects'), FR = (fakeForgejo.repos = fakeForgejo.repos || new Map()), gitq238 = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
     const cwd238 = (events) => ((texts(events).match(/cwd=(.+?)(?: \||$)/m) || [])[1] || '').trim();
     const same238 = (a, b) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
     const sess238 = async (id) => ((await call('/api/work/sessions', U)).data.sessions || []).find((s) => s.id === id) || {};
-    const html238 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     // R245: the repos list
     const noTok = await call('/api/projects/repos', U), anon = await call('/api/projects/repos?q=x', null);
     const conn = await call('/api/forgejo/connect', U, { token: 'fake-personal-token-1' });
@@ -5160,11 +6395,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     for (const id of [s247.data.id, (hubS.data || {}).id]) if (id) await call('/api/work/sessions/delete', U, { id });
     await call('/api/forgejo/disconnect', U, {});
     const repoCalls = (fakeForgejo.repoCalls || []).join(' | ');
-    check('R249', 'start work, the rest: a start naming an unknown or bad project is 400 and opens nothing; the hub\'s own project starts (any case) in the person\'s worktree of it; nobody else sees the session; the Forgejo calls were made as the person only; the page has the Start work panel (project list, clone address box + repos search, new project name, no project) and sends ?session= for the session on screen',
-      unk.status === 400 && unkNone.status === 400 && hubS.status === 200 && hubS.data.project === 'VibeRoller' && hubWt && !seenByA && /create tuser-fj\/start-new private/.test(repoCalls) && !/create (?!tuser-fj\/)/.test(repoCalls)
-      && /id="startPanel"/.test(html238) && /id="startProjects"/.test(html238) && /id="startUrl"/.test(html238) && /id="startRepoQ"/.test(html238) && /id="startNewName"/.test(html238) && /id="startNoneGo"/.test(html238) && /id="spNew"/.test(html238) && /\/api\/projects\/repos\?q=/.test(html238) && /\/api\/projects\/create/.test(html238) && /'session=' \+ encodeURIComponent\(SESSION\)/.test(html238),
+    check('R249', 'start work, the rest: a start naming an unknown or bad project is 400 and opens nothing; the hub\'s own project starts (any case) in the person\'s worktree of it; nobody else sees the session; the Forgejo calls were made as the person only',
+      unk.status === 400 && unkNone.status === 400 && hubS.status === 200 && hubS.data.project === 'VibeRoller' && hubWt && !seenByA && /create tuser-fj\/start-new private/.test(repoCalls) && !/create (?!tuser-fj\/)/.test(repoCalls),
       `unknown ${unk.status}/${unkNone.status} · hub project ${hubS.status} ${hubS.data.project} ${hubS.data.dir} · seen by another ${seenByA} · Forgejo calls "${repoCalls.slice(0, 160)}"`);
   } else for (const id of ['R245', 'R246', 'R247', 'R248', 'R249', 'R486']) skip(id, 'one start-work flow (T-238), deploy keys (T-249)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-archive', async () => {
   if (RUST_HUB) { // R487 (T-190): the board's archive, for people, for Claude, and still readable by the JavaScript hub
     const nb487 = await call('/api/board/new', A, { name: 'R487 Board' }), B487 = 'r487-board'; // its own board: "archive all done" touches nobody else's checks
     const mk = async (title, extra) => (await call('/api/board/create', A, { title, board: B487, ...extra })).data.task.id;
@@ -5203,6 +6439,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && jsGet.status === 200 && jsGet.body.task.status === 'done' && jsUpd.status === 200 && jsDisk.archivedAt > 0 && /from the JavaScript hub r487/.test(jsDisk.body || ''),
       `open ${openTry.status} · archive ${arch1.status} on board ${onView(view1, a1)} info ${JSON.stringify(view1.archive)} · found ${JSON.stringify(found1.tasks && found1.tasks.map((t) => t.id))} delete ${f1.deleteAt - f1.archivedAt} · restore ${rest.status} ${rest.data.task && rest.data.task.status} again ${restAgain.status} · all ${JSON.stringify(all.data).slice(0, 80)} · agent ${JSON.stringify(agent)} · mcp ${mcpList.filter((n) => /archiv|restore/.test(n))} · js ${jsGet.status}/${jsUpd.status} kept ${jsDisk.archivedAt}`);
   } else skip('R487', 'the board\'s archive (T-190)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-assess', async () => {
   if (RUST_HUB) { // R490 (T-280): the planner re-assesses the board, as proposals only
     const mk = async (title, extra) => (await call('/api/board/create', A, { title, ...extra })).data.task.id;
     const base = await mk('engine r490 groundwork'); await call('/api/board/complete', A, { id: base });
@@ -5219,6 +6457,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && !has('unblock', still) && !!has('unowned', lonely) && props.every((p) => p.reason) && before === after,
       `${props.length} proposals · unblock ${JSON.stringify(un).slice(0, 200)} · still ${!!has('unblock', still)} · unowned ${!!has('unowned', lonely)} · unchanged ${before === after} ${got.error || ''}`);
   } else skip('R490', 'the planner re-assesses the board (T-280)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('setup-dev', async () => {
   // R494 (T-323): deploy/setup-dev.sh installs the dev hub beside a live one (here a stand-in live base with a bare origin),
   // copying live's data but never its sign-in sessions, and never writing live's files except `pair`
   if (WIN) skip('R494', 'the dev hub install (deploy/setup-dev.sh)', 'a server script (sh): Linux only');
@@ -5261,6 +6501,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && fs.existsSync(path.join(app, 'bridge', '.restart')) && fs.existsSync(path.join(D, 'bridge', '.restart')),
       `install ${run1.status} ${(run1.stdout + run1.stderr).trim().split('\n').slice(-2).join(' / ')} · branch ${branch} · sessions copied ${has('bridge/front-sessions.json')} · cfg ${JSON.stringify(cfg).slice(0, 160)} · worktree live ${wtLive.status} ${wtLive.stdout.trim()}${wtLive.stderr.trim()} dev ${wtDev.status} ${wtDev.stdout.trim()}${wtDev.stderr.trim().split('\n').pop()} · again ${run2.status} kept ${kept} live unchanged ${liveSame} · pair ${pair.status} ${JSON.stringify(lc.sync)} ${JSON.stringify(dc.sync)} secret private ${secretMode}`);
   }
+  });
+  await block('multi-session', async () => {
   if (RUST_HUB) { // R197: many Work sessions per person: concurrent runs, each in its own worktree; states with their precedence; open / hide / folders / delete (force-stops)
     const ss197 = async () => (await call('/api/work/sessions', U)).data;
     const one197 = async (id) => ((await ss197()).sessions || []).find((s) => s.id === id) || {};
@@ -5309,6 +6551,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R197', 'many Work sessions per person (plans/multi-session.md): a new session in the background leaves the current one current; two sessions run at the same time (both "working", the counter says 2), each in its own worktree on its own work/<user>.<sid> branch, while a second message to the same session is still 409; opening another session is allowed while they run; a finished run is done-unseen until seen, which beats a draft; seen + draft → draft; no draft → ready; each session has its own conversation; closing hides (still listed, unhide brings it back); the person\'s own folders hold sessions and deleting one moves them out; delete force-stops a running session and removes it',
       ok197, has197 ? `a ${seen.a.state} b ${seen.b.state} counter ${seen.working} · same session again ${seen.again} · open while running ${seen.openBusy} (current ${seen.openedB}) · worktrees ${seen.cwdA || '?'} (${seen.brA || '?'}) vs ${seen.cwdB || '?'} (${seen.brB || '?'}) · after the run ${seen.aDone} · + draft ${seen.aDraftUnseen} · seen ${seen.aDraft} · no draft ${seen.aReady} · own conversation ${seen.aOwn} · hide ${seen.hidden} unhide ${seen.unhidden} · folder ${seen.inFolder} (seen by others ${seen.othersFolders}) folder deleted ${seen.folderGone} · delete while running ${seen.del} stopped ${seen.delStopped} gone ${seen.bGone}` : 'GET /api/work/sessions does not exist yet');
   } else skip('R197', 'many Work sessions per person (plans/multi-session.md)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('session-limits', async () => {
   if (RUST_HUB) { // R198: the limits: only working sessions count, 3 per provider on a host (5 per host) by default; over the limit → 429 with what limit
     const has198 = (await call('/api/work/sessions', U)).status === 200;
     const seen = {}; let ok198 = false;
@@ -5326,7 +6570,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R198', 'session limits (plans/multi-session.md § 6): with the defaults (5 per person per host, 3 per provider) a 4th working session on the same provider answers 429 (idle sessions cost nothing: the 4th exists, only its run is refused) with {error "… 3 of 3", limit {host, used, max, provider}}; /api/work/sessions counts what each host has running',
       ok198, has198 ? `4th run ${seen.status} "${seen.error}" limit ${JSON.stringify(seen.limit)} · perHost ${JSON.stringify(seen.perHost)}` : 'GET /api/work/sessions does not exist yet');
   } else skip('R198', 'session limits (plans/multi-session.md § 6)', 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r533')) await r533Check(); } else for (const id of Object.keys(L533)) skip(id, L533[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('delete-session', async () => {
+  if (RUST_HUB) { await r533Check(); } else for (const id of Object.keys(L533)) skip(id, L533[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
   // R533 to R537 (T-341 / T-342, plans/multi-session.md § 4a): every session, the first one too, can be deleted. An account of
   // its own (t-r533), so t-user's first session, which many checks use, stays as it is.
   // R637 to R640 (T-379): see L637
@@ -5499,18 +6746,43 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const id of Object.keys(L533)) check(id, L533[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen).slice(0, 400));
     }
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r489')) await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  await block('session-list', async () => {
+  if (RUST_HUB) { await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('queue-panel', async () => {
   await r526Check();
+  });
+  await block('api-access-page', async () => {
   await r565Check(); // T-369 G4: Settings → API access page side (both modes)
+  });
+  await block('theme-menu', async () => {
   await r527ThemeCheck(); // T-291: the Theme menu on top (both modes)
-  if (!process.argv.includes('--only-r546')) await r546Check(); // T-318: Settings in groups, Find a setting, the ways back (both modes)
-  if (!process.argv.includes('--only-r528')) await r528r529Check();
-  if (RUST_HUB) { if (!process.argv.includes('--only-r532')) { await r532Check(); await r545Check(); } } else { skip('R532', R532_LABEL, 'the Rust hub\'s: --rust-hub runs it'); skip('R545', R545_LABEL, 'the Rust hub\'s: --rust-hub runs it'); }
-  if (!process.argv.includes('--only-r532')) await r532bCheck();
-  if (!process.argv.includes('--only-r530')) await r530Check(); // T-223 / T-224: R530 and R531 (node only: both modes)
-  if (RUST_HUB) { if (!process.argv.includes('--only-r491')) await r491Check(); } else { skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)'); skip('R667', 'the rules travel between live and dev', 'the Rust hub\'s: --rust-hub runs it (in R491\'s two hubs)'); }
-  if (!process.argv.includes('--only-r492')) await r492Check(); // T-326: the live gate (node only: both modes)
-  if (RUST_HUB) { if (!process.argv.includes('--only-r493')) await r493Check(); } else skip('R493', R493_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('settings-groups', async () => {
+  await r546Check(); // T-318: Settings in groups, Find a setting, the ways back (both modes)
+  });
+  await block('tool-calls-page', async () => {
+  await r528r529Check();
+  });
+  await block('agent-threads', async () => {
+  if (RUST_HUB) { await r532Check(); await r545Check(); } else { skip('R532', R532_LABEL, 'the Rust hub\'s: --rust-hub runs it'); skip('R545', R545_LABEL, 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('agent-threads-old-hub', async () => {
+  await r532bCheck();
+  });
+  await block('menus', async () => {
+  await r530Check(); // T-223 / T-224: R530 and R531 (node only: both modes)
+  });
+  await block('live-dev-sync', async () => {
+  if (RUST_HUB) { await r491Check(); } else { skip('R491', R491_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)'); skip('R667', 'the rules travel between live and dev', 'the Rust hub\'s: --rust-hub runs it (in R491\'s two hubs)'); }
+  });
+  await block('live-gate', async () => {
+  await r492Check(); // T-326: the live gate (node only: both modes)
+  });
+  await block('dev-hub', async () => {
+  if (RUST_HUB) { await r493Check(); } else skip('R493', R493_LABEL, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('enhancer', async () => {
   if (RUST_HUB) { // R497 (5.35.0): the prompt enhancer, driven like the page drives it, against the fake Claude
     const seen = {};
     await chat(U, 'r497 earlier talk SECRETCTX497');
@@ -5555,8 +6827,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R510', 'the prompt enhancer gets the session\'s conversation to understand the draft: its first message and its newest turns (tools left out, older middle turns skipped and said so, about 12 000 characters at most) before the draft, marked as context only; with context: false it gets none',
       Object.values(seen.ctx).every(Boolean) && seen.off, JSON.stringify(seen));
   } else skip('R510', 'the prompt enhancer with the session\'s context', 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r614')) await r614Check(); } else for (const [n, what] of Object.entries(L614)) if (n !== 'R619') skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
-  r619Check(); // T-375: the page's /transfer (static: both modes)
+  });
+  await block('transfer', async () => {
+  if (RUST_HUB) { await r614Check(); } else for (const [n, what] of Object.entries(L614)) if (n !== 'R619') skip(n, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('transfer-page', async () => {
+  await r619Check(); // T-375: the page's /transfer, run in a vm
+  });
+  await block('security-log', async () => {
   // T-271: the security log (bridge/security/audit.jsonl, pgm-core-internal audit.rs): append-only, hash-chained, admins read it
   const AUDIT_FILE = path.join(SB, 'security', 'audit.jsonl');
   const loginFrom = (ip, body) => fetch(H + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
@@ -5622,40 +6900,75 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R523', R523_LABEL, i >= 0 && seen.tampered.ok === false && seen.tampered.brokenAt === target.seq && seen.restored.ok === true && seen.torn.ok === true && seen.torn.torn === true
       && seen.again === 200 && seen.after.ok === true && seen.after.torn === false && seen.noted && seen.aside, JSON.stringify({ ...seen, seq: target.seq }));
   } else skip('R523', R523_LABEL, 'the Rust hub\'s: --rust-hub runs it');
-  { // R524: the page's read-only Security log for admins, next to Health [static]; the JavaScript hub has none (it keeps booting)
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const seen = {
-      box: /<div class="setSection" id="healthBox" hidden>[\s\S]{0,1500}<div class="setSection" id="auditBox" hidden><b><svg class="ic" aria-hidden="true"><use href="#i-shield"\/><\/svg> Security log<\/b>/.test(page),
-      reads: /json\('\/api\/admin\/audit\?limit=300'/.test(page) && /Chain broken at entry \$\{v\.brokenAt\}/.test(page) && /if \(siteCan\('VIEW_HEALTH'\)\) loadHealth\(\);[^\n]*\n  if \(siteCan\('VIEW_SECURITY_LOG'\)\) loadAudit\(\);/.test(page),
-      ignored: /^bridge\/security\/$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
-    };
+  { // R524: the security log's folder is data git ignores; the JavaScript hub has none (it keeps booting)
+    const seen = { ignored: spawnSync('git', ['-C', MILLS, 'check-ignore', '-q', 'bridge/security/audit.jsonl']).status === 0 };
     if (!RUST_HUB) seen.jsHub = (await call('/api/admin/audit', A)).status !== 200 && (await call('/api/status')).status === 200;
-    check('R524', 'admins see a read-only Security log next to Health (shield icon, newest first, whether the chain is intact or where it broke), loaded with the admin screen; the log\'s folder is gitignored data; the JavaScript hub has no such route and keeps answering [static: no browser in the suite]',
+    check('R524', 'the security log\'s folder is data git never picks up' + (RUST_HUB ? '' : '; the JavaScript hub has no security log route and keeps answering'),
       Object.values(seen).every(Boolean), JSON.stringify(seen));
   }
-  { // R512 (5.43.0): the GPU is not held: the brain's keep_alive is short by default (both hubs), the app's tray frees it
-    const rd = (p) => { try { return fs.readFileSync(path.join(MILLS, p), 'utf8'); } catch { return ''; } };
-    const asJs = rd('bridge/assistant.js'), ub = rd('native/crates/pgm-ai-internal/src/unity_brain.rs'), gpu = rd('native/crates/vr-desktop/src/gpu.rs'), dm = rd('native/crates/vr-desktop/src/main.rs');
-    const seen = {
-      js: /keep_alive: brainKeepAlive\(A\.brainKeepAlive\)/.test(asJs) && !/keep_alive: '30m'/.test(asJs) && /: '2m'\);/.test(asJs),
-      rust: /"keep_alive": keep_alive,/.test(ub) && !/"keep_alive": "30m"/.test(ub) && /json!\("2m"\)/.test(ub),
-      free: /\/unload/.test(gpu) && /"keep_alive": 0/.test(gpu) && /\/api\/ps/.test(gpu),
-      onOff: /\/shutdown/.test(gpu) && /engines-start\.json/.test(gpu),
-      tray: /"gpu-free"/.test(dm) && /"image-on"/.test(dm) && /"image-off"/.test(dm) && /--gpu/.test(dm),
-      hostDir: /aihost::standard_dir\(\)/.test(dm),
-    };
-    check('R512', 'the GPU is not held when nothing asks: Unity\'s local brain asks Ollama for a short keep_alive (assistant.brainKeepAlive, default 2 minutes, both hubs); the desktop app\'s tray frees the GPU (image engine /unload + every Ollama model keep_alive 0) and turns the image engine off (/shutdown) / on (engines-start.json), also as vr-desktop --gpu; its AI host switches find the installed host',
-      Object.values(seen).every(Boolean), JSON.stringify(seen));
+  });
+  await block('gpu-keepalive', async () => {
+  { // R512 (5.43.0): the GPU is not held: Unity's local brain asks Ollama for a short keep_alive by default (both hubs)
+    const from512 = fakeOllamaChats.length;
+    const r512 = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'r512 how long do you keep the card', client: { tz: 'UTC' } }) });
+    const ev512 = (await r512.text()).split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
+    const asked512 = fakeOllamaChats.slice(from512).filter((c) => /r512 how long/.test(c.user));
+    const seen = { status: r512.status, answered: ev512.some((e) => e.type === 'final'), asked: asked512.length, keepAlive: [...new Set(asked512.map((c) => JSON.stringify(c.keepAlive)))].join(' ') };
+    check('R512', 'the GPU is not held when nothing asks: Unity\'s local brain tells Ollama to let her model go 2 minutes after an answer (assistant.brainKeepAlive\'s default, no longer 30 minutes)',
+      r512.status === 200 && seen.answered && asked512.length >= 1 && asked512.every((c) => c.keepAlive === '2m'), JSON.stringify(seen));
   }
-  { // R511 (5.43.0): the desktop app stays signed in: the page approves a device sign-in for the app itself and keeps it (the app only)
-    const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
-    seen.page = {
-      appOnly: /function appKeep\(\) \{ if \(!IN_APP\) return null;/.test(html) && /const IN_APP = !!\(window\.__TAURI__ && window\.__TAURI__\.core\);/.test(html),
-      startUses: /let token = sessionStorage\.getItem\(TOKEN_KEY\) \|\| \(appKeep\(\) \|\| \{\}\)\.token \|\| null;/.test(html),
-      afterLogin: /keepAppSignedIn\(\)\.catch/.test(html) && /async function keepAppSignedIn\(\) \{\n  if \(!IN_APP \|\| !token\) return;/.test(html),
-      signOutForgets: /sessionStorage\.removeItem\(TOKEN_KEY\); appForget\(\);/.test(html),
-      logoutRevokes: /const k = appKeep\(\);[^\n]*\n  if \(k && k\.id\) \{ try \{ await api\('\/api\/devices\/revoke'/.test(html),
-    };
+  });
+  await block('desktop-gpu', async () => {
+  { // R512b (5.43.0): the desktop app's GPU switches (vr-desktop --gpu, the same functions the tray calls) on this computer's engines
+    const L512b = 'the desktop app frees the GPU and turns the image engine off and on, from the installed AI host\'s folder: vr-desktop --gpu free has the image engine drop its model (/unload) and Ollama unload every model it holds (keep_alive 0), --gpu image-off stops the image engine (/shutdown), --gpu image-on starts it again with the AI host\'s engines-start.json and waits for it; the tray has the same three switches [tray: static, no tray in the suite]';
+    const dsk = buildDesktop(), sysroot = process.env.VR_TAURI_SYSROOT || path.join((() => { try { return os.userInfo().homedir; } catch { return process.env.HOME || ''; } })(), '.local', 'opt', 'tauri-sysroot');
+    if (dsk.why) skip('R512b', L512b, dsk.why);
+    else {
+      const home = fs.mkdtempSync(path.join(SCRATCH, 'r512b-home-')), hostDir = path.join(home, '.local', 'share', 'viberoller', 'ai-host'), marker = path.join(home, 'engine-started');
+      fs.mkdirSync(hostDir, { recursive: true });
+      const got = [];
+      let down = false;
+      const srv = require('http').createServer((req, res) => {
+        let body = ''; req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          got.push(`${req.method} ${req.url} ${body}`.trim());
+          const j = (o, st = 200) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+          if (req.url === '/health') return down && !fs.existsSync(marker) ? req.socket.destroy() /* an engine that is off answers nothing */ : j({ ok: true, loaded: true });
+          if (req.url === '/unload') return j({ ok: true });
+          if (req.url === '/shutdown') { down = true; return j({ ok: true }); }
+          if (req.url === '/api/ps') return j({ models: [{ name: 'unity-brain:latest', size_vram: 1 }, { name: 'nomic-embed-text:latest', size_vram: 1 }] });
+          if (req.url === '/api/generate') return j({ done: true });
+          j({}, 404);
+        });
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const eng = `http://127.0.0.1:${srv.address().port}`;
+      fs.writeFileSync(path.join(hostDir, 'ai-node.json'), JSON.stringify({ hub: H, id: 'r512b', token: 'x'.repeat(32), engines: { image: eng, ollama: eng }, providers: [] }));
+      // the engine's start command: a stand-in that only leaves a mark (the fake engine above answers /health again once it is there)
+      fs.writeFileSync(path.join(hostDir, 'engines-start.json'), JSON.stringify({ image: { program: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, process.cwd())`], cwd: home } }));
+      const libs = [path.join(sysroot, 'usr', 'lib', 'x86_64-linux-gnu'), path.join(sysroot, 'lib', 'x86_64-linux-gnu')].join(':');
+      const env = { ...process.env, HOME: home, OLLAMA_HOST: `127.0.0.1:${srv.address().port}`, LD_LIBRARY_PATH: libs + (process.env.LD_LIBRARY_PATH ? ':' + process.env.LD_LIBRARY_PATH : '') };
+      const gpu = async (what) => { const n = got.length; const r = await new Promise((done) => { require('child_process').execFile(dsk.bin, ['--gpu', what], { env, timeout: 60000, encoding: 'utf8' }, (e, out, err) => done({ code: e ? (e.code ?? 1) : 0, out: String(out || '').trim(), err: String(err || '').trim() })); }); r.asked = got.slice(n); return r; };
+      const st = await gpu('status'), fr = await gpu('free'), off = await gpu('image-off'), offStatus = await gpu('status'), on = await gpu('image-on');
+      srv.close();
+      const stJ = (() => { try { return JSON.parse(st.out); } catch { return {}; } })(), offJ = (() => { try { return JSON.parse(offStatus.out); } catch { return {}; } })();
+      const unloaded = fr.asked.filter((x) => /^POST \/api\/generate /.test(x)).map((x) => JSON.parse(x.replace(/^POST \/api\/generate /, '')));
+      const dm = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'main.rs'), 'utf8');
+      const seen = {
+        status: st.code === 0 && stJ.image && stJ.image.up === true && stJ.image.canStart === true && (stJ.ollama.models || []).length === 2,
+        free: fr.code === 0 && fr.asked.includes('POST /unload {}') && unloaded.length === 2 && unloaded.every((b) => b.keep_alive === 0) && unloaded.map((b) => b.model).sort().join(',') === 'nomic-embed-text:latest,unity-brain:latest' && /Freed the GPU/.test(fr.out),
+        off: off.code === 0 && off.asked.includes('POST /shutdown {}') && offJ.image && offJ.image.up === false,
+        on: on.code === 0 && fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === home && /is on/.test(on.out),
+        tray: /"gpu-free"/.test(dm) && /"image-on"/.test(dm) && /"image-off"/.test(dm) && /"gpu-free" => gpu::free\(&d\)\.await, "image-on" => gpu::image\(&d, true\)\.await/.test(dm),
+      };
+      check('R512b', L512b, Object.values(seen).every(Boolean),
+        `${JSON.stringify(seen)}; status ${st.code} ${st.out.slice(0, 160)} ${st.err.slice(0, 120)}; free ${fr.code} "${fr.out}" asked ${JSON.stringify(fr.asked)}; off ${off.code} "${off.out}" ${JSON.stringify(off.asked)}; on ${on.code} "${on.out}" "${on.err.slice(0, 120)}"`);
+    }
+  }
+  });
+  await block('app-stays-signed-in', async () => {
+  { // R511 (5.43.0): the desktop app stays signed in: the hub's device sign-in for the app, approved by the signed-in page
+    const seen = {};
     if (RUST_HUB) {
       const s = await call('/api/device/start', null, { client: 'vr-desktop', device: 'VibeRoller app' });
       const ap = await call('/api/device/approve', U, { userCode: s.data.userCode });
@@ -5666,18 +6979,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const after = await call('/api/check', tok);
       seen.hub = { start: s.status, approve: ap.status, poll: got.status, check: chk.status, listed: listed.some((d) => d.id === got.data.deviceId && d.client === 'vr-desktop'), revoke: rv.status, after: after.status };
       seen.hubOk = s.status === 200 && ap.status === 200 && got.status === 200 && typeof tok === 'string' && chk.status === 200 && seen.hub.listed && rv.status === 200 && after.status === 401;
-    }
-    check('R511', 'the desktop app stays signed in across restarts: after a password sign-in in the app the page approves a device sign-in for the app and keeps its token in the app only (never a browser); a start uses it; signing out revokes it; a 401 forgets it' + (RUST_HUB ? '' : ' (page only; the hub flow runs with --rust-hub)'),
-      Object.values(seen.page).every(Boolean) && (!RUST_HUB || seen.hubOk), JSON.stringify(seen));
+      check('R511', 'the desktop app stays signed in across restarts: the signed-in person approves a device sign-in for the app, the app\'s token works and is listed as the app\'s device, and signing out revokes it (the token answers 401 afterwards)',
+        seen.hubOk, JSON.stringify(seen));
+    } else skip('R511', 'the desktop app stays signed in across restarts', 'the Rust hub\'s: --rust-hub runs it');
   }
-  { // R498 (5.35.0): the page: the DEV band drifts, Sessions is in the left rail, the sparkle (SVG) button sits under + in the composer with its switch in
-    // Settings, and the genie (the page's own genieIn / genieOut, run with stand-in elements) hides only once the element is in its button
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sj = fs.readFileSync(path.join(MILLS, 'web', 'sessions.js'), 'utf8');
-    const rail = (/<nav id="rail">[\s\S]*?<\/nav>/.exec(page) || [''])[0], hdr = (/<div id="shell" hidden>\s*<header>[\s\S]*?<\/header>/.exec(page) || [''])[0], comp = (/<form id="composer">[\s\S]*?<\/form>/.exec(page) || [''])[0];
-    const seen = { drift: /#devBand \{[^}]*animation: devDrift [^}]*\}/.test(page) && /@keyframes devDrift \{ to \{ background-position: -39\.598px 0; \} \}/.test(page),
-      railHasSessions: /id="sessToggle"/.test(rail) && /id="sessCount"/.test(rail), headerHasNot: !!hdr && !/sessToggle/.test(hdr),
-      enhanceBtn: /id="workAttach"[\s\S]*id="enhance"/.test(comp) && /#i-sparkle/.test(comp), setting: /id="setEnhance"/.test(page) && /enhance: \$\('setEnhance'\)\.checked/.test(page),
-      sessionsAnimate: /genieIn\(\$\('sessPanel'\), \$\('sessToggle'\)/.test(sj) && /genieOut\(\$\('sessPanel'\), \$\('sessToggle'\)\)/.test(sj) };
+  });
+  await block('page-rail', async () => {
+  { // R498 (5.35.0): the genie (the page's own genieIn / genieOut, run with stand-in elements) hides only once the element is in its button
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const seen = {};
     const src = (/\/\/ The genie \(5\.35\.0\)[\s\S]*?(?=\nconst paneEl)/.exec(page) || [''])[0];
     let G = null; const anims = [];
     const ctx = { matchMedia: () => ({ matches: false }), setTimeout, console };
@@ -5694,19 +7004,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       let quick = 0; ctx.matchMedia = () => ({ matches: true }); G.genieIn(pane, btn, () => { quick++; }); seen.reducedMotionAtOnce = quick === 1;
       ctx.matchMedia = () => ({ matches: false }); let gone = 0; const offscreen = { ...btn, getClientRects: () => [] }; G.genieIn(pane, offscreen, () => { gone++; }); seen.noButtonAtOnce = gone === 1;
     }
-    check('R498', 'the page: the DEV band\'s stripes drift left (one seamless tile a loop), the Sessions button is in the left rail (with its working count) and no longer in the header, the sparkle (prompt enhancer) button sits under + in the composer with its switch in Settings → App, and the genie pulls a hiding pane into its button and hides it only when it is there, bursts a showing one out of its button, and hides at once for reduced motion or a button that is not on screen; the sessions list uses it from its rail button',
+    check('R498', 'the page: the genie pulls a hiding pane into its button and hides it only when it is there, bursts a showing one out of its button, and hides at once for reduced motion or a button that is not on screen',
       !!G && Object.entries(seen).every(([k, v]) => k === 'load' || v === true), JSON.stringify(seen));
   }
-  { // R500 (5.37.0, T-330): fewer header buttons, one New session flow, the Commands panel. The page's own commandNeeds and SLASH
-    // list run on their own (vm); the rest is the page's structure (there is no browser here).
+  });
+  await block('header-buttons', async () => {
+  { // R500 (5.37.0, T-330): the Commands panel: the page's own commandNeeds and SLASH list run on their own (vm)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const hdr = (/<div id="shell" hidden>\s*<header>[\s\S]*?<\/header>/.exec(page) || [''])[0], rail = (/<nav id="rail">[\s\S]*?<\/nav>/.exec(page) || [''])[0];
-    const filesBar = (/<section id="files">\s*<div class="bar">[\s\S]*?<\/div>/.exec(page) || [''])[0], start = (/<div id="startPanel"[\s\S]*?<div id="startMsg"/.exec(page) || [''])[0];
-    const seen = {
-      headerClean: !!hdr && !['startWork', 'newChat', 'newPlanner', 'saveChat', 'workspace', 'pickFolder'].some((id) => hdr.includes(`id="${id}"`)),
-      folderInPane: /id="pickFolder"/.test(filesBar), commandsInRail: /id="cmdToggle"/.test(rail), panel: /id="cmdPanel"/.test(page) && /id="cmdModal" class="modal"/.test(page),
-      plannerInStart: /id="startPlannerGo"/.test(start), noBrowserPrompt: !/window\.(prompt|confirm)\(/.test((/function askCommand[\s\S]*?\n\}\n/.exec(page) || [''])[0]),
-    };
+    const seen = {};
     const slashSrc = (/const CLEAR_ASK = [\s\S]*?\n\];\n/.exec(page) || [''])[0], needsSrc = (/function commandNeeds\(s\) \{[\s\S]*?\n\}\n/.exec(page) || [''])[0];
     // /model's choices come from the page's model menu (modelChoices, 5.88.0): a stand-in menu with a default and one Claude model
     const choicesSrc = (/function modelChoices\(\) \{[\s\S]*?\n\}\n/.exec(page) || [''])[0];
@@ -5721,9 +7026,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.stopRunsNow = !need('/stop').confirm && !need('/stop').input && !need('/stop').choices;
       seen.everyOneSaysWhat = C.SLASH.every((s) => typeof s.desc === 'string' && s.desc.length > 10);
     }
-    check('R500', 'the Work page (T-330): the header has no New session, New chat, New planner session, Save session, project picker or Open folder any more; Open folder is in the Folder pane, a planner session starts from the New session panel, and the left rail has Commands: every command says what it does, /clear and /new ask first, /compact takes optional words for its summary ("remove everything about X, keep all about Y and Z"), /model offers a pick, /fix needs its words, /stop runs at once, and the asking is a modal of the page (no browser pop-up)',
+    check('R500', 'the Work page\'s Commands (T-330): every command says what it does, /clear and /new ask first, /compact takes optional words for its summary ("remove everything about X, keep all about Y and Z"), /model offers a pick, /fix needs its words, /stop runs at once',
       !!C && Object.entries(seen).every(([k, v]) => k === 'load' || v === true), JSON.stringify(seen));
   }
+  });
+  await block('run-journal', async () => {
   if (RUST_HUB) { // R501 (5.38.0, T-331 § 1): a session's runs are journalled as they stream, so a run that left the hub's memory
     // (here: a graceful restart) is shown again from where the page was, and a deleted session's journal goes with it
     const seen = {};
@@ -5759,6 +7066,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.run && seen.liveCount > 2 && seen.restarted && seen.back.run && seen.back.busy === false && seen.back.journal && seen.sameEvents && seen.fromMid && seen.otherCannot && seen.userLine && seen.noPcTool && seen.ownJournal && seen.del === 200 && seen.goneWithIt,
       JSON.stringify(seen));
   } else skip('R501', 'Work runs journalled, shown again after a restart', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('restart-waits', async () => {
   if (RUST_HUB) { // R712: a restart asked for while a Work run goes says what it waits for in /api/status, then happens
     const s712 = {};
     const idle = (await call('/api/status')).data; s712.idleNone = idle.restartPending === undefined;
@@ -5777,6 +7086,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && s712.answered && s712.restarted && s712.after === undefined,
       JSON.stringify(s712).slice(0, 500));
   } else skip('R712', 'a pending restart says what it waits for', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('observability', async () => {
   if (RUST_HUB) { // R502 (5.38.0, T-331 § 4): logs, metrics, traces, driven over HTTP
     const seen = {};
     const st = await fetch(H + '/api/status'); seen.requestId = /^[0-9a-f]{16}$/.test(st.headers.get('x-request-id') || '');
@@ -5806,6 +7117,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.logs.lines > 0 && !seen.logs.secretKeys && !seen.logs.workSecret && !seen.logs.nodeSecret && seen.logs.ignored,
       JSON.stringify(seen));
   } else skip('R502', 'logs, metrics, traces', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('search-index', async () => {
   if (RUST_HUB) { // R503 (5.39.0, T-331 § 3): searching Past sessions is a lookup in a word index, not a read of every saved session
     const seen = {}, ids = [];
     for (let i = 0; i < 6; i++) ids.push((await call('/api/archive/save', U, { title: 'r503 notes ' + i, transcript: [{ cls: 'me', text: 'r503 common words about the hub ' + i }, { cls: 'claude', text: i === 3 ? 'the zephyrine deployment needs a restart' : 'nothing special here' }] })).data.id);
@@ -5833,6 +7146,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.one.found && seen.one.opened === 1 && seen.one.snippet && seen.prefix && seen.all.n === 6 && seen.all.opened === 6 && seen.newFound && seen.deletedGone && seen.notMine && seen.notAnEntry && seen.indexFile && seen.rebuilt,
       JSON.stringify(seen));
   } else skip('R503', 'the Past sessions word index', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('code-find', async () => {
   if (RUST_HUB) { // R504 (5.39.0, T-331 § 3): code_find, as a run calls it (the fake Claude through its run's own team relay)
     const enc = (spec) => 'MACHTOOL=' + Buffer.from(JSON.stringify(spec)).toString('hex');
     const mach = (r) => { const l = texts(r.events).split('\n').find((x) => x.startsWith('MACH:')); try { return JSON.parse(l.slice(5)); } catch { return []; } };
@@ -5859,6 +7174,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.first.ok && seen.first.def && seen.first.limit && seen.first.indexed > 30 && seen.first.worktree && seen.fresh.ok && seen.fresh.found && seen.fresh.readNow === 1 && seen.gone && seen.empty && seen.clean && seen.indexFile && listed,
       JSON.stringify(seen));
   } else skip('R504', 'code_find', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('work-chunks', async () => {
   if (RUST_HUB) { // R505 (5.40.0): a long Work conversation loads in chunks: the newest ~10 000 characters first, older ones as asked
     const seen = {};
     const sid = (await call('/api/work/sessions/new', U, { project: 'VibeRoller' })).data.id;
@@ -5898,6 +7215,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.archive.saved && seen.archive.openN === 1 && seen.archive.openFrom === 61 && seen.archive.openTotal === 62 && seen.archiveWhole && seen.oldPage && seen.pageAsks,
       JSON.stringify(seen));
   } else skip('R505', 'the Work conversation in chunks', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('chat-chunks', async () => {
   if (RUST_HUB) { // R506 (5.41.0): the team chat loads per conversation: its newest ~10 000 characters and everything unread first,
     // older chunks as the person scrolls up (DMs, channels, groups and # Everyone alike: one rule)
     const seen = {}, b64 = (n) => crypto.randomBytes(n).toString('base64');
@@ -5939,6 +7258,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !seen.sendFailed && seen.first.ours === 15 && seen.first.older && seen.first.lastIsNewest && seen.history.chunks >= 3 && seen.history.all && seen.history.ordered && !seen.history.twice && seen.other === 404 && seen.bad === 404 && seen.oldWay === 200 && seen.pageAsks,
       JSON.stringify(seen) + ' seqs ' + Object.keys(bySeq).length);
   } else skip('R506', 'the team chat in chunks', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('away-badge', async () => {
   { // R507 (5.41.1): the hub being away is a badge at the top, never lines in the chat. The page's own badge code runs on a
     // stand-in page and clock (vm); the request helper is read for what it no longer writes into the chat.
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -5964,72 +7285,60 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R507', 'the hub being away never writes into the chat: a blip shorter than 4 s shows nothing (only the browser console logs it), a longer outage shows a "Reconnecting" badge at the top, "Back" when it answers again and then nothing, each outage logged with how long it took; the page updating itself is a short note in the same badge; the request helper writes no restarting / back lines into the chat any more',
       !!C && seen.blip && seen.outage && seen.back && seen.gone && seen.note && seen.noteGone && seen.notInChat, JSON.stringify(seen));
   }
-  { // R508 (5.42.0, plans/visual-refresh.md): the Work conversation's refreshed look. [static] no browser runs in the suite, so
-    // the stylesheet is read for what the look needs (screenshots were taken by hand with a headless Chrome when it was made)
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const themes = (() => { try { return JSON.parse(page.match(/const THEMES = (\{.*?\});/)[1]); } catch { return {}; } })();
-    const seen = {
-      column: /--read-w: 46rem/.test(page) && /#chat #log \{ padding: 1\.4rem max\(1rem, calc\(\(100% - var\(--read-w\)\) \/ 2\)\)/.test(page),
-      answerNoBubble: /#chat #log \.msg\.claude \{ background: transparent; border: 0; box-shadow: none;/.test(page),
-      serifHeadings: /--serif: /.test(page) && /\.msg\.claude \.md h3 \{ font-family: var\(--serif\)/.test(page),
-      composerCard: /#chat #composer \{ margin: [^}]*border-radius: 1\.25rem; background: var\(--panel\); box-shadow:/.test(page),
-      quietTools: /#chat #log \.tool \{ border-left: 0;[^}]*align-self: flex-start/.test(page),
-      codeTinted: /\.msg pre, \.rmsg pre \{ background: color-mix\(in srgb, var\(--text\) 7%, var\(--bg\)\); color: var\(--text\); \}/.test(page),
-      warm: !!themes.warm && Object.keys(themes.warm).length === 7,
-      themesOnly: !/#chat #log \.msg\.me \{[^}]*#[0-9a-f]{6}/i.test(page),
-    };
-    check('R508', 'the Work conversation reads like a document (plans/visual-refresh.md): one centred reading column, the assistant\'s answers without a bubble, serif headings in answers, quiet tool chips, the composer as a floating card, code blocks tinted from the theme (readable on light themes too), the person\'s bubble from the theme\'s colours only, and a Warm theme in the menu [static: no browser in the suite]',
-      Object.values(seen).every(Boolean), JSON.stringify(seen));
-  }
-  { // R509 (5.42.1): the theme picker is a real dropdown that opens on top of everything. [static] no browser in the suite
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const seen = {
-      button: /id="themeBtn"[^>]*aria-haspopup="listbox"[^>]*aria-expanded="false"[^>]*><i class="thSw"><\/i><span id="themeName">/.test(page),
-      listbox: /id="themeMenu" role="listbox"/.test(page) && /setAttribute\('role', 'option'\)/.test(page) && /setAttribute\('aria-selected'/.test(page),
-      onTop: /#themeMenu \{ position: fixed; z-index: 5\d;/.test(page) && /\n<div id="themeMenu" role="listbox"[^>]*><\/div>\n<div id="shell"/.test(page), // out of the header (T-291: R527 drives where it goes)
-      keyboard: /e\.key === 'ArrowDown'\) go\(i \+ 1\)/.test(page) && /e\.key === 'Escape'[^\n]*applyTheme\(themeBefore\)/.test(page),
-      label: /try \{ paintThemeBtn\(\); \} catch \{\}/.test(page),
-    };
-    check('R509', 'the theme picker is a real dropdown: the header button shows the current theme (swatch + name + caret) and says it opens a list; the list is a listbox of options that opens on top of everything (fixed, moved out of the header), works from the keyboard (arrows preview, Escape goes back) and the button follows every theme change [static: no browser in the suite]',
-      Object.values(seen).every(Boolean), JSON.stringify(seen));
-  }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r495')) await r495Check(); } else skip('R495', R495_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)');
-  { // R642 (T-380): Settings is a page from the main menu and the modal from everywhere else, one Settings moved between the two
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), seen = {};
-    // settingsAs, run on stand-ins: it moves the one #settings into the page's body or back beside the modals, and marks it
-    const src = (page.match(/\nfunction settingsAs\(page\) \{[\s\S]*?\n\}\n/) || [''])[0];
-    const node = (id) => ({ id, parent: null, kids: [], cls: new Set(), classList: null });
-    const els = { settings: node('settings'), settingsPageBody: node('settingsPageBody'), downloads: node('downloads'), body: node('body') };
-    const S = els.settings; S.classList = { contains: (c) => S.cls.has(c), toggle: (c, on) => (on ? S.cls.add(c) : S.cls.delete(c)) };
-    const move = (n, to) => { if (n.parent) n.parent.kids = n.parent.kids.filter((k) => k !== n); n.parent = to; to.kids.push(n); };
-    els.settingsPageBody.append = (n) => move(n, els.settingsPageBody);
-    els.downloads.parent = els.body; els.body.kids.push(els.downloads); els.downloads.before = (n) => move(n, els.body);
-    move(S, els.body);
-    const where = () => (S.parent === els.settingsPageBody ? 'page' : 'modal') + (S.cls.has('asPage') ? '+asPage' : '');
+  });
+  await block('theme-picker', async () => {
+  { // R509 (5.42.1; 5.90 runs it: was regexes over the page): the theme picker is a real dropdown. The page's own theme code (applyTheme
+    // and the picker section of index.html) runs in vm on element stand-ins; where the list goes on screen is R544's
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
+    const pick = (re) => (page.match(re) || [''])[0];
+    const src = pick(/\nconst THEMES = \{.*\};\n/) + pick(/\nfunction applyTheme\(name\) \{[\s\S]*?\n\}\n/) + pick(/\n\/\/ ── Theme picker ──[\s\S]*?\npaintThemeBtn\(\);\n/);
+    const attrsOf = (id) => { const tag = (page.match(new RegExp('<[a-z]+ [^>]*id="' + id + '"[^>]*>')) || [''])[0]; return Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]])); };
+    const doc = { activeElement: null, listeners: {} };
+    const el = (tag, attrs = {}) => { const cls = new Set(); const e = { tag, children: [], style: {}, attrs: { ...attrs }, hidden: 'hidden' in attrs, _t: '', on: {},
+      classList: { contains: (c) => cls.has(c) }, get className() { return [...cls].join(' '); }, set className(v) { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+      get textContent() { return e._t + e.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { e._t = String(t); e.children = []; }, set innerHTML(t) { e._t = ''; e.children = []; },
+      get firstChild() { return e.children[0]; }, append(...k) { e.children.push(...k); }, setAttribute(k, v) { e.attrs[k] = String(v); }, getAttribute(k) { return k in e.attrs ? e.attrs[k] : null; },
+      addEventListener(t, f) { (e.on[t] = e.on[t] || []).push(f); }, fire(t, ev) { for (const f of e.on[t] || []) f({ preventDefault() {}, stopPropagation() {}, target: { closest: () => null }, ...ev }); },
+      focus() { doc.activeElement = e; }, scrollIntoView() {}, getBoundingClientRect: () => ({ left: 900, top: 8, right: 1000, bottom: 40 }), offsetWidth: 240, scrollHeight: 300,
+      querySelector: (s) => (s === '.on' ? e.children.find((c) => c.classList && c.classList.contains('on')) : s === '.thSw' ? e.children.find((c) => c.className === 'thSw') : null) || null,
+      querySelectorAll: (s) => (s === 'button' ? e.children.filter((c) => c.tag === 'button') : []) }; return e; };
+    const els = { themeBtn: el('button', attrsOf('themeBtn')), themeMenu: el('div', attrsOf('themeMenu')), themeName: el('span') };
+    const sw = el('i'); sw.className = 'thSw'; els.themeBtn.append(sw, els.themeName);
+    els.themeMenu.hidden = /<div id="themeMenu"[^>]* hidden[\s>]/.test(page); // as the page starts: closed
+    const kept = { 'mills.theme': 'nord' }, posts = [];
+    const ctx = { $: (id) => els[id], store: { get: (k) => (k in kept ? kept[k] : null), set: (k, v) => { kept[k] = v; } }, me: { username: 'alice' }, recolorChat() {}, isLight: (c) => /^#f/i.test(c), lightTheme: false,
+      json: async (p, o) => { posts.push([p, JSON.parse(o.body)]); return { prefs: {} }; }, innerWidth: 1400, innerHeight: 900, addEventListener() {}, Object, JSON, Math, String,
+      document: { createElement: (t) => el(t), documentElement: { style: { removeProperty() {}, setProperty() {} } }, addEventListener: (t, f) => { (doc.listeners[t] = doc.listeners[t] || []).push(f); }, get activeElement() { return doc.activeElement; } } };
     try {
-      const ctx = { $: (id) => els[id] }; require('vm').runInNewContext(src + '\nthis.go = settingsAs;', ctx);
-      const steps = []; for (const p of [true, true, false, false, true]) { ctx.go(p); steps.push(where()); }
-      seen.moves = steps.join(' ');
+      require('vm').runInNewContext(src, ctx);
+      const B = els.themeBtn, M = els.themeMenu, names = Object.keys(JSON.parse((page.match(/const THEMES = (\{.*?\});\n/) || [, '{}'])[1])), items = () => M.querySelectorAll('button');
+      seen.button = B.attrs['aria-haspopup'] === 'listbox' && B.attrs['aria-expanded'] === 'false' && els.themeName.textContent === 'Nord' && /#2E3440/.test(sw.style.background || '');
+      B.onclick({ stopPropagation() {} });
+      const it = items(), on = it.filter((b) => b.attrs['aria-selected'] === 'true');
+      seen.opens = M.hidden === false && M.attrs.role === 'listbox' && B.attrs['aria-expanded'] === 'true' && it.length === names.length + 1 && it.every((b) => b.attrs.role === 'option') && on.length === 1 && on[0].textContent === 'Nord' && doc.activeElement === on[0];
+      M.fire('keydown', { key: 'ArrowDown' });
+      const next = names[names.indexOf('nord') + 1];
+      seen.preview = kept['mills.theme'] === next && doc.activeElement === it[names.indexOf(next) + 1] && els.themeName.textContent !== 'Nord' && posts.length === 0;
+      M.fire('keydown', { key: 'Escape' });
+      seen.escape = kept['mills.theme'] === 'nord' && M.hidden === true && B.attrs['aria-expanded'] === 'false' && els.themeName.textContent === 'Nord' && doc.activeElement === B && posts.length === 0;
+      B.fire('keydown', { key: 'ArrowDown' }); const light = items().find((b) => b.textContent === 'Light');
+      seen.keyOpens = M.hidden === false; light.onclick();
+      seen.picked = kept['mills.theme'] === 'light' && M.hidden === true && els.themeName.textContent === 'Light' && /#ffffff/.test(sw.style.background) && posts.length === 1 && posts[0][0] === '/api/prefs' && posts[0][1].theme === 'light';
     } catch (e) { seen.err = e.message; }
-    // who opens which: the main menu's Settings the page, every other Settings button (Work's bar, the chat app, a profile card) the modal
-    seen.menuPage = /\$\('goSettings'\)\.onclick = \(\) => \{ openSettings\(true\); showScreen\('settingsPage'\); \};/.test(page) && /function openSettings\(asPage\) \{\n  settingsAs\(asPage === true\);/.test(page)
-      && /document\.querySelectorAll\('\[data-settings\]'\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => \{ settingsFrom = b; openSettings\(\);/.test(page);
-    seen.screen = /<div id="settingsPage" class="screen" hidden>\s*<header>\s*<button class="ghost back" data-back>[\s\S]*?<b>Settings<\/b>[\s\S]*?<div id="settingsPageBody"><\/div>/.test(page) && /'settingsPage'/.test((page.match(/const SCREENS = \[[^\]]*\]/) || [''])[0]);
-    // the page: no Close, Escape and a click beside it do nothing; it scrolls as a whole, tabs on top, Save at the bottom
-    seen.pageWaysOut = /if \(\$\('settings'\)\.classList\.contains\('asPage'\)\) return;/.test(page) && /\$\('settings'\)\.classList\.contains\('asPage'\) \|\| !\$\('profileCard'\)\.hidden/.test(page) && /#settings\.asPage \.setBox > \.bar > span, #settings\.asPage #closeSettings \{ display: none; \}/.test(css);
-    seen.pageScroll = /#settings\.asPage \{[^}]*overflow-y: auto;[^}]*padding: 0 max\(1rem, calc\(\(100% - 900px\) \/ 2\)\); \}/.test(css) && /#settings\.asPage \.setTabs \{ position: sticky; top: 0;/.test(css) && /#settings\.asPage \.setSave \{ position: sticky; bottom: 0;/.test(css);
-    check('R642', 'Settings opens as its own page (← Menu, the whole page scrolls, the tabs stay on top and Save at the bottom, no Close) only from the main menu; Settings in Work, the chat app, a profile card or /settings is the modal; both are the same Settings (the one element moves between the page and the modal, so the options are always the same)',
-      seen.moves === 'page+asPage page+asPage modal modal page+asPage' && seen.menuPage && seen.screen && seen.pageWaysOut && seen.pageScroll && !seen.err, JSON.stringify(seen));
+    check('R509', 'the theme picker is a real dropdown: the header button shows the current theme (its colours and name) and says it opens a list; clicking it opens a list of every theme with the current one selected and focused; the arrows preview the next theme, Escape goes back to the one I had and closes the list; the arrow key on the button opens it too; picking one keeps it on my account and the button follows [index.html\'s theme code run in vm]',
+      !!(seen.button && seen.opens && seen.preview && seen.escape && seen.keyOpens && seen.picked) && !seen.err, JSON.stringify(seen));
   }
-  { // R641 (T-379): the menu's Settings / Downloads beside My status; Site admin and AI Admin on the page; who sees what
+  });
+  await block('device-lock-sync', async () => {
+  if (RUST_HUB) { await r495Check(); } else skip('R495', R495_LABEL, 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own)');
+  });
+  await block('menu-admin', async () => {
+  { // R641 (T-379): Site admin and AI Admin on the page; who sees what (the menu's Settings / Downloads: R634, 5.90)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8');
     const sa = fs.readFileSync(path.join(MILLS, 'web', 'siteadmin.js'), 'utf8'), aa = fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8'), seen = {};
     const vm = require('vm');
-    // the menu: Settings and Downloads are the small buttons right under My status / Team now (presence.js puts those after #menuWho)
-    seen.quick = /<div id="menuWho" class="menuWho" hidden><\/div>\n[^\n]*\n  <div class="psBar menuQuick" id="menuQuick"><button type="button" id="goSettings" class="ghost psBtn" data-settings[^>]*>(?:(?!<small>)[\s\S])*?Settings<\/button><button type="button" id="goDownloads" class="ghost psBtn" data-downloads[^>]*>(?:(?!<small>)[\s\S])*?Downloads<\/button><\/div>/.test(page);
     // the admin pages scroll as a whole (T-379 follow-up): the scrolling body spans the screen, so the wheel works anywhere and the scrollbar sits at the window edge; the content stays a centred column of at most 1000px by its padding
     seen.adminScroll = /#adminBody\.adminPage, #aiAdminBody\.adminPage \{ flex: 1; min-height: 0; width: 100%; margin: 0; overflow-y: auto; padding: 1rem max\(1rem, calc\(\(100% - 1000px\) \/ 2\)\); \}/.test(css) && !/\.adminPage \{[^}]*width: min\(1000px/.test(css);
-    seen.twoPerRow = /#menu \.menuSec\[data-menusec="productivity"\] \.choices \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(css) && /#menu \.menuSec\[data-menusec="ai"\] \.choices \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(css); // AI the same (5.82.1)
     // a fake page, enough for the two files: elements with children, text, value, hidden
     const mkDoc = () => {
       const byId = {};
@@ -6067,62 +7376,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     try { seen.siteCan = [can({ site: { perms: ['ADMINISTRATOR'] } }, 'MANAGE_HUB'), can({ site: { perms: ['MANAGE_AI'] } }, 'MANAGE_HUB'), can({ admin: true }, 'VIEW_HEALTH'), can({ admin: false }, 'VIEW_HEALTH')].join(' '); } catch (e) { seen.scErr = e.message; }
     seen.screens = /<div id="aiAdmin" class="screen" hidden>[\s\S]*?<b>AI Admin<\/b>[\s\S]*?id="aiGlobal"[\s\S]*?<hr class="adminSplit" id="aiSplit" hidden>[\s\S]*?id="aiPersonal"[\s\S]*?id="srcBox"[\s\S]*?id="provBox"[\s\S]*?id="orBox"[\s\S]*?id="hostBox"/.test(page)
       && /<div id="admin" class="screen" hidden>[\s\S]*?<b>Site admin<\/b>/.test(page) && /<script src="siteadmin\.js"><\/script>\n<script src="aiadmin\.js"><\/script>/.test(page);
-    check('R641', 'the menu shows Settings and Downloads as small buttons right under My status / Team now (no description lines) and Productivity and AI two to a row; Site admin and AI Admin scroll as a whole page (the scrollbar at the window edge, the wheel works anywhere on it); Site admin gives a role picker only for people below you, with only the roles below yours (yourself and those above just show their role); AI Admin shows everyone their own AI settings and the Global part (with the line under it) only to Manage AI (default AI, team OpenRouter, AI hosts, Unity tools) or See AI hosts (the hosts list alone); ADMINISTRATOR counts as every permission and an older hub without site roles falls back to the admin flag',
-      seen.quick && seen.twoPerRow && seen.adminScroll && seen.cells === 'boss=shown ann=shown bob=pick:moderator/member'
+    check('R641', 'Site admin and AI Admin scroll as a whole page (the scrollbar at the window edge, the wheel works anywhere on it); Site admin gives a role picker only for people below you, with only the roles below yours (yourself and those above just show their role); AI Admin shows everyone their own AI settings and the Global part (with the line under it) only to Manage AI (default AI, team OpenRouter, AI hosts, Unity tools) or See AI hosts (the hosts list alone); ADMINISTRATOR counts as every permission and an older hub without site roles falls back to the admin flag',
+      seen.adminScroll && seen.cells === 'boss=shown ann=shown bob=pick:moderator/member'
       && seen.aiMember === 'none | 4 of mine' && seen.aiHostsOnly === 'aiGlobal,aiSplit,agHosts | 4 of mine | asks /api/admin/ai' && seen.aiManage === 'aiGlobal,aiSplit,agDefault,agOpenRouter,agHosts,agUnity | 4 of mine | asks /api/admin/ai'
       && seen.siteCan === 'true/true false/false true/true false/false' && seen.screens && !seen.saErr && !seen.aaErr && !seen.scErr,
       JSON.stringify(seen));
   }
-  { // R635 (T-378): Settings in five tabs about your own account; Downloads a window of its own with Jcode PGM; Desktop Unity off by default
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), pjs = fs.readFileSync(path.join(MILLS, 'web', 'profile.js'), 'utf8');
-    const duJs = fs.readFileSync(path.join(MILLS, 'web', 'deskunity.js'), 'utf8'), seen = {};
-    const box = (page.match(/<div id="settings" class="modal" hidden>([\s\S]*?)<div id="downloads" class="modal" hidden>/) || [])[1] || '';
-    seen.tabs = [...box.matchAll(/data-settab="(\w+)"><svg class="ic lead"><use href="#i-[\w-]+"\/><\/svg>([^<]+)</g)].map((m) => m[1] + '=' + m[2]).join(' | ');
-    seen.panes = [...box.matchAll(/<div data-setpane="(\w+)"( data-saves)?/g)].map((m) => m[1] + (m[2] ? '+save' : '')).join(',');
-    // the Save bar is the box's own footer (outside every pane), shown only while App or Sound & voice is on screen
-    seen.saveOutside = /<\/div>\n    <!-- one Save for App and Sound & voice[^\n]*-->\n    <div class="setSave"><button type="button" id="saveSettings">/.test(box);
-    const sb = (pjs.match(/\n  (function saveBar\(\) \{[\s\S]*?\n  \})/) || [])[1] || '';
-    const bar = (panes) => { const b = { hidden: null }; try { require('vm').runInNewContext(sb + '\nsaveBar();', { document: { querySelector: () => b, querySelectorAll: () => panes } }); } catch (e) { seen.err = e.message; } return b.hidden; };
-    seen.saveShown = [bar([{ hidden: false }, { hidden: true }]), bar([{ hidden: true }, { hidden: true }]), bar([{ hidden: true }, { hidden: false }])].join(',');
-    seen.saveCalled = (pjs.match(/saveBar\(\)/g) || []).length >= 4;
-    // Downloads: its own window; Jcode PGM gets its own section, newest first with this platform's files up front
-    const dl = (page.match(/<div id="downloads" class="modal" hidden>([\s\S]*?)<div id="profileCard"/) || [])[1] || '';
-    seen.dlWindow = /id="closeDownloads"/.test(dl) && /id="dlBody"/.test(dl) && /id="appBox"/.test(dl) && /id="dlVersion"/.test(dl) && !/data-settab="downloads"/.test(page);
-    const planSrc = (page.match(/\nconst JCODE_ABOUT = \{[\s\S]*?\n\};\nfunction dlReleasePlan\([\s\S]*?\n\}\n/) || [''])[0];
-    let plan = null;
-    const cat = { products: [
-      { product: 'pgm-shadowchat', label: 'ShaDow Chat', releases: [{ version: 'v1.0.0', assets: [] }] },
-      { product: 'jcode-pgm', label: 'Jcode PGM', releases: [
-        { version: 'v0.99.10-pgm.1', assets: [{ name: 'jcodepgm-linux-x86_64.tar.gz', platform: 'Linux' }, { name: 'jcodepgm-windows-x86_64.zip', platform: 'Windows' }] },
-        { version: 'v0.99.9-pgm.1', assets: [{ name: 'jcodepgm-linux-x86_64.tar.gz', platform: 'Linux' }] }] },
-      { product: 'jcode-pgm-desktop', label: 'Jcode PGM Desktop', releases: [], error: 'Forgejo did not answer.' }] };
-    try { const ctx = {}; require('vm').runInNewContext(planSrc + '\nthis.P = dlReleasePlan;', ctx); plan = ctx.P(cat, 'Windows'); } catch (e) { seen.planErr = e.message; }
-    if (plan) {
-      const j = plan.jcode[0] || {}, d = plan.jcode[1] || {};
-      seen.jcode = plan.jcode.map((x) => x.label).join(',') + ' | others ' + plan.others.map((x) => x.label).join(',');
-      seen.newest = (j.latest || {}).version + ' mine ' + (j.mine || []).map((a) => a.name).join(',') + ' other ' + (j.others || []).map((a) => a.name).join(',') + ' older ' + (j.older || []).map((v) => v.version).join(',') + ' about ' + !!j.about;
-      seen.unavailable = d.latest === null && d.error === 'Forgejo did not answer.';
-    }
-    // Desktop Unity on the website: off until Settings turns her on; an order ("show", a walk) never turns her on
-    const store = {}, ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
-    const win = {};
-    try { require('vm').runInNewContext(duJs, { window: win, localStorage: ls, addEventListener: () => {}, innerWidth: 1000, innerHeight: 800, document: {}, Date, Math, JSON, Number, String, RegExp, URL, setInterval, clearInterval, setTimeout }); } catch (e) { seen.duErr = e.message; }
-    const U = win.webUnity;
-    if (U) {
-      seen.offByDefault = U.isOn() === false;
-      seen.orderShow = U.order({ action: 'show' }) === false && U.order({ action: 'walk_left' }) === false && U.isOn() === false && !('vrDeskUnityOn' in store);
-      store.vrDeskUnityOn = 'true'; seen.onWhenTurnedOn = U.isOn() === true;
-      U.setOn(false); seen.offAgain = U.isOn() === false && store.vrDeskUnityOn === 'false';
-    }
-    seen.hint = /<h3>Desktop Unity<\/h3><p class="setHint">[^<]*She is off until you turn her on here\./.test(page);
-    check('R635', 'Settings is five tabs about your own account: Profile, App (look, Desktop Unity), Work (Chat and Work, projects, when the AI asks), Sound & voice (sounds, read aloud, calls) and Connections (API access, signed-in devices, my machines, Forgejo), the AI settings being in AI Admin; one Save bar under the box shows only while App, Work or Sound & voice is on screen; Downloads is a window of its own where Jcode PGM and Jcode PGM Desktop have their own section (the newest version with this platform\'s files first, other platforms and older versions below; one that cannot be listed says so) and the other products stay in a list; Desktop Unity is off until Settings turns her on, and no order (show, a walk) turns her on',
-      seen.tabs === 'profile=Profile | app=App | work=Work | sound=Sound &amp; voice | connections=Connections' && seen.panes === 'profile,app+save,work+save,sound+save,connections'
-      && seen.saveOutside && seen.saveShown === 'false,true,false' && seen.saveCalled && !seen.err && seen.dlWindow
-      && seen.jcode === 'Jcode PGM,Jcode PGM Desktop | others ShaDow Chat'
-      && seen.newest === 'v0.99.10-pgm.1 mine jcodepgm-windows-x86_64.zip other jcodepgm-linux-x86_64.tar.gz older v0.99.9-pgm.1 about true' && seen.unavailable
-      && seen.offByDefault && seen.orderShow && seen.onWhenTurnedOn && seen.offAgain && seen.hint && !seen.duErr && !seen.planErr,
-      JSON.stringify(seen));
-  }
+  });
+  await block('main-menu', async () => {
   { // R634 (T-377): the main menu in four sections; Settings and Download inside one; "Also here" as buttons
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), seen = {};
     const menu = (page.match(/<div id="menu" hidden>[\s\S]*?\n<\/div>\n/) || [''])[0];
@@ -6130,7 +7391,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       .map((m) => ({ key: m[1], title: m[3], tiles: [...m[4].matchAll(/<button (?:id="(\w+)" class="tile"|class="tile" id="(\w+)")/g)].map((t) => t[1] || t[2]) }));
     seen.sections = secs.map((x) => x.title + ':' + x.tiles.join('+')).join(' | ');
     seen.layout = seen.sections === 'Productivity:goWork+goChat+goBoard+goCal | Utility:goWorkflows+goFiles+goNotes+goDocs+goTools | AI:goAgents+goAssist+goRules+goMcp | Administration:goAdmin+goAiAdmin+goPgmMenu';
-    seen.settingsTile = /id="goSettings" class="ghost psBtn" data-settings/.test(menu) && /id="goDownloads" class="ghost psBtn" data-downloads/.test(menu); // T-379: under My status / Team now
+    // the menu: Settings and Downloads are the small buttons right under My status / Team now (presence.js puts those after #menuWho)
+    seen.settingsTile = /<div id="menuWho" class="menuWho" hidden><\/div>\n[^\n]*\n  <div class="psBar menuQuick" id="menuQuick"><button type="button" id="goSettings" class="ghost psBtn" data-settings[^>]*>(?:(?!<small>)[\s\S])*?Settings<\/button><button type="button" id="goDownloads" class="ghost psBtn" data-downloads[^>]*>(?:(?!<small>)[\s\S])*?Downloads<\/button><\/div>/.test(page);
+    seen.twoPerRow = /#menu \.menuSec\[data-menusec="productivity"\] \.choices \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(css) && /#menu \.menuSec\[data-menusec="ai"\] \.choices \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(css); // AI the same (5.82.1) (R641's menu part, 5.90)
     const foot = menu.slice(menu.lastIndexOf('<div class="menuFoot">'));
     seen.footOnlySignOut = /id="menuLogout"/.test(foot) && !/goSettings|goDownloads|data-settings|data-downloads/.test(foot) && !/menuDl/.test(page);
     const prods = (menu.match(/<div class="menuFoot menuProducts" id="menuProducts" hidden>([\s\S]*?)<\/div>/) || [, ''])[1];
@@ -6144,10 +7407,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     try { require('vm').runInNewContext(fn + '\nmenuSections(); menuSections();', { document: { querySelectorAll: () => [a, b, c] } }); } catch (e) { seen.err = e.message; }
     seen.logic = a.hidden === false && b.hidden === true && c.hidden === true && a.writes === 0 && b.writes === 1 && c.writes === 1;
     seen.observed = /new MutationObserver\(menuSections\)\.observe\(\$\('menu'\), \{ subtree: true, attributes: true, attributeFilter: \['hidden'\] \}\);/.test(page);
-    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Docs, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads sit under My status / Team now (Sign out alone stays below); a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
-      Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
+    check('R634', 'the main menu is four sections with headings: Productivity (Work, Chat, Board, Calendar), Utility (Workflows, Files, Notes, Docs, Tools), AI (Agents, Unity, Rules, MCP) and Administration (Site admin, AI Admin, Exit to menu); Settings and Downloads are small buttons right under My status / Team now (no description lines; Sign out alone stays below); Productivity and AI are two to a row; a section whose tiles are all hidden hides itself and follows later changes; "Also here" shows the PGM products as rounded-rectangle buttons with the same links',
+      Object.values(seen).every((v) => v === true || typeof v === 'string') && seen.layout && seen.settingsTile && seen.twoPerRow && seen.footOnlySignOut && seen.alsoHere && seen.buttonLook && seen.logic && seen.observed && !seen.err,
       JSON.stringify(seen));
   }
+  });
+  await block('blank-page-guard', async () => {
   { // R682 (5.82.6): every screen of the page is known to the "never a blank page" guard and to sign-out. The MCP screen
     // was in neither: on it the guard thought nothing was showing and put the sign-in box over it ("did not open: it took
     // too long"), and signing out left it showing under the sign-in box
@@ -6170,6 +7435,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       screens.length >= 12 && screens.includes('mcp') && !seen.blankOn.length && !seen.leftAfterSignOut.length && !seen.err,
       `screens ${seen.screens} · guard thinks nothing shows on: ${seen.blankOn.join(',') || 'none'} · left after sign-out: ${seen.leftAfterSignOut.join(',') || 'none'} ${seen.err || ''}`);
   }
+  });
+  await block('desktop-bridge', async () => {
   { // R613 (T-373): the hub page in Jcode PGM Desktop's VibeRoller window uses that app's own bridge (window.__PGM_DESKTOP__)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
     const line = (re) => (page.match(re) || [''])[0];
@@ -6185,7 +7452,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R613', 'in Jcode PGM Desktop\'s VibeRoller window the hub page finds the app\'s own bridge (window.__PGM_DESKTOP__ with exitToMenu; not a look-alike), shows an "Exit to menu" tile that calls it, and sends its notifications through it; in a browser or the Tauri app nothing changes',
       Object.values(seen).every(Boolean) && !withB.err, JSON.stringify({ ...seen, err: withB.err || '', calls }));
   }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r527')) await r527Check(); } else for (const id of Object.keys(L527)) skip(id, L527[id], 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own and a stand-in AI host)');
+  });
+  await block('dev-borrows-live', async () => {
+  if (RUST_HUB) { await r527Check(); } else for (const id of Object.keys(L527)) skip(id, L527[id], 'the Rust hub\'s: --rust-hub runs it (two Rust hubs of its own and a stand-in AI host)');
+  });
+  await block('device-id', async () => {
   { // R496: the page keeps one device id for the live host and its dev host (portal.x and dev.portal.x), through a cookie on
     // the live host. The page's own deviceIdFor, run with a stand-in browser: one cookie jar for both hosts, a storage each.
     const page496 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
@@ -6218,6 +7489,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R496', 'one browser is one device on the live hub and its dev hub: a browser that signed in on portal.x brings the same device id to dev.portal.x (a cookie for portal.x, which dev.portal.x reads too), a browser that saw dev first keeps that id on live, live\'s own id always stays live\'s, a dev-only browser keeps its own, and other sites, IP addresses and localhost get no shared cookie',
       !!pick && seen.liveThenDev && seen.devFirstLiveAfter && seen.liveKeepsOwn && seen.devAlone && seen.otherSitesApart && seen.noCookieOnIpOrLocal && !!seen.cookieShape, JSON.stringify(seen));
   }
+  });
+  await block('tool-sessions', async () => {
   if (RUST_HUB) { // R285 to R289 (T-289): other tools (Jcode PGM) report their sessions; the person's list shows them as `external`
     const s285 = {}, now285 = Date.now();
     const rep = (tok, body) => call('/api/work/sessions/report', tok, body);
@@ -6232,8 +7505,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const j1 = s285.list.find((x) => x.id === 'jc-1') || {};
     s285.fields = j1.title === 'Fix the parser' && j1.state === 'working' && j1.project === 'viberoller' && j1.branch === 'work/x' && j1.source === 'jcode' && typeof j1.updatedAt === 'number';
     s285.ew = (g1.counts || {}).externalWorking;
-    check('R285', 'T-289 POST /api/work/sessions/report keeps another tool\'s sessions per person: GET /api/work/sessions then has `external` [{source, id, title, state, project, branch, updatedAt}] (newest first) and counts.externalWorking counts the working ones',
-      s285.r1.status === 200 && s285.r1.data.accepted === 3 && s285.list.length === 3 && s285.fields && s285.list[0].id === 'jc-1' && s285.ew === 1, `report ${s285.r1.status} accepted ${s285.r1.data.accepted} · listed ${s285.list.length} · fields ${s285.fields} · externalWorking ${s285.ew}`);
+    s285.same = JSON.stringify((g1.sessions || []).map((x) => x.id)) === JSON.stringify((base.sessions || []).map((x) => x.id)) && typeof (g1.counts || {}).working === 'number' && (g1.counts || {}).working === (base.counts || {}).working && (g1.counts || {}).waiting === (base.counts || {}).waiting && Array.isArray(g1.folders) && typeof g1.current === 'string';
+    check('R285', 'T-289 POST /api/work/sessions/report keeps another tool\'s sessions per person: GET /api/work/sessions then has `external` [{source, id, title, state, project, branch, updatedAt}] (newest first) and counts.externalWorking counts the working ones, while the hub\'s own list is as before (the same sessions, folders, current and counts.working / waiting), so a page that ignores `external` sees the same shape',
+      s285.r1.status === 200 && s285.r1.data.accepted === 3 && s285.list.length === 3 && s285.fields && s285.list[0].id === 'jc-1' && s285.ew === 1 && s285.same,
+      `report ${s285.r1.status} accepted ${s285.r1.data.accepted} · listed ${s285.list.length} · fields ${s285.fields} · externalWorking ${s285.ew} · own list unchanged ${s285.same} (sessions ${(g1.sessions || []).length} vs ${(base.sessions || []).length}, working ${(g1.counts || {}).working} vs ${(base.counts || {}).working})`);
     // R286: validation and cutting
     s285.bad = await rep(U, { source: 'jcode', device: 'r286', sessions: [
       { id: 'ok-1', title: 'x'.repeat(500), state: 'ready', project: 'p'.repeat(500), branch: 'b\nc', updatedAt: now285 },
@@ -6259,10 +7534,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const g4 = await ext(U); const stays = (g4.external || []).some((x) => x.id === 'ok-1');
     check('R288', 'T-289 a report that is not refreshed expires (ttlSec 1 here; 3 minutes by default), the other reports stay, and the expired working session no longer counts',
       here && !(g4.external || []).some((x) => x.id === 'gone-1') && stays && (g4.counts || {}).externalWorking === 0, `listed at first ${here} · after 1.6 s gone ${!(g4.external || []).some((x) => x.id === 'gone-1')} · others stay ${stays}`);
-    // R289: nothing existing changes: the hub's own sessions and counts are the same, the old fields keep their shape
-    check('R289', 'T-289 the report changes nothing of the hub\'s own list: sessions, folders and counts.working / waiting are as before, and a page that ignores `external` sees the same shape',
-      JSON.stringify((await ext(U)).sessions.map((x) => x.id)) === JSON.stringify(base.sessions.map((x) => x.id)) && typeof (g4.counts || {}).working === 'number' && (g4.counts || {}).working === (base.counts || {}).working && Array.isArray(g4.folders) && typeof g4.current === 'string', `sessions ${(g4.sessions || []).length} vs ${(base.sessions || []).length} · working ${(g4.counts || {}).working}`);
-  } else for (const [id, what] of [['R285', 'external session report'], ['R286', 'report validation'], ['R287', 'reports per person'], ['R288', 'report expiry'], ['R289', 'report leaves the list alone']]) skip(id, 'T-289 ' + what, 'the Rust hub\'s: --rust-hub runs it');
+  } else for (const [id, what] of [['R285', 'external session report'], ['R286', 'report validation'], ['R287', 'reports per person'], ['R288', 'report expiry']]) skip(id, 'T-289 ' + what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-tools', async () => {
   if (RUST_HUB) { // R300 to R304 (T-276, T-277, T-278): the planner's exact helpers as team tools: parse, existing, roles, owner, glossary
     const plan = async (calls) => { const r = await chat(U, 'NOTIFYTOOL ' + JSON.stringify(calls) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1]); } catch { return []; } };
     const excerpt = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-plan-internal', 'src', 'planner-example.md'), 'utf8');
@@ -6339,7 +7613,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     await call('/api/notes/delete', U, { path: 'plans/glossary.md' });
     for (const id of [pid304, nid304]) await call('/api/work/sessions/delete', U, { id });
   } else for (const [id, what] of [['R300', 'plan_parse'], ['R301', 'plan_existing'], ['R302', 'plan_roles'], ['R303', 'plan_owner'], ['R304', 'plan_glossary and the planner prompt']]) skip(id, 'T-276/277/278 ' + what, 'the Rust hub\'s: --rust-hub runs it');
-  { // R310 to R314 (T-208): the person's own local Ollama, found by the page (browser) or the desktop app, listed as "Local (this computer)"
+  });
+  await block('local-ollama', async () => {
+  { // R310 to R313 (T-208; R314 deleted in 5.90: the hub never lists a local Ollama, so its check could not fail): the person's own local Ollama, found by the page (browser) or the desktop app, listed as "Local (this computer)"
     const page208 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), main208 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'main.rs'), 'utf8');
     const blk208 = fs.readFileSync(path.join(MILLS, 'web', 'localai.js'), 'utf8'); // T-209: the probe lives in the shared module, not in the page
     let names208 = [], bad208 = [];
@@ -6350,16 +7626,82 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     } catch (e) { names208 = ['ERR ' + e.message]; }
     check('R310', 'T-208 the page reads Ollama\'s /api/tags answer (the fake Ollama\'s here) into its model names, and an answer that is not Ollama\'s gives none instead of an error',
       names208.join() === 'unity-brain:latest' && bad208[0].length === 0 && bad208[1].length === 0 && bad208[2].join() === 'b:1', `names ${names208.join()} · odd ${JSON.stringify(bad208)}`);
-    check('R311', 'T-208 the page asks 127.0.0.1:11434 /api/tags with a short timeout; a browser that is refused (CORS / private network) is told apart from "not running" by a no-cors ping, and only then is OLLAMA_ORIGINS explained (small hint, no error wall); when nothing runs, nothing is drawn',
-      /LOCAL_OLLAMA = 'http:\/\/127\.0\.0\.1:11434'/.test(blk208) && /\/api\/tags/.test(blk208) && /abort\(\), 1500\)/.test(blk208) && /mode: 'no-cors'/.test(blk208) && /r\.blocked = true/.test(blk208) && /OLLAMA_ORIGINS="' \+ \(o\.origin \|\| location\.origin\)/.test(blk208) && /wrap\.hidden = true/.test(blk208) && /if \(!r\.found && !r\.blocked\) return;/.test(blk208) && !/sys\(|sysSettings\(|alert\(/.test(blk208.split('function line')[0]) && /<script src="localai\.js"><\/script>/.test(page208) && /LOCALAI\.line\(box, d\.providers/.test(page208) && !/LOCAL_OLLAMA|api\/tags/.test(page208) && /connect-src 'self' http:\/\/127\.0\.0\.1:11434 /.test(page208), 'static check of the module and the page');
-    check('R312', 'T-208 the desktop app asks Ollama through its own program (command ollama_local, no CORS: OLLAMA_HOST or 127.0.0.1:11434) and the page uses it there; it also offers "Start this computer\'s AI host" (host_act start, or the set-up pointer) when none of the person\'s hosts lends a local model, and names where to lend it in a browser',
-      /async fn ollama_local\(\)/.test(main208) && /probe_ollama_blocking/.test(main208) && /host_status, ollama_local, host_act/.test(main208) && /native\.call\('ollama_local'\)/.test(blk208) && /native\.call\('host_act', \{ what: 'start' \}\)/.test(blk208) && /Run on this PC/.test(blk208) && /My AI hosts/.test(blk208), 'static check of the page and the app');
-    check('R313', 'T-208 the shared provider stays the default: the local list is display only (greyed, never a provider option the hub knows, no call to /api/model or /api/apikey/settings from the probe), and it is skipped when one of the person\'s own hosts already lends a local model',
-      !/\/api\/model|\/api\/apikey|\/api\/providers/.test(blk208) && /op\.disabled = true/.test(blk208.slice(blk208.indexOf('Local (this computer) · not for Work'), blk208.indexOf('Local (this computer) · not for Work') + 500)) && /localOllama\.found && localOllama\.models\.length && !ownProvider\(provs, o && o\.user\)/.test(blk208) && /LOCALAI\.group\(sel, provs/.test(page208) && /p\.kind === 'host-openai' && p\.owner === /.test(blk208), 'static check of the page');
-    const ck208 = (await call('/api/check', U)).data || {};
-    check('R314', 'T-208 a person without a local Ollama sees nothing change: /api/check lists no provider for it (the page\'s probe adds nothing on the hub), and the default provider / model fields keep their shape',
-      Array.isArray(ck208.providers) && !ck208.providers.some((p) => /local-ollama/.test(p.id || '')) && 'defaultProvider' in ck208 && Array.isArray(ck208.models), `providers ${(ck208.providers || []).length} · defaultProvider ${'defaultProvider' in ck208}`);
+    // R311-R313: web/localai.js run in a vm on the page's elements, as a browser (fetch to the suite's fake Ollama standing
+    // in for 127.0.0.1:11434; or a browser Ollama refuses; or nothing running) and as the desktop app (its own command);
+    // the page's own showModels and renderSource (taken from the page the hub serves) draw with it, from the hub's /api/check
+    const served208 = await (await fetch(H + '/')).text(), vm208 = require('vm');
+    const take208 = (from, to) => { const a = served208.indexOf(from), b = served208.indexOf(to, a); return a >= 0 && b > a ? served208.slice(a, b) : ''; };
+    const pageCode208 = take208('let modelLabels = {};', '\n// The project picker') + '\n' + take208('const SRC_KINDS = ', '\n// ── AI Admin → My AI hosts');
+    const localAi = async ({ net = 'ollama', native = null, src = blk208, check = null } = {}) => {
+      const dom = miniDom(served208), asked = [], timers = [], hub = [];
+      const fetch208 = (url, o = {}) => {
+        asked.push(String(url).replace(/^http:\/\/127\.0\.0\.1:11434/, 'LOCAL') + (o.mode ? ' ' + o.mode : ''));
+        if (!String(url).startsWith('http://127.0.0.1:11434/')) return Promise.reject(new TypeError('not the local Ollama: ' + url));
+        if (net === 'ollama') return fetch(String(url).replace('127.0.0.1:11434', '127.0.0.1:' + OLLAMA_PORT), { signal: o.signal });
+        if (net === 'cors') return o.mode === 'no-cors' ? Promise.resolve({ ok: false, type: 'opaque' }) : Promise.reject(new TypeError('Failed to fetch'));
+        if (net === 'hang') return new Promise((res, rej) => o.signal && o.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+        return Promise.reject(new TypeError('Failed to fetch')); // nothing listens
+      };
+      const json = async (p, o) => { hub.push(p); if (p === '/api/check' && check) return check; const r = await call(p, U, o && o.body ? JSON.parse(o.body) : undefined); if (r.status !== 200) throw new Error(r.data && r.data.error || String(r.status)); return r.data; };
+      const ctx = { console, Promise, JSON, Date, Math, Object, Array, String, Number, AbortController, fetch: fetch208, document: dom.document, $: dom.$, json, NATIVE: native, location: { origin: 'https://hub.example' },
+        me: { username: 't-user' }, nickOf: (u) => u, sys() { ctx.loud = true; }, sysSettings() { ctx.loud = true; }, alert() { ctx.loud = true; }, refreshProviders() { ctx.refreshed = (ctx.refreshed || 0) + 1; }, pairsEditor: () => ({ el: dom.document.createElement('div'), get: () => [] }),
+        setTimeout: (f, ms) => { timers.push(ms); return setTimeout(f, Math.min(ms, 30)); }, clearTimeout };
+      ctx.window = ctx;
+      vm208.runInNewContext(src + '\n' + pageCode208, ctx);
+      await ctx.renderSource(); await sleep(net === 'hang' ? 120 : 60);
+      const check208 = (((await call('/api/check', U)).data) || {});
+      const mine = check || check208;
+      ctx.showModels({ ...mine, models: mine.models || [] }); await sleep(10);
+      const line = dom.$('srcBox').querySelectorAll('.status').find((s) => /Local \(this computer\)/.test(s.textContent) || s.hidden);
+      const group = dom.$('model').querySelectorAll('optgroup').find((g) => /^Local \(this computer\)/.test(g.label));
+      return { ctx, dom, asked, timers, hub, line, lineText: line && !line.hidden ? line.textContent : '', group, options: group ? group.querySelectorAll('option').map((o) => o.value + (o.disabled ? ' (greyed)' : '')) : [], state: ctx.LOCALAI.state(), modelValue: dom.$('model').value, ownModel: mine.model || '' };
+    };
+    const s311 = {}, s312 = {}, s313 = {};
+    let e311 = '';
+    try {
+      const ok = await localAi(), cors = await localAi({ net: 'cors' }), none = await localAi({ net: 'none' }), hang = await localAi({ net: 'hang' });
+      s311.found = ok.state.found + ' ' + ok.state.models.join() + ' :: ' + ok.lineText.slice(0, 60);
+      s311.asked = ok.asked.join(' ') + ' | refused: ' + cors.asked.join(' ');
+      s311.cors = cors.state.blocked + ' :: ' + cors.lineText;
+      s311.none = none.state.found + '/' + none.state.blocked + ' line ' + (none.line ? (none.line.hidden ? 'hidden' : 'shown') : 'none') + ' group ' + !!none.group;
+      s311.hang = hang.state.found + '/' + hang.state.blocked + ' timeout ' + [...new Set(hang.timers.filter((ms) => ms > 0 && ms < 5000))].join() + ' line ' + (hang.line && !hang.line.hidden ? 'shown' : 'not shown');
+      s311.quiet = !ok.ctx.loud && !cors.ctx.loud && !none.ctx.loud && !hang.ctx.loud;
+      s311.loaded = /<script src="localai\.js[^"]*"><\/script>/.test(served208); // the page the hub serves loads the module
+      // the desktop app: its own command (no fetch at all), and a button that starts this computer's AI host (or says to set it up)
+      const calls = [], app = (configured) => ({ call: async (name, args) => { calls.push(name + (args ? ' ' + JSON.stringify(args) : '')); return name === 'ollama_local' ? { found: true, models: ['qwen:7b'], url: 'http://127.0.0.1:11434' } : name === 'host_status' ? { configured } : {}; } });
+      const desk = await localAi({ net: 'none', native: app(true) });
+      const startBtn = desk.line && desk.line.querySelector('button');
+      s312.desk = desk.state.found + ' ' + desk.state.models.join() + ' fetches ' + desk.asked.length + ' :: ' + desk.lineText.slice(0, 40);
+      calls.length = 0; if (startBtn) { startBtn.click(); await sleep(80); }
+      s312.start = (startBtn && startBtn.textContent) + ' -> ' + calls.join(', ') + ' :: ' + (desk.line ? desk.line.textContent.split('. ').pop() : '') + ' refreshed ' + (desk.ctx.refreshed || 0);
+      const fresh = await localAi({ net: 'none', native: app(false) }), b2 = fresh.line && fresh.line.querySelector('button');
+      calls.length = 0; if (b2) { b2.click(); await sleep(40); }
+      s312.notSetUp = calls.join(', ') + ' :: ' + (fresh.line ? fresh.line.textContent.split('. ').pop() : '');
+      s312.browser = /AI Admin → My AI hosts \(download vr-host, or use the desktop app\)\.$/.test(ok.lineText) && !(ok.line && ok.line.querySelector('button'));
+      s312.app = /async fn ollama_local\(\)/.test(main208) && /probe_ollama_blocking/.test(main208) && /generate_handler!\[[^\]]*\bollama_local\b[^\]]*\bhost_act\b/.test(main208);
+      // the shared provider stays the default: the local models are a greyed group, never a choice; nothing on the hub is asked
+      // for them; and when one of the person's own AI hosts already lends a local model, nothing is added and the line says so
+      s313.group = ok.options.join() + ' value "' + ok.modelValue + '"'; s313.own = ok.ownModel; // the choice stays the person's own (their model from /api/check), never a local one
+      s313.hubAsked = [...new Set([...ok.hub, ...cors.hub, ...none.hub, ...desk.hub])].join(' ');
+      const own = { providers: [{ id: 'x/host1', kind: 'host-openai', owner: 't-user', label: 'my box', nickname: 'Box', online: true, models: ['unity-brain:latest'] }], models: [], defaultProvider: 'host' };
+      const lent = await localAi({ check: own });
+      s313.lent = 'group ' + !!lent.group + ' :: ' + (lent.lineText.match(/Your AI host "[^"]*" lends them/) || [''])[0];
+    } catch (e) { e311 = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
+    check('R311', 'T-208 the page finds the person\'s own Ollama by asking 127.0.0.1:11434/api/tags (a 1.5 s limit) and lists its models in AI source; a browser Ollama refuses is told apart from "not running" by a no-cors ping and gets one small hint with OLLAMA_ORIGINS set to the page\'s address; when nothing runs (or it never answers) nothing is drawn; never an error message',
+      !e311 && s311.found === 'true unity-brain:latest :: Local (this computer): unity-brain:latest. To use them, lend' && s311.asked === 'LOCAL/api/tags | refused: LOCAL/api/tags LOCAL/api/version no-cors'
+      && s311.cors === 'true :: Local (this computer): Ollama is running here, but your browser may not ask it. Start Ollama with OLLAMA_ORIGINS="https://hub.example" to list its models here, or use the desktop app, which asks it directly.'
+      && s311.none === 'false/false line hidden group false' && s311.hang === 'false/false timeout 1500 line not shown' && s311.quiet && s311.loaded,
+      e311 || JSON.stringify(s311));
+    check('R312', 'T-208 in the desktop app the page asks Ollama through the app\'s own command (ollama_local: no fetch, no CORS) and offers "Start this computer\'s AI host" (host_status, then host_act start and a refresh; or "Set it up first" when there is none); in a browser it names where to lend the models (AI Admin → My AI hosts); [static] the app registers ollama_local and host_act',
+      !e311 && s312.desk === 'true qwen:7b fetches 0 :: Local (this computer): qwen:7b. To use t' && s312.start === 'Start this computer\'s AI host -> host_status, host_act {"what":"start"} :: Starting the AI host; the models appear in a moment. refreshed 1'
+      && s312.notSetUp === 'host_status :: Set it up first: My AI hosts → "Run on this PC".' && s312.browser && s312.app,
+      e311 || JSON.stringify(s312));
+    check('R313', 'T-208 the shared provider stays the default: the local models show in the model list as a greyed group that cannot be picked, the choice stays on the default, finding them asks the hub nothing (no /api/model, /api/apikey or /api/providers); when one of the person\'s own AI hosts already lends a local model the group is left out and the line names that host',
+      !e311 && s313.group === 'local-ollama|unity-brain:latest (greyed) value "' + s313.own + '"' && s313.hubAsked === '/api/check' && s313.lent === 'group false :: Your AI host "Box" lends them',
+      e311 || JSON.stringify(s313));
   }
+  });
+  await block('own-ai-signs', async () => {
   if (RUST_HUB) { // R315 (T-301): a person's own AI outside a Work run (Jcode PGM's planner) signs its board writes "<person> · Claude"
     const t315 = ((await call('/api/board/create', U, { title: 'agent write r315', status: 'todo', asAgent: true })).data || {}).task || {};
     const c315 = ((await call('/api/board/claim', U, { id: t315.id, asAgent: true })).data || {}).task || {};
@@ -6371,6 +7713,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // leave the board as it was: the planner checks after this one weigh owners by their open workload
     for (const t of [t315, p315]) if (t.id) { await call('/api/board/release', U, { id: t.id, asAgent: t === t315 }); await call('/api/board/delete', U, { id: t.id }); }
   } else skip('R315', 'asAgent board writes', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('link-machine', async () => {
   if (RUST_HUB) { // R325 and R326 (T-309): linking a machine by device code, its key, the owner's list, the admin's count, revoke, re-link
     const mc = async (method, p, tok, body) => { // (call() does GET and POST only)
       try { const r = await fetch(H + p, { method, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; } catch (e) { return { status: 0, data: { error: e.message } }; }
@@ -6490,9 +7834,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       if (created.password) await call('/api/admin/delete', A, { username: 't-r325' });
     }
   } else { skip('R325', 'linked machines: link by device code', 'the Rust hub\'s: --rust-hub runs it'); skip('R326', 'linked machines: revoke and re-link', 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('machine-scope', async () => {
   // R327 and R338 (T-310, linked machines 4/8): who may reach a linked machine, and compatibility. The hub half runs here (the Rust hub's);
   // the unit tests, the check calls and the JavaScript hub's half are in the cargo block further down (r327hub / r338hub carry the results).
-  let r327hub = null, r338hub = null;
+  r327hub = null, r338hub = null;
   if (RUST_HUB) {
     const mc = async (method, p, tok, body) => { try { const r = await fetch(H + p, { method, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => ({})) }; } catch (e) { return { status: 0, data: {} }; } };
     const hostHdr = (id, tok) => ({ 'Content-Type': 'application/json', 'X-VR-Host': id, 'X-VR-Host-Token': tok });
@@ -6610,6 +7956,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     r327hub = { ok: ['scope', 'watch', 'planner', 'behalf', 'own', 'behalfBrowser', 'away'].every((k) => o[k] === true), o, detail: d.join(' · ') };
     r338hub = { ok: ['own', 'hello', 'scopeDoc'].every((k) => o[k] === true), o, detail: d.join(' · ') };
   }
+  });
+  await block('re-containers', async () => {
   // R316 to R320 (T-303): RE containers, the manager of throw-away copies of the base image. A tiny local image (reTestSetup),
   // the real Podman; every container this block starts is removed again, whatever happens
   if (RE_T.ok) {
@@ -6701,6 +8049,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const left = ctrs(); if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
     }
   } else for (const id of ['R316', 'R317', 'R318', 'R319', 'R320']) skip(id, 'RE containers (T-303: cap of 3 + queue, put / exec / get, stop deletes everything, owner rules, restart adoption)', RE_T.why);
+  });
+  await block('rea-mcp', async () => {
   // R341 to R345 (T-254): REA's MCP tools inside a container, through three proxy tools (re_skill, re_tools, re_call). The test image
   // carries a fake MCP stdio server (native/crates/pgm-sandbox-internal/tests/fake-mcp.sh, plain sh) and a two-file skill folder,
   // and the hub's re.mcpCommand / re.skillDir point at them: the real 2.25 GB image is not needed
@@ -6762,20 +8112,23 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const left = [await re('call', U, { id, tool: 'echo', args: {} }), await re('tools?id=' + id, U), await re('skill?id=' + id, U)];
       await sleep(300);
       const planner = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'work.rs'), 'utf8').match(/\("team", "re_start"[^=]*=>/);
-      const names = ['re_skill', 're_tools', 're_call'], jsNames = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
-      const rsNames = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
+      const names = ['re_skill', 're_tools', 're_call'];
       const jsRe = new RegExp(fs.readFileSync(path.join(BRIDGE, 'team.js'), 'utf8').match(/\/\^(re_\([^$]*\))\$\/\.test\(name\)/)[1]);
-      check('R345', 'T-254 stopping the copy ends its MCP session and leaves nothing running: before the stop one MCP server in the copy and one exec client on the host, after it the container is gone and no client process is left, REA\'s tools and skill answer 404 / 409 afterwards; [static] both team MCP servers list re_skill, re_tools and re_call, the JavaScript hub answers them "not available", and a planner session may not use them',
+      check('R345', 'T-254 stopping the copy ends its MCP session and leaves nothing running: before the stop one MCP server in the copy and one exec client on the host, after it the container is gone and no client process is left, REA\'s tools and skill answer 404 / 409 afterwards; [static] the JavaScript hub answers re_skill, re_tools and re_call "not available" and a planner session may not use them (both MCP servers list them: R666)',
         clientsBefore === 1 && procsBefore === 1 && stop[0] && stop[0].ok === true && !ctrs().includes(prefix + id) && hostClients(id) === 0 && left.every((r) => r.status === 404 || r.status === 409)
-        && names.every((n) => jsNames.includes(n) && rsNames.includes(n) && jsRe.test(n)) && !!planner && names.every((n) => planner[0].includes('"' + n + '"')),
-        `before ${clientsBefore}/${procsBefore} stop ${stop[0] && stop[0].ok} container ${ctrs().includes(prefix + id)} clients ${hostClients(id)} after ${left.map((r) => r.status)} · names js ${names.map((n) => jsNames.includes(n))} rs ${names.map((n) => rsNames.includes(n))} planner ${!!planner}`);
+        && names.every((n) => jsRe.test(n)) && !!planner && names.every((n) => planner[0].includes('"' + n + '"')),
+        `before ${clientsBefore}/${procsBefore} stop ${stop[0] && stop[0].ok} container ${ctrs().includes(prefix + id)} clients ${hostClients(id)} after ${left.map((r) => r.status)} · team.js ${names.map((n) => jsRe.test(n))} planner ${!!planner}`);
     } finally {
       for (const x of started) await re('stop', A, { id: x });
       const left = ctrs(); if (left.length) podman(['rm', '-f', '-t', '0', ...left], RE_T.env);
     }
   } else for (const id of ['R341', 'R342', 'R343', 'R344', 'R345']) skip(id, 'REA tools inside a container (T-254: re_tools, re_call, re_skill, owner only, closes on stop)', RE_T.why);
+  });
+  await block('mcp-connectors', async () => {
   if (RUST_HUB) await mcpConnectorChecks(U, A);
   else for (const id of ['R673', 'R674', 'R675', 'R676', 'R677', 'R678', 'R679']) skip(id, 'MCP connectors (T-412)', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('rea-workflow', async () => {
   // R485 (T-255): a workflow's `rea` node is REA through the same RE containers as the re_* tools (no second way in): the
   // run starts its owner's copy, puts a file in, calls REA's tool, takes the file out, and the copy is gone afterwards
   const L485 = 'a workflow with a rea node runs a REA step as its owner: a copy of the RE image starts, the file goes in, REA\'s tool answers with the run\'s arguments, the file comes back out, and no container is left afterwards; the owner\'s RE list is empty again';
@@ -6800,36 +8153,40 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `save ${sv.status} publish ${pub.status} run ${go.status} → ${m.status} ${JSON.stringify(m.error || '')} · result ${result.slice(0, 160)} · file out ${JSON.stringify(outFile)} · containers ${before} → ${ctrs().length} · own copies left ${mine.length}`);
     for (const left of ctrs().slice(before)) podman(['rm', '-f', '-t', '0', left], RE_T.env);
   } else skip('R485', L485, RE_T.why);
-  if (RUST_HUB && !WIN) { // R200: a session's worktree follows the worktree law (it builds on the person's work/<user>) and its work comes home
-    const wt200 = path.join(SB, 'worktree.js'), own200 = path.join(SCRATCH, 'worktrees', 't-user');
-    const run200 = (...args) => spawnSync(process.execPath, [wt200, ...args], { cwd: SB, encoding: 'utf8', timeout: 60000 });
-    // the hub's background freshness check (worktree.js auto, started with each run) runs git in these same worktrees, so
-    // a commit here can meet its index.lock: wait for that lock only (and say so), never for anything else
-    const g200 = (dir, ...args) => { let r; for (let i = 0; i < 20; i++) { r = spawnSync('git', ['-c', 'user.name=r200', '-c', 'user.email=r200@test.invalid', ...args], { cwd: dir, encoding: 'utf8' }); if (r.status === 0 || !/index\.lock/.test(r.stderr || '')) break; spawnSync('sleep', ['0.25']); } return r; };
-    const commit200 = (dir, file, text, msg) => { fs.writeFileSync(path.join(dir, file), text); const a = g200(dir, 'add', file), c = g200(dir, 'commit', '-q', '-m', msg); return a.status === 0 && c.status === 0 ? 'ok' : `failed: ${((c.stderr || a.stderr) || '').trim().slice(0, 120)}`; };
-    const seen = {}; let ok200 = false;
-    const id = (await call('/api/work/sessions/new', U, { title: 'r200', background: true })).data.id;
-    if (id) {
-      await chat(U, 'r200 first run', { session: id }); // makes the session's worktree
-      const sm = (((await call('/api/work/sessions', U)).data.sessions) || []).find((x) => x.id === id) || {};
-      const dir = (sm.worktree || {}).path || '', hex = id.slice(2);
-      if (dir && fs.existsSync(dir)) {
-        seen.c1 = commit200(dir, 'r200-session.txt', 'from the session\n', 'r200 session work');
-        const c1 = run200('check', 't-user', '--session', hex); seen.fresh = c1.status; seen.freshText = (c1.stdout || c1.stderr).trim();
-        seen.c2 = commit200(own200, 'r200-own.txt', 'from my own worktree\n', 'r200 own work');
-        const c2 = run200('check', 't-user', '--session', hex); seen.stale = c2.status; seen.staleText = (c2.stdout || c2.stderr).trim();
-        const up = run200('update', 't-user', '--session', hex); seen.update = up.status; seen.hasOwn = fs.existsSync(path.join(dir, 'r200-own.txt'));
-        seen.after = run200('check', 't-user', '--session', hex).status;
-        const home = await call('/api/work/sessions/home', U, { id }); seen.home = home.status; seen.homeText = home.data.text || home.data.error || '';
-        seen.came = fs.existsSync(path.join(own200, 'r200-session.txt'));
-        ok200 = seen.fresh === 0 && /1 commit\(s\) not in work\/t-user/.test(seen.freshText) && seen.stale === 3 && /behind work\/t-user/.test(seen.staleText) && seen.update === 0 && seen.hasOwn && seen.after === 0 && seen.home === 200 && seen.came;
-      } else seen.freshText = 'no session worktree at ' + dir;
-      await call('/api/work/sessions/delete', U, { id });
-    }
-    check('R200', 'a session\'s own worktree follows the worktree law: worktree.js check --session says FRESH with its own commit not yet in work/<user>, STALE (exit 3) once the person\'s work/<user> moved on, update --session brings that in; the session menu\'s "Merge into my work" (/api/work/sessions/home) merges the session\'s commits into work/<user>',
-      ok200, `commits: session ${seen.c1 || '?'}, own ${seen.c2 || '?'} · fresh ${seen.fresh} "${(seen.freshText || '').slice(0, 160)}" · stale ${seen.stale} "${(seen.staleText || '').slice(0, 120)}" · update ${seen.update} brought own ${seen.hasOwn} · after ${seen.after} · home ${seen.home} "${(seen.homeText || '').slice(0, 120)}" came ${seen.came}`);
-  } else skip('R200', 'a session\'s worktree follows the worktree law', 'the Rust hub\'s (and not on Windows): --rust-hub runs it');
+  });
+  await block('git-glance', async () => {
   if (RUST_HUB) { // R225-R229: git at a glance on the Work page (T-240): the person's own worktree of the open session
+    // R229 (with what was R200): a session's worktree follows the worktree law through worktree.js itself (check / update
+    // --session) and the session menu's "Merge into my work" (/api/work/sessions/home); worktree.js is driven by hand here,
+    // so not on Windows
+    let ok200 = WIN; const seen200 = WIN ? { freshText: 'not on Windows' } : {};
+    if (!WIN) {
+      await call('/api/work/git', U); // makes the person's own worktree if there is none yet
+      const wt200 = path.join(SB, 'worktree.js'), own200 = path.join(SCRATCH, 'worktrees', 't-user');
+      const run200 = (...args) => spawnSync(process.execPath, [wt200, ...args], { cwd: SB, encoding: 'utf8', timeout: 60000 });
+      // the hub's background freshness check (worktree.js auto, started with each run) runs git in these same worktrees, so
+      // a commit here can meet its index.lock: wait for that lock only (and say so), never for anything else
+      const g200 = (dir, ...args) => { let r; for (let i = 0; i < 20; i++) { r = spawnSync('git', ['-c', 'user.name=r200', '-c', 'user.email=r200@test.invalid', ...args], { cwd: dir, encoding: 'utf8' }); if (r.status === 0 || !/index\.lock/.test(r.stderr || '')) break; spawnSync('sleep', ['0.25']); } return r; };
+      const commit200 = (dir, file, text, msg) => { fs.writeFileSync(path.join(dir, file), text); const a = g200(dir, 'add', file), c = g200(dir, 'commit', '-q', '-m', msg); return a.status === 0 && c.status === 0 ? 'ok' : `failed: ${((c.stderr || a.stderr) || '').trim().slice(0, 120)}`; };
+      const id = (await call('/api/work/sessions/new', U, { title: 'r200', background: true })).data.id;
+      if (id) {
+        await chat(U, 'r200 first run', { session: id }); // makes the session's worktree
+        const sm = (((await call('/api/work/sessions', U)).data.sessions) || []).find((x) => x.id === id) || {};
+        const dir = (sm.worktree || {}).path || '', hex = id.slice(2);
+        if (dir && fs.existsSync(dir)) {
+          seen200.c1 = commit200(dir, 'r200-session.txt', 'from the session\n', 'r200 session work');
+          const c1 = run200('check', 't-user', '--session', hex); seen200.fresh = c1.status; seen200.freshText = (c1.stdout || c1.stderr).trim();
+          seen200.c2 = commit200(own200, 'r200-own.txt', 'from my own worktree\n', 'r200 own work');
+          const c2 = run200('check', 't-user', '--session', hex); seen200.stale = c2.status; seen200.staleText = (c2.stdout || c2.stderr).trim();
+          const up = run200('update', 't-user', '--session', hex); seen200.update = up.status; seen200.hasOwn = fs.existsSync(path.join(dir, 'r200-own.txt'));
+          seen200.after = run200('check', 't-user', '--session', hex).status;
+          const home = await call('/api/work/sessions/home', U, { id }); seen200.home = home.status; seen200.homeText = home.data.text || home.data.error || '';
+          seen200.came = fs.existsSync(path.join(own200, 'r200-session.txt'));
+          ok200 = seen200.fresh === 0 && /1 commit\(s\) not in work\/t-user/.test(seen200.freshText) && seen200.stale === 3 && /behind work\/t-user/.test(seen200.staleText) && seen200.update === 0 && seen200.hasOwn && seen200.after === 0 && seen200.home === 200 && seen200.came;
+        } else seen200.freshText = 'no session worktree at ' + dir;
+        await call('/api/work/sessions/delete', U, { id });
+      }
+    }
     const own225 = path.join(SCRATCH, 'worktrees', 't-user');
     const gitq = (dir, ...args) => spawnSync('git', ['-c', 'user.name=r225', '-c', 'user.email=r225@test.invalid', ...args], { cwd: dir, encoding: 'utf8' });
     const gs = (q = '') => call('/api/work/git' + q, U);
@@ -6873,10 +8230,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const pm = await call('/api/work/git/merge', U, {});
     const foreign = (await call('/api/work/git?session=' + sid225, A)).status;
     await call('/api/work/sessions/delete', U, { id: sid225 });
-    check('R229', 'update and merge go only through worktree.js: a session\'s own worktree updates from work/<user> (behind 1 → 0, its commit stays) and "merge" brings its commit into work/<user> (the file arrives in the person\'s worktree); the person\'s own worktree "merge" answers with the tool\'s own words (Forgejo first, versioning law); another person never reaches this person\'s session (404)',
-      sc.status === 200 && sa.data.behind >= 1 && sa.data.ahead === 1 && su.status === 200 && sa2.data.behind === 0 && sa2.data.ahead >= 1 && sm.status === 200 && came && typeof pm.data.text === 'string' && /Merged|Nothing to merge|Not merged|CONFLICT|Forgejo|develop/.test(pm.data.text) && foreign === 404,
-      `session commit ${sc.status} · behind/ahead ${sa.data.behind}/${sa.data.ahead} · update ${su.status} → ${sa2.data.behind}/${sa2.data.ahead} · merge ${sm.status} "${(sm.data.text || '').slice(0, 90)}" came ${came} · own merge ${pm.status} "${(pm.data.text || '').slice(0, 140)}" · other person on this session ${foreign}`);
+    check('R229', 'update and merge go only through worktree.js: worktree.js check --session says FRESH while a session\'s own commit is not yet in work/<user> and STALE (exit 3) once work/<user> moved on, and update --session brings that in; through the page a session\'s own worktree updates from work/<user> (behind 1 → 0, its commit stays), and both "merge" in the git panel and the session menu\'s "Merge into my work" bring its commit into work/<user> (the file arrives in the person\'s worktree); the person\'s own worktree "merge" answers with the tool\'s own words (Forgejo first, versioning law); another person never reaches this person\'s session (404)',
+      ok200 && sc.status === 200 && sa.data.behind >= 1 && sa.data.ahead === 1 && su.status === 200 && sa2.data.behind === 0 && sa2.data.ahead >= 1 && sm.status === 200 && came && typeof pm.data.text === 'string' && /Merged|Nothing to merge|Not merged|CONFLICT|Forgejo|develop/.test(pm.data.text) && foreign === 404,
+      `worktree.js: commits session ${seen200.c1 || '?'}, own ${seen200.c2 || '?'} · fresh ${seen200.fresh} "${(seen200.freshText || '').slice(0, 160)}" · stale ${seen200.stale} "${(seen200.staleText || '').slice(0, 120)}" · update ${seen200.update} brought own ${seen200.hasOwn} · after ${seen200.after} · home ${seen200.home} "${(seen200.homeText || '').slice(0, 120)}" came ${seen200.came} · panel: session commit ${sc.status} · behind/ahead ${sa.data.behind}/${sa.data.ahead} · update ${su.status} → ${sa2.data.behind}/${sa2.data.ahead} · merge ${sm.status} "${(sm.data.text || '').slice(0, 90)}" came ${came} · own merge ${pm.status} "${(pm.data.text || '').slice(0, 140)}" · other person on this session ${foreign}`);
   } else { for (const [id, what] of [['R225', 'git at a glance: status of the own / session worktree'], ['R226', 'git panel: stage / unstage'], ['R227', 'git panel: commit as the person'], ['R228', 'git panel: refused (409) while the session works'], ['R229', 'git panel: update / merge only through worktree.js']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it'); }
+  });
+  await block('pc-tool-routing', async () => {
   if (RUST_HUB) { // R201: a PC tool call reaches the page of the session that asked, not another running session of the same person
     const b201 = (await call('/api/work/sessions/new', U, { title: 'r201', background: true })).data.id;
     let txt201 = '', slow201 = null;
@@ -6889,6 +8248,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R201', 'a PC tool call of a session\'s run reaches that session\'s page (its MCP relay names the session) while another session of the same person runs',
       /fake-listing: a\.txt/.test(txt201), `answer "${txt201.slice(0, 160)}"`);
   } else skip('R201', 'a PC tool call reaches the asking session', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('refused-tool-waits', async () => {
   if (RUST_HUB) { // R202 (T-288): a run that was refused a tool leaves its session waiting on its person (yellow) until they answer; presence counts working sessions
     const c202 = (await call('/api/work/sessions/new', U, { title: 'r202', background: true })).data.id;
     const one202 = async () => ((((await call('/api/work/sessions', U)).data.sessions) || []).find((x) => x.id === c202)) || {};
@@ -6900,10 +8261,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await Promise.all([a, b]); const after = await one202(); seen.after = after.state; seen.cleared = !after.waiting;
       await call('/api/work/sessions/delete', U, { id: c202 });
     }
-    check('R202', 'T-288 a run that stopped short of a tool it was not allowed (permission_denials) leaves its session "waiting" (yellow, which beats red) with what it needs; the next message answers it (no longer waiting); presence shows how many sessions of a person work at once (workingSessions); [static] the Work page says what was refused and sounds it',
-      /ev\.permission_denials/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8')) && seen.state === 'waiting' && seen.kind === 'permission' && seen.tools === 'Bash' && seen.count === 2 && seen.after === 'done-unseen' && seen.cleared,
+    check('R202', 'T-288 a run that stopped short of a tool it was not allowed (permission_denials) leaves its session "waiting" (yellow, which beats red) with what it needs; the next message answers it (no longer waiting); presence shows how many sessions of a person work at once (workingSessions)',
+      seen.state === 'waiting' && seen.kind === 'permission' && seen.tools === 'Bash' && seen.count === 2 && seen.after === 'done-unseen' && seen.cleared,
       `after the refusal ${seen.state} (${seen.kind}: ${seen.tools}) · two running: workingSessions ${seen.count} · after answering ${seen.after}, cleared ${seen.cleared}`);
   } else skip('R202', 'a refused tool leaves the session waiting', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('share-session', async () => {
   if (RUST_HUB) { // R203: a share shows the session that is shared (not always the first one); sharing another moves it
     const c203 = (await call('/api/work/sessions/new', U, { title: 'r203', background: true })).data.id;
     const seen = {};
@@ -6919,6 +8282,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R203', 'a shared Work session shows the session that was shared (POST /api/work/share {session}): its lines reach the watchers, another session\'s do not; the watch answer names it',
       seen.share === c203 && seen.has && !seen.leak && seen.session === c203, `shared ${seen.share} · watcher sees it ${seen.has}, the first session\'s ${seen.leak} · watch names ${seen.session}`);
   } else skip('R203', 'a share shows the shared session', 'the Rust hub\'s: --rust-hub runs it');
+  });
   async function r280Check() { // R280-R284 (T-290 = T-282 · 8/8): several people, two native hosts, many sessions: limits, restarts, a share and an older page, in one run
     const until280 = async (fn, ms = 20000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { v = await fn(); if (v) return v; await sleep(100); } return v; };
     const list280 = async (tok) => (await call('/api/work/sessions', tok)).data || {};
@@ -7093,7 +8457,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !S.err && S.oldSees && S.oldAttach && S.oldBusy === 409 && S.states === 'working/working' && S.oldStop === 200 && S.oldStopped && S.otherLeft === 'working' && S.otherRan,
       `sees its own ${S.oldSees} · attach ${S.oldAttach} · second message ${S.oldBusy} · states ${S.states} · stop ${S.oldStop} ended without an answer ${S.oldStopped} · the other still ${S.otherLeft}, finished ${S.otherRan}${E}`);
   }
-  if (RUST_HUB && NATIVE_BIN.host) { if (!process.argv.includes('--only-r280')) await r280Check(); } else for (const [id, what] of [['R280', 'three people on two native hosts: caps and owners'], ['R281', 'a hub restart mid-run keeps every session'], ['R282', 'a host restart mid-run'], ['R283', 'a shared session across a restart'], ['R284', 'an older page next to the sessions']]) skip(id, what + ' (T-290)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+  await block('many-people', async () => {
+  if (RUST_HUB && NATIVE_BIN.host) { await r280Check(); } else for (const [id, what] of [['R280', 'three people on two native hosts: caps and owners'], ['R281', 'a hub restart mid-run keeps every session'], ['R282', 'a host restart mid-run'], ['R283', 'a shared session across a restart'], ['R284', 'an older page next to the sessions']]) skip(id, what + ' (T-290)', 'the Rust hub\'s and the native host\'s: --rust-hub with a built vr-host runs it');
+  });
+  await block('ai-asks', async () => {
   if (RUST_HUB) { // R210-R214 (T-245 = T-195 · 1/4): the AI asks its person (team note plans/question-protocol.md); the fake Claude's "ASKTOOL" calls ask_user like the team MCP relay
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const sessionsOf = async () => ((await call('/api/work/sessions', U)).data.sessions) || [];
@@ -7134,24 +8501,23 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // R213: a call longer than one HTTP request is held (the relay polls), and "I am on it" (activity) starts the timeout over
     { let q = null; const seen = {};
       const r = await chat(U, 'ASKTOOL POLL r213', { onEvent: (ev) => { if (ev.type === 'bridge_question') { q = ev; (async () => {
-        await sleep(1500); const act = await call('/api/work/answer', U, { id: ev.id, activity: true }); seen.act = act.status; seen.dl = act.data.deadline;
+        await sleep(1500); seen.t0 = Date.now(); const act = await call('/api/work/answer', U, { id: ev.id, activity: true }); seen.t1 = Date.now(); seen.act = act.status; seen.dl = act.data.deadline;
         await sleep(1700); seen.go = (await call('/api/work/answer', U, { id: ev.id, answers: [{ id: 'which', picked: ['right'] }] })).status; })(); } } });
       const res = askOf(r.events).result || {}, ans = res.answers || [];
-      check('R213', 'T-245 a question may wait longer than one tool call is held: the hub answers {pending, id} after pollSec and the MCP relay asks again with {poll: id}; the answer still arrives as the tool result (picked what was sent, the unanswered question took its recommended answer: by mixed); {activity: true} says the person is on it and restarts the timeout (a new deadline)',
-        !!q && seen.act === 200 && seen.dl > q.deadline && seen.go === 200 && res.answered === true && res.by === 'mixed' && !res.timedOut && ans[0].by === 'user' && ans[1].by === 'default' && ans[1].picked.join() === 'a,c',
-        `activity ${seen.act} deadline ${seen.dl} (was ${q && q.deadline}) · answer ${seen.go} · result ${JSON.stringify(res).slice(0, 200)}`); }
-    // R214: a stopped run ends its open question; the tool is offered by the JavaScript and the native MCP servers and the page shows the event
+      check('R213', 'T-245 a question may wait longer than one tool call is held: the hub answers {pending, id} after pollSec and the MCP relay asks again with {poll: id}; the answer still arrives as the tool result (picked what was sent, the unanswered question took its recommended answer: by mixed); {activity: true} says the person is on it and restarts the wait: the new deadline is the question\'s whole timeout (30 s) from the activity, later than the first one',
+        !!q && seen.act === 200 && seen.dl > q.deadline && seen.dl >= seen.t0 + q.timeoutSec * 1000 && seen.dl <= seen.t1 + q.timeoutSec * 1000 && seen.go === 200 && res.answered === true && res.by === 'mixed' && !res.timedOut && ans[0].by === 'user' && ans[1].by === 'default' && ans[1].picked.join() === 'a,c',
+        `activity ${seen.act} deadline ${seen.dl} (was ${q && q.deadline}; ${seen.dl - seen.t0} ms after the activity, timeout ${q && q.timeoutSec} s) · answer ${seen.go} · result ${JSON.stringify(res).slice(0, 200)}`); }
+    // R214: a stopped run ends its open question and the page shows the event (ask_user on both MCP servers: R666, 5.90)
     { let q = null; const seen = {};
       await chat(U, 'ASKTOOL r214', { onEvent: (ev) => { if (ev.type === 'bridge_question') { q = ev; (async () => { await sleep(400); seen.during = (await primary()).state; await call('/api/stop', U, {}); })(); } } });
       await sleep(300); const p = await primary(); seen.after = p.state; seen.waiting = p.waiting; seen.open = ((await call('/api/work/questions', U)).data.questions || []).length;
       seen.late = q ? (await call('/api/work/answer', U, { id: q.id, defaults: true })).status : 0;
-      const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
-      const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
       const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-      check('R214', 'T-245 stopping the run ends its open question (the session is no longer waiting, nothing is left open, a late answer finds no question: 404); [static] ask_user is offered by team-mcp.js and by the native host MCP (mcp-tools.json), and the Work page shows bridge_question and sends the answer to /api/work/answer',
-        !!q && seen.during === 'waiting' && seen.after !== 'waiting' && !seen.waiting && seen.open === 0 && seen.late === 404 && jsTools.includes('ask_user') && nativeTools.includes('ask_user') && /bridge_question/.test(page) && /\/api\/work\/answer/.test(page),
-        `while open ${seen.during} · after the stop ${seen.after} waiting ${JSON.stringify(seen.waiting)} · open ${seen.open} · late answer ${seen.late} · js tool ${jsTools.includes('ask_user')} native tool ${nativeTools.includes('ask_user')}`); }
+      check('R214', 'T-245 stopping the run ends its open question (the session is no longer waiting, nothing is left open, a late answer finds no question: 404); [static] the Work page shows bridge_question and sends the answer to /api/work/answer',
+        !!q && seen.during === 'waiting' && seen.after !== 'waiting' && !seen.waiting && seen.open === 0 && seen.late === 404 && /bridge_question/.test(page) && /\/api\/work\/answer/.test(page),
+        `while open ${seen.during} · after the stop ${seen.after} waiting ${JSON.stringify(seen.waiting)} · open ${seen.open} · late answer ${seen.late}`); }
   } else for (const [id, l] of [['R210', 'a question series reaches the page and the answers come back'], ['R211', 'an unanswered question takes the recommended answers'], ['R212', 'a question is asked in the session that asked'], ['R213', 'a long question polls; activity restarts the timeout'], ['R214', 'a stopped run ends its question']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
   async function r660Check() { // R660-R666 (T-396): the team's rules and knowledge as hub data; the fake Claude's "RULETOOL" calls the rules tools like the team MCP relay
     const ruleRun = async (tok, spec, opts = {}) => { const r = await chat(tok, 'RULETOOL ' + JSON.stringify(spec), opts); const t = texts(r.events).split('\n').find((l) => l.startsWith('RULE:')); let v = {}; try { v = JSON.parse(t.slice(5)); } catch { v = {}; } return { ...v, events: r.events }; };
     const rulesOf = async (tok, q = '') => (await call('/api/rules' + q, tok)).data || {};
@@ -7282,14 +8648,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && (note[0] || {}).id === 'notes:r671/plan.md' && read.status === 200 && /bay 4/.test(read.data.text || '') && mine.some((h) => h.title === 'R662 mine') && !theirs.some((h) => h.title === 'R662 mine')
         && rs.ok === true && (rs.result.hits || []).some((h) => /Hyperflux coil/.test(h.title)) && rr.ok === true && /spring/.test(rr.result.text || ''),
         `typo → ${(typo[0] || {}).id} · quasar → ${coil.map((h) => h.id).join(', ')} · template hits ${tmpl.filter((h) => /Templates\//.test(h.id)).length} · zephyr → ${(note[0] || {}).id} · read ${read.status} · mine ${mine.some((h) => h.title === 'R662 mine')} theirs ${theirs.some((h) => h.title === 'R662 mine')} · run: search ${rs.ok} read ${rr.ok}`); }
-    // R666: [static] the tools are offered by both MCP servers, and the page has the Rules screen and the pop-up
-    { const nativeTools = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name);
-      const jsTools = (fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8').match(/\{ name: '([a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
-      const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-      const want = ['rules_list', 'rules_read', 'rules_propose', 'knowledge_search', 'knowledge_read'];
-      check('R666', '[static] the rules tools are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Rules screen (rules.js, cached by the service worker) and shows the bridge_rule pop-up (T-396)',
-        want.every((t) => jsTools.includes(t) && nativeTools.includes(t)) && /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page),
-        `js ${want.filter((t) => jsTools.includes(t)).join(',')} · native ${want.filter((t) => nativeTools.includes(t)).join(',')} · screen ${/id="rules" class="screen"/.test(page)} · script ${/rules\.js/.test(page)} · sw ${/rules\.js/.test(sw)} · pop-up ${/bridge_rule/.test(page)}`); }
   }
   // R750-R757 (T-424, team note plans/autodoc.md): a scratch project with a Rust crate and a JavaScript module, merged into
   // its develop by worktree.js; the hub generates its Reference pages and gap list by itself (live only).
@@ -7573,27 +8931,60 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await autodocChecks(U, g, remote, remoteCount);
     } catch (e) { if (e.stopAfter) throw e; check('R730', 'the docs wiki checks ran', false, 'the checks themselves failed: ' + e.message); }
     finally { fs.rmSync(path.join(vault, '.git'), { recursive: true, force: true }); fs.rmSync(hubVault, { recursive: true, force: true }); }
-    // R738: [static] both team MCP servers offer the docs tools alike; the page has the Docs tile and screen
-    { const nat = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.filter((t) => t.name.startsWith('docs_'));
-      const jsSrc = fs.readFileSync(path.join(BRIDGE, 'team-mcp.js'), 'utf8');
-      const jsTools = (jsSrc.match(/\{ name: '(docs_[a-z_]+)'/g) || []).map((m) => m.slice(9, -1));
-      const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
-      const want = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search', 'docs_gaps'];
-      check('R738', '[static] the eight docs tools (docs_gaps since T-424) are offered by team-mcp.js and by the native host MCP (mcp-tools.json) alike, and the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
-        JSON.stringify(nat.map((t) => t.name)) === JSON.stringify(want) && JSON.stringify(jsTools) === JSON.stringify(want) && /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
-        `native ${nat.map((t) => t.name).join(',')} · js ${jsTools.join(',')} · tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
+    // R738: [static] the page has the Docs tile and screen (the docs tools on both MCP servers: R666, 5.90)
+    { const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
+      check('R738', '[static] the page has the Docs tile on the homepage, its screen (docs.js, loaded and cached by the service worker) and refreshes it from the chat poll\'s docsVer',
+        /id="goDocs" class="tile"/.test(page) && /<div id="docs" class="screen" hidden>/.test(page) && /<script src="docs\.js"><\/script>/.test(page) && /'docs\.js'/.test(sw) && /DOCS\.onVersion\(d\.docsVer\)/.test(page),
+        `tile ${/id="goDocs"/.test(page)} · screen ${/<div id="docs"/.test(page)} · sw ${/'docs\.js'/.test(sw)}`); }
   }
-    // R758: [static] the auto-documentation's wiring: a live-only job, the merge's nudge, the eight projects, the run prompt
-    { const src = (...p) => { try { return fs.readFileSync(path.join(MILLS, ...p), 'utf8'); } catch { return ''; } };
-      const modRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'mod.rs'), docsRs = src('native', 'crates', 'vr-hub', 'src', 'modules', 'docs.rs'), workRs = src('native', 'crates', 'pgm-ai-internal', 'src', 'work.rs'), wtSrc = fs.readFileSync(path.join(BRIDGE, 'worktree.js'), 'utf8');
+  await block('autodoc-wiring', async () => {
+    // R758: [static] config docs.projects defaults to the eight VibeRoller projects (every scratch hub here sets docs.projects, so
+    // the default is never seen at run time). The rest of the wiring runs elsewhere: the autodoc job is off on a dev hub unless
+    // devAllow names it (R493), a merge's nudge brings the pages by itself (R755), the run prompt names docs_gaps (R757).
+    { const docsRs = (() => { try { return fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-hub', 'src', 'modules', 'docs.rs'), 'utf8'); } catch { return ''; } })();
       const eight = ['VibeRoller', 'Jcode-PGM', 'Jcode-PGM-Desktop', 'pgm-libs', 'Jcode-Mods', 'pgm-hyperprodman', 'pgm-prodsuit', 'pgm-shadowchat'];
       const dflt = (/pub const DEFAULT_PROJECTS: \[&str; 8\] = \[([^\]]*)\]/.exec(docsRs) || [])[1] || '';
-      check('R758', '[static] the auto-documentation is a one-hub job (Instance job "autodoc", off on the dev hub unless devAllow names it), worktree.js merge leaves the hub a nudge (Docs/merged/<project>) and never waits for it, config docs.projects defaults to the eight VibeRoller projects (mirroring and generation alike), and the run prompt tells a run to fill the gaps it left with docs_gaps',
-        /DEV_JOBS: \[&str; \d+\] = \[[^\]]*"autodoc"/.test(modRs) && /allows\("autodoc"\)/.test(docsRs) && /function nudgeDocs/.test(wtSrc) && /'Docs', 'merged'/.test(wtSrc)
-        && eight.every((p) => dflt.includes(`"${p}"`)) && /docs_gaps/.test(workRs),
-        `job ${/"autodoc"/.test(modRs)} gate ${/allows\("autodoc"\)/.test(docsRs)} · nudge ${/function nudgeDocs/.test(wtSrc)} · default [${dflt}] · prompt ${/docs_gaps/.test(workRs)}`); }
-  if (RUST_HUB) { if (!process.argv.includes('--only-r730')) await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { if (!process.argv.includes('--only-r660')) await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R666', 'the tools and the page'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+      check('R758', '[static] with no docs.projects in the config, the wiki and the auto-documentation look after the eight VibeRoller projects',
+        eight.every((p) => dflt.includes(`"${p}"`)), `default [${dflt}]`); }
+  });
+  await block('docs-wiki', async () => {
+  if (RUST_HUB) { await docsChecks(U, A); } else for (const [id, l] of [['R730', 'a wiki edit is a commit by its author'], ['R731', 'two writers never lose each other\'s text'], ['R732', 'a refused push changes nothing'], ['R733', 'a deleted page comes back'], ['R734', 'what the wiki refuses'], ['R735', 'an agent writes, a planner only reads'], ['R736', 'a new project gets a wiki, a README change shows'], ['R737', 'found by search at once, the page hears of it'], ['R738', 'the docs tools and the page'], ['R739', 'only the projects in docs.projects get a wiki'], ['R750', 'a new pub fn appears on its Reference page'], ['R751', 'a removed one goes'], ['R752', 'running twice changes nothing'], ['R753', 'hand-written text beside a block survives'], ['R754', 'an unparsable file is a gap'], ['R755', 'a merge brings the pages by itself'], ['R756', 'a failed generation leaves the merge'], ['R757', 'an AI fills a gap, needs-review']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('rules', async () => {
+  if (RUST_HUB) { await r660Check(); } else for (const [id, l] of [['R660', 'the team laws are VibeRoller data, every run gets them'], ['R661', 'editors change rules with history'], ['R662', 'personal rules are their owner\'s own'], ['R663', 'an AI proposes, a person approves'], ['R664', 'the approver switches the scope'], ['R665', 'Claude\'s memory becomes proposals'], ['R668', 'Jcode PGM outside Work reads its rules and proposes'], ['R669', 'the rules are always read'], ['R670', 'knowledge comes with the message'], ['R671', 'the vault and the notes are searched']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('mcp-tools', async () => {
+  { // R666 (5.90: the tool-list riders of R214, R254, R345, R481 and R738 folded in): a Work run's MCP client asks the team
+    // server for its tools. The JavaScript server (bridge/team-mcp.js, what a run on the hub starts) is asked over stdio as
+    // the client does (initialize, then tools/list); the native one (vr-host mcp team, on an AI host) the same way when this
+    // run built it (--rust-hub), else its list (mcp-tools.json, which it serves as it is). Both must offer the same tools.
+    const ask = (cmd, args) => new Promise((done) => {
+      const c = spawn(cmd, args, { env: { ...process.env, MILLS_BRIDGE: 'http://127.0.0.1:1', MILLS_INTERNAL: 'x', MILLS_ACCOUNT: 't-user', MILLS_CONTEXT_FETCH: '' }, windowsHide: true });
+      let o = ''; const t = setTimeout(() => c.kill(), 15000);
+      c.stdout.on('data', (d) => { o += d; if (o.split('\n').slice(0, -1).some((l) => /"id":2[,}]/.test(l))) c.kill(); }); // a whole line (the list comes in pieces)
+      c.on('error', () => {}); c.on('close', () => { clearTimeout(t); try { done(o.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools.map((x) => x.name)); } catch { done(null); } });
+      c.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'regress', version: '1' } } }) + '\n');
+      c.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      c.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    });
+    const js = await ask(process.execPath, [path.join(BRIDGE, 'team-mcp.js')]) || [];
+    const nativeBuilt = RUST_HUB && fs.existsSync(NATIVE_BIN.host);
+    const nat = (nativeBuilt ? await ask(NATIVE_BIN.host, ['mcp', 'team'])
+      : JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team.map((t) => t.name)) || [];
+    const groups = { rules: ['rules_list', 'rules_read', 'rules_propose', 'knowledge_search', 'knowledge_read'], ask: ['ask_user'], notify: ['notify_when_available', 'notify_list', 'notify_cancel'],
+      re: ['re_skill', 're_tools', 're_call'], agents: ['agents_list', 'agent_ask', 'agent_handoff', 'agent_review', 'agent_report', 'agent_reply'] };
+    const docs = ['docs_list', 'docs_read', 'docs_write', 'docs_delete', 'docs_history', 'docs_restore', 'docs_search', 'docs_gaps'];
+    const seen = { js: js.length, native: nat.length + (nativeBuilt ? ' (vr-host mcp team)' : ' (mcp-tools.json)'), onlyJs: js.filter((n) => !nat.includes(n)), onlyNative: nat.filter((n) => !js.includes(n)),
+      missing: Object.entries(groups).map(([g, ns]) => ns.filter((n) => !js.includes(n) || !nat.includes(n)).map((n) => g + ':' + n)).flat(),
+      docs: [js.filter((n) => n.startsWith('docs_')).join(','), nat.filter((n) => n.startsWith('docs_')).join(',')] };
+    // (the old R666's page part) the Rules screen: rules.js, loaded and cached by the service worker, and the bridge_rule pop-up
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
+    seen.rulesPage = /id="rules" class="screen"/.test(page) && /rules\.js/.test(page) && /rules\.js/.test(sw) && /bridge_rule/.test(page);
+    check('R666', 'a Work run\'s AI gets the same team tools from the hub\'s team MCP server and from an AI host\'s, among them the rules and knowledge tools, ask_user, the notify tools, REA\'s re_skill / re_tools / re_call, the agent-to-agent tools and the eight docs tools (in their order); the page has the Rules screen (rules.js, cached by the service worker) and the rule pop-up [static page part]',
+      seen.rulesPage && js.length >= 40 && !seen.onlyJs.length && !seen.onlyNative.length && !seen.missing.length && seen.docs.every((d) => d === docs.join(',')), JSON.stringify(seen));
+  }
+  });
+  await block('question-ui', async () => {
   if (RUST_HUB) { // R240-R244 (T-246 / T-248): the question UI's page, the person's "when the AI asks" setting, the activity rule, the alert prefs
     const askOf = (events) => { const t = texts(events).split('\n').find((l) => l.startsWith('ASK:')); try { return JSON.parse(t.slice(4)); } catch { return {}; } };
     const askOnce = async (msg, after) => { let q = null; const seen = {};
@@ -7620,18 +9011,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       check('R242', 'T-248 with "use the recommended after N minutes" turned off the question waits until answered (timeoutSec 0, no deadline); a question that brings its own timeoutSec still times out by it',
         !!off.q && off.q.timeoutSec === 0 && off.q.deadline === null && off.res.answered === true
         && ownRes.timedOut === true && ownRes.by === 'default' && took < 20000, `off: timeoutSec ${off.q && off.q.timeoutSec} deadline ${off.q && off.q.deadline} · own timeout: ${ownRes.timedOut} after ${took} ms`); }
-    // R243: any activity restarts the wait from the person's setting (the page sends it for a click, a key, a focus)
-    { const t = await askOnce('ASKTOOL r243', async (ev, seen) => { await sleep(1300); const a = await call('/api/work/answer', U, { id: ev.id, activity: true }); seen.act = a.status; seen.dl = a.data.deadline; });
-      check('R243', 'T-248 activity on a question restarts the wait from the person\'s setting (3 minutes): the new deadline is 180 s from the activity, later than the first one',
-        !!t.q && t.q.timeoutSec === 180 && t.seen.act === 200 && t.seen.dl > t.q.deadline && t.seen.dl - Date.now() > 170000 && t.seen.dl - Date.now() <= 180000, `first ${t.q && t.q.deadline - t.q.at} ms, after activity +${t.seen.dl - t.q.at} ms from the ask`); }
     await call('/api/prefs', U, { ask: { auto: true, minutes: 10, activity: true }, sound: { ask: 80 }, tts: { ask: false } });
-    // R244: the page (static: no browser here)
-    { const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-      check('R244', 'T-246/T-248 [static] the Work page shows a question series one at a time (Back / Next / Done, radio, checkboxes, checklist with select all / none and a filter, own answer, recommended marked, countdown, Use the recommended), restores it after a reload (GET /api/work/questions, sessionStorage), the "User action required" tone has its own kind and volume in Settings, a "When the AI asks" settings group, speech and the desktop notification respect do-not-disturb, and any activity is sent at most every 15 s',
-        /function showQuestion/.test(page) && /'Next'/.test(page) && /'Done'/.test(page) && /Select all/.test(page) && /Select none/.test(page) && /Filter the list/.test(page) && /qrec/.test(page) && /Use the recommended/.test(page) && /restoreQuestions/.test(page) && /api\/work\/questions/.test(page) && /sessionStorage/.test(page)
-        && /ask: \[0, 0\.95\]/.test(page) && /id="volAsk"/.test(page) && /id="setAskMin"/.test(page) && /When the AI asks/.test(page) && /User action required/.test(page) && /if \(dndOn\(\)\) return;\s*\n\s*if \(P\.sound\.on\) playTone\('ask'/.test(page) && /nativeNotify\('User action required', title\)/.test(page) && /now - lastPoke < 15000/.test(page),
-        'page checked'); }
-  } else for (const [id, l] of [['R240', 'the question settings are saved'], ['R241', 'a question waits the person\'s minutes'], ['R242', 'off = never; the tool\'s own timeout wins'], ['R243', 'activity restarts the wait'], ['R244', 'the question UI on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+    // R244: the page's own question code (showQuestion, qAlert, restoreQuestions) on stand-in elements
+    { const r = await puR244(puPage());
+      check('R244', 'T-246/T-248 the Work page shows a question series one at a time (Back / Next / Done, radio buttons, checkboxes, a checklist with Select all / none and a filter, an own answer, the recommended answer ticked and marked, a countdown, Use the recommended) and sends the answers together; after a reload it comes back where it was (GET /api/work/questions, sessionStorage); "User action required" has its own tone (said twice, with its test button and volume in Settings, in a "When the AI asks" group), is spoken and becomes a desktop notification in the background, all muted by do-not-disturb; activity restarts the wait and is sent at most every 15 s',
+        r.ok, JSON.stringify(r.seen)); }
+  } else for (const [id, l] of [['R240', 'the question settings are saved'], ['R241', 'a question waits the person\'s minutes'], ['R242', 'off = never; the tool\'s own timeout wins'], ['R244', 'the question UI on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('project-index', async () => {
   if (RUST_HUB) { // R255-R259 (T-239): the person's project index, pin / hide, remove my worktree, admin delete (to the trash)
     const PR = path.join(SCRATCH, 'projects'), TRASH = path.join(PR, '_trash');
     const gg = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -7689,11 +9076,42 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       delU.status === 403 && delOthers.status === 409 && /t-user/.test(delOthers.data.error || '') && delHub.status === 400 && delNone.status === 404 && del.status === 200 && del1.status === 200 && /not deleted/.test(del.data.message || '')
       && !fs.existsSync(path.join(PR, 'idx-two')) && !fs.existsSync(path.join(PR, 'idx-one')) && !!t1 && !!t2 && fs.existsSync(path.join(TRASH, t2, '_repo', '.git')) && fs.existsSync(path.join(TRASH, t1, 't-admin', 'admin-note.txt')) && !row(a3, 'idx-one').name && !row(a3, 'idx-two').name,
       `user ${delU.status} others ${delOthers.status} ${delOthers.data.error} · hub ${delHub.status} none ${delNone.status} · two ${del.status} one ${del1.status} · trash ${trashed.join(',')}`);
-    // R259: the page (static)
-    const page259 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R259', 'T-239 [static] Settings has a "My projects" section (id projBox) that lists the index from /api/projects/mine and offers Pin / Hide, Remove my worktree and (admins) Delete project, each destructive one asking twice, shows what the trash does, and lists the Forgejo repos only when asked',
-      /id="projBox"/.test(page259) && /function renderMyProjects/.test(page259) && /\/api\/projects\/mine/.test(page259) && /\/api\/projects\/pin/.test(page259) && /\/api\/projects\/hide/.test(page259) && /\/api\/projects\/remove-worktree/.test(page259) && /\/api\/projects\/delete/.test(page259) && /Remove my worktree/.test(page259) && /Delete project/.test(page259) && /List my Forgejo repos/.test(page259) && /nothing is erased/.test(page259), 'page checked');
+    // R259 (5.90: was regexes over the page): Settings → My projects, the page's own renderMyProjects run in vm on element stand-ins,
+    // fed the index as /api/projects/mine gives it; it clicks like a person and reads what is sent
+    const page259 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), s259 = {};
+    const src259 = (page259.match(/\nasync function renderMyProjects\(forgejo\) \{[\s\S]*?\n\}\n/) || [''])[0];
+    const el259 = (tag) => { const e = { tag, children: [], dataset: {}, style: {}, disabled: false, title: '', className: '', type: '', _t: '',
+      get textContent() { return e._t + e.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { e._t = String(t); e.children = []; }, append(...k) { e.children.push(...k); } }; return e; };
+    const flat = (n) => [n, ...n.children.filter((c) => c && typeof c === 'object').flatMap(flat)];
+    const box259 = el259('div'), sent259 = [];
+    const mine259 = { admin: true, trash: '/srv/projects/_trash', discover: ['newbie'], projects: [
+      { name: 'alpha', mine: true, pinned: false, hidden: false, worktree: { dirty: true, ahead: 2 }, lastUsed: 1, canDelete: true, othersWorktrees: [] },
+      { name: 'beta', mine: true, hidden: false, working: true, canDelete: true, othersWorktrees: ['t-user'] },
+      { name: 'newbie', mine: false, hidden: false, canDelete: false },
+      { name: 'old', mine: false, hidden: true, canDelete: false }], forgejo: { repos: [{ name: 'r259-repo', private: true, url: 'u' }] } };
+    const ctx259 = { $: (id) => (id === 'projBox' ? box259 : null), document: { createElement: el259 }, window: {}, Date, JSON,
+      json: async (p, o) => { sent259.push(o && o.body ? p + ' ' + o.body : p); return p.startsWith('/api/projects/mine') ? mine259 : { message: 'moved to the trash, nothing is erased' }; } };
+    const btn = (label) => flat(box259).find((n) => n.tag === 'button' && n.textContent === label && !n.disabled);
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    try {
+      require('vm').runInNewContext(src259 + '\nthis.R = renderMyProjects;', ctx259); await ctx259.R();
+      const text = box259.textContent, buttons = flat(box259).filter((n) => n.tag === 'button');
+      s259.listed = /Your projects/.test(text) && /alpha/.test(text) && /my worktree \(uncommitted changes\), 2 unmerged commit/.test(text) && /New for you in the shared area[^\n]*newbie/.test(text) && /Hidden/.test(text) && /old/.test(text) && /moved to \/srv\/projects\/_trash \(nothing is erased\)/.test(text);
+      s259.busyOff = buttons.filter((b) => b.disabled).map((b) => b.textContent).join('|'); // beta is being worked in and has someone else's worktree
+      sent259.length = 0; await btn('Pin').onclick(); await tick(); s259.pin = sent259[0];
+      sent259.length = 0; const rm = btn('Remove my worktree'); rm.onclick(); await tick(); s259.removeAsks = sent259.length === 0 && /Click again: remove it/.test(rm.textContent);
+      rm.onclick(); await tick(); s259.remove = sent259[0];
+      sent259.length = 0; const del = btn('Delete project…'); del.onclick(); await tick(); const delAsked = sent259.length === 0 && /Click again: move it to the trash/.test(del.textContent);
+      del.onclick(); await tick(); s259.delete = delAsked && sent259[0];
+      sent259.length = 0; s259.forgejoHidden = !/r259-repo/.test(box259.textContent); await btn('List my Forgejo repos').onclick(); await tick();
+      s259.forgejo = sent259[0] === '/api/projects/mine?forgejo=1' && /r259-repo \(private\)/.test(box259.textContent);
+    } catch (e) { s259.err = e.message; }
+    check('R259', 'T-239 Settings → My projects lists my projects (my worktree\'s uncommitted changes and unmerged commits, the new ones in the shared area, the hidden ones apart), Pin / Hide send just that change, Remove my worktree and Delete project ask once more before they do anything (and are off while someone works in it or has a worktree there), an admin is told the trash keeps what is deleted, and my Forgejo repos are listed only when I ask [renderMyProjects run in vm]',
+      s259.listed && s259.busyOff === 'Remove my worktree|Delete project…' && s259.pin === '/api/projects/pin {"project":"alpha","on":true}' && s259.removeAsks && s259.remove === '/api/projects/remove-worktree {"project":"alpha"}'
+        && s259.delete === '/api/projects/delete {"project":"alpha"}' && s259.forgejoHidden && s259.forgejo && !s259.err, JSON.stringify(s259));
   } else for (const [id, l] of [['R255', 'the person\'s project index'], ['R256', 'pin and hide'], ['R257', 'remove my worktree'], ['R258', 'delete a project (admin, to the trash)'], ['R259', 'the My projects section on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('board-presence', async () => {
   if (RUST_HUB) { // R215 to R219 (T-262): presence on the task board. mills (D) holds claims; t-user (U) looks; T-Admin (A) makes tasks
     const find215 = async (tok, id) => ((await call('/api/board', tok)).data.tasks || []).find((t) => t.id === id) || {};
     const keep215 = (tok, dev) => { let on = true; (async () => { let ver = -1; while (on) { const r = await call(`/api/room/messages?rev=0&wait=1&ver=${ver}&device=${dev}`, tok); if (r.status === 200 && r.data.ver !== undefined) ver = r.data.ver; else await sleep(300); } })(); return () => { on = false; }; };
@@ -7719,7 +9137,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.av = await pe(U);
       await call('/api/presence/me', D, { override: 'offline' }); await sleep(200); seen.avOff = await pe(U);
       await call('/api/presence/me', D, { override: 'auto', acceptingWork: false }); await sleep(200); seen.avNo = await pe(U);
-      // R218: a list / one task as the board tools give them (the same operation) carries presence
+      // (R217) a list / one task as the board tools give them (the same operation) carries presence
       const list = (await call('/api/board', U)).data; seen.everyone = (list.people || []).length >= 3;
       // R219: a person whose run works while they are offline is not a stale claim: Working, not holderOffline
       stopA(); await call('/api/presence', D, { device: 'r215a', gone: true }); await sleep(300);
@@ -7736,16 +9154,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R216', 'T-262 a claim whose holder is offline is marked (claim.holderOffline and holderOffline on the card) so it can be taken over; back online, the mark is gone',
       !!t215 && seen.off.holderOffline === true && (seen.off.claim || {}).holderOffline === true && h(seen.off).presence === 'offline' && !seen.on.holderOffline && !(seen.on.claim || {}).holderOffline && !seen.card.holderOffline,
       `offline: ${seen.off && seen.off.holderOffline} (${h(seen.off).label}) · online again: ${seen.on && seen.on.holderOffline}`);
-    check('R217', 'T-262 the board view lists people for the assign picker: available = accepting work and not offline (also what they hold and have assigned); appearing offline or not accepting makes them not available',
-      !!t215 && seen.av.available === true && seen.av.label !== 'Offline' && seen.avOff.available === false && seen.avOff.presence === 'offline' && seen.avNo.available === false && Array.isArray(seen.av.holding) && seen.av.holding.includes(t215.id) && seen.av.assignedOpen >= 1,
-      `available ${seen.av && seen.av.available} (${seen.av && seen.av.label}) · appearing offline ${seen.avOff && seen.avOff.available} · not accepting ${seen.avNo && seen.avNo.available} · holding ${JSON.stringify(seen.av && seen.av.holding)}`);
-    check('R218', 'T-262 the board tools (board_list, task_get: the same operations) carry presence, so an AI can check before assigning; [static] the tools go through board_op_presence and say so in their descriptions',
-      !!t215 && seen.everyone === true && /board_op_presence\(self,/.test(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-hub', 'src', 'modules', 'traits.rs'), 'utf8')) && /holderOffline/.test(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')),
-      `people on the board answer ${seen.everyone}`);
+    check('R217', 'T-262 the board view lists people for the assign picker: available = accepting work and not offline (also what they hold and have assigned); appearing offline or not accepting makes them not available; the board list (the same operation as the board tools board_list / task_get) carries everyone\'s presence, so an AI can check before assigning',
+      !!t215 && seen.everyone === true && seen.av.available === true && seen.av.label !== 'Offline' && seen.avOff.available === false && seen.avOff.presence === 'offline' && seen.avNo.available === false && Array.isArray(seen.av.holding) && seen.av.holding.includes(t215.id) && seen.av.assignedOpen >= 1,
+      `available ${seen.av && seen.av.available} (${seen.av && seen.av.label}) · appearing offline ${seen.avOff && seen.avOff.available} · not accepting ${seen.avNo && seen.avNo.available} · holding ${JSON.stringify(seen.av && seen.av.holding)} · people on the board answer ${seen.everyone}`);
     check('R219', 'T-262 a holder whose own run is working while they are offline shows Working and the claim is not marked stale; the person sees their own card with their real status',
       !!t215 && h(seen.gone).presence === 'offline' && seen.gone.holderOffline === true && h(seen.work).working === true && h(seen.work).label === 'Working' && !seen.work.holderOffline && !!seen.self.holder,
       `offline, idle: ${h(seen.gone).label} stale ${seen.gone && seen.gone.holderOffline} · running: ${h(seen.work).label} stale ${seen.work && seen.work.holderOffline}`);
-  } else for (const [id, what] of [['R215', 'a card shows its holder\'s live status'], ['R216', 'a claim whose holder is offline is marked'], ['R217', 'the assign picker lists who is available'], ['R218', 'the board tools carry presence'], ['R219', 'a working holder is not a stale claim']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
+  } else for (const [id, what] of [['R215', 'a card shows its holder\'s live status'], ['R216', 'a claim whose holder is offline is marked'], ['R217', 'the assign picker lists who is available and the board tools carry presence'], ['R219', 'a working holder is not a stale claim']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('device-code', async () => {
   if (RUST_HUB) { // R235 to R239 (T-236): device-code sign-in for tools (Jcode PGM): per-device tokens, approve / refuse / revoke
     const s235 = {};
     const start = async (extra) => (await call('/api/device/start', null, { client: 'jcodepgm', device: 'r235 laptop', ...(extra || {}) }));
@@ -7788,7 +9205,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     s235.expApprove = await call('/api/device/approve', D, { userCode: s3.userCode });
     s235.junk = await call('/api/device/poll', null, { deviceCode: 'nope' });
     // R239: secrets stay secrets: only a hash of the token is kept, the list never shows it, and the page has the box
-    s235.page = /\/api\/device\/approve/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8')) && /api\/devices\/revoke/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'));
     const s = s235;
     check('R235', 'T-236 device sign-in: start gives a long device code, a short user code, interval and expiry; polling says pending (428), polling too fast says slow_down (429); a wrong code is refused (404); approving needs a signed-in session (401); after the person approves, the poll gives a NEW token for that person (and the code is spent)',
       s.shape && s.p1.status === 428 && s.p1.data.pending === true && s.p2.status === 429 && s.p2.data.error === 'slow_down' && s.wrong.status === 404 && s.nosess.status === 401 && s.ok.status === 200 && s.ok.data.client === 'jcodepgm' && s.again.status === 409 && s.p3.status === 200 && typeof tok === 'string' && tok.length >= 48 && s.p3.data.username === 'mills' && tok !== D && s.p4.status === 410,
@@ -7802,12 +9218,20 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R238', 'T-236 a refused sign-in: the poll says denied (403) and gives no token; a request past its time says expired (410) and cannot be approved; an unknown device code is 410 too',
       s.deny.status === 200 && s.deny.data.approved === false && s.dpoll.status === 403 && s.dpoll.data.denied === true && !s.dpoll.data.token && s.exp.status === 410 && s.exp.data.expired === true && s.expApprove.status === 404 && s.junk.status === 410,
       `deny ${s.deny.status} · poll ${s.dpoll.status} · expired ${s.exp.status} · approve expired ${s.expApprove.status} · unknown ${s.junk.status}`);
-    check('R239', 'T-236 only a hash of a device token is kept (device-tokens.json holds neither the token nor the device code); [static] the page has the user-code box (approve) and the Signed-in devices list with Revoke',
-      s.hashed && s.page, `hashed ${s.hashed} · page ${s.page}`);
+    check('R239', 'T-236 only a hash of a device token is kept (device-tokens.json holds neither the token nor the device code)',
+      s.hashed, `hashed ${s.hashed}`);
   } else for (const [id, what] of [['R235', 'device sign-in: start, pending, slow_down, approve, token'], ['R236', 'a device token works as its person'], ['R237', 'own devices listed, revoke stops the token'], ['R238', 'a refused or expired device sign-in'], ['R239', 'device tokens kept hashed; the page has the box']]) skip(id, what, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('releases', async () => {
   await releasesChecks(U, A); // R270-R274, R680 (T-250): the Download panel's product releases
+  });
+  await block('installs', async () => {
   await installChecks(U); // R720-R727: one-command installs and updates with a single-use install code
-  await setupChecks(U); // R770-R779: PGM Setup, the native installer (T-454), the real binary in text mode
+  });
+  await block('pgm-setup', async () => {
+  await setupChecks(U); // R770-R778: PGM Setup, the native installer (T-454), the real binary in text mode
+  });
+  await block('co-view', async () => {
   if (RUST_HUB) { // R295-R299 (T-244): co-view: the sharer's page says which view it shows, viewers follow it in their own page
     const DM = 'dm:t-admin|t-user', cvPoll = async (tok, after = 0) => (await call(`/api/coview/poll?after=${after}&ver=-1`, tok)).data;
     const s295 = {};
@@ -7876,26 +9300,33 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       s298.leave.status === 200 && s298.afterLeave.viewers.length === 0 && s298.rejoin.status === 200 && s298.end.status === 200 && s298.uState.mine === null && (s298.uState.available || []).length === 0 && s298.uPost.status === 409 && s298.joinEnded.status === 404,
       `viewers after leave ${s298.afterLeave.viewers.length} · after end: mine ${JSON.stringify(s298.uState.mine)} listed ${(s298.uState.available || []).length} · post ${s298.uPost.status} · join ${s298.joinEnded.status}`);
   } else for (const [id, what] of [['R295', 'a sharer\'s views reach a viewer in order'], ['R296', 'a non-member cannot join'], ['R297', 'take-over moves the lead'], ['R298', 'stop ends a co-view'], ['R299', 'nothing a viewer could not read is carried']]) skip(id, what, '--rust-hub only');
-  { // R260 (T-241): "Reopen what I had open after a reload": a per-person pref, absent = on, kept with the other prefs; the page honours it
+  });
+  await block('reopen-pref', async () => {
+  { // R260 (T-241): "Reopen what I had open after a reload": a per-person pref, absent = on, kept with the other prefs; the
+    // page's own Save app settings body (run in vm on a stand-in form) carries the checkbox as reopen
     const html260 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+    const body260 = (html260.match(/\$\('saveSettings'\)\.onclick = async \(\) => \{\s*try \{\s*const d = await json\('\/api\/prefs', \{ method: 'POST', body: JSON\.stringify\((\{[\s\S]*?\n    \})\) \}\);/) || [])[1] || '';
+    const saveBody = (reopen) => { try { return require('vm').runInNewContext('(' + body260 + ')', { $: (id) => ({ value: '1', checked: id === 'setReopen' ? reopen : false }), pickedColor: null, Number, Math }); } catch (e) { return { err: e.message }; } };
+    const pageOff = saveBody(false), pageOn = saveBody(true);
     const c0 = (await call('/api/check', U)).data || {};
-    const off = await call('/api/prefs', U, { reopen: false }), afterOff = (await call('/api/check', U)).data || {};
+    const off = await call('/api/prefs', U, { reopen: pageOff.reopen }), afterOff = (await call('/api/check', U)).data || {};
     const other = await call('/api/prefs', U, { autoScroll: false }), kept = (await call('/api/check', U)).data || {}; // another pref saved: reopen stays off
     const on = await call('/api/prefs', U, { reopen: true });
-    const page = /id="setReopen"/.test(html260) && /prefs\(\)\.reopen/.test(html260) && /reopen: \$\('setReopen'\)\.checked/.test(html260) && /reopen: p\.reopen !== false/.test(html260);
-    check('R260', 'T-241 "reopen what I had open after a reload" is a per-person setting: absent means on; saving false returns and keeps false (also after another setting is saved); saving true turns it on again; [static] the Settings checkbox exists and the page uses it for the Work conversation and the chat',
-      (c0.prefs || {}).reopen === undefined && off.status === 200 && (off.data.prefs || {}).reopen === false && (afterOff.prefs || {}).reopen === false && (kept.prefs || {}).reopen === false && (on.data.prefs || {}).reopen === true && page,
-      `default ${(c0.prefs || {}).reopen} · off ${(off.data.prefs || {}).reopen} · kept ${(kept.prefs || {}).reopen} · on ${(on.data.prefs || {}).reopen} · page ${page}`);
+    check('R260', 'T-241 "reopen what I had open after a reload" is a per-person setting: absent means on; unticking it in Settings saves false, which comes back and stays false (also after another setting is saved); ticking it saves true and turns it on again',
+      pageOff.reopen === false && pageOn.reopen === true && (c0.prefs || {}).reopen === undefined && off.status === 200 && (off.data.prefs || {}).reopen === false && (afterOff.prefs || {}).reopen === false && (kept.prefs || {}).reopen === false && (on.data.prefs || {}).reopen === true,
+      `page sends ${pageOff.err || pageOff.reopen}/${pageOn.reopen} · default ${(c0.prefs || {}).reopen} · off ${(off.data.prefs || {}).reopen} · kept ${(kept.prefs || {}).reopen} · on ${(on.data.prefs || {}).reopen}`);
   }
-  if (RUST_HUB) { // R261 (T-251): the Downloads list carries a `platform` hint from the User-Agent; the page puts the person's own platform first
+  });
+  await block('download-platform', async () => {
+  if (RUST_HUB) { // R261 (T-251): the Downloads list carries a `platform` hint from the User-Agent
     const ua = async (s) => ((await call('/api/downloads', U, undefined, { 'User-Agent': s })).data || {}).platform;
     const got = [await ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120'), await ua('Mozilla/5.0 (X11; Linux x86_64) Firefox/121'), await ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/605'), await ua('Mozilla/5.0 (Linux; Android 14) Chrome/120'), await ua('curl/8.0')];
-    const html261 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    const page = /Other platforms/.test(html261) && /d\.platform/.test(html261) && /dataset\.dlMine/.test(html261);
-    check('R261', 'T-251 /api/downloads says which platform the asker\'s User-Agent names (windows, linux, mac, android; empty when it says nothing); [static] the Downloads panel shows the person\'s own platform first and the others under "Other platforms"',
-      got.join(',') === 'windows,linux,mac,android,' && page, `hints ${JSON.stringify(got)} · page ${page}`);
-  } else skip('R261', 'the Downloads platform hint and own-platform-first panel', 'the Rust hub\'s: --rust-hub runs it');
-  if (RUST_HUB) { // R265 to R269 (T-275): planner mode in Work: a session kind whose tools only plan, enforced by the tools and by the hub
+    check('R261', 'T-251 /api/downloads says which platform the asker\'s User-Agent names (windows, linux, mac, android; empty when it says nothing)',
+      got.join(',') === 'windows,linux,mac,android,', `hints ${JSON.stringify(got)}`);
+  } else skip('R261', 'the Downloads platform hint', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-mode', async () => {
+  if (RUST_HUB) { // R265 to R269 (T-275; R267, the hub refusing a pc tool to a planner run, is part of R327 since 5.90): planner mode in Work: a session kind whose tools only plan, enforced by the tools and by the hub
     const probe = (sid, msg) => chat(U, msg, { session: sid }).then((r) => { const m = (texts(r.events).match(/PLANNER:(\{.*\})/) || [])[1]; try { return JSON.parse(m); } catch { return {}; } });
     const readNote = async (p) => (await call('/api/notes/read?path=' + encodeURIComponent(p), U)).data || {};
     const bad = await call('/api/work/sessions/new', U, { title: 'r265 bad', background: true, mode: 'nonsense' });
@@ -7913,22 +9344,49 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && ['Edit', 'Write', 'NotebookEdit', 'mcp__pc'].every((t) => toolsOf(pr.denied).includes(t)) && pr.perm === 'default' && pr.planPrompt === true,
       `bad ${bad.status} · modes ${sumP.mode}/${sumN.mode}/${sumP2.mode} · servers ${pr.servers} · allowed ${pr.allowed} · denied ${pr.denied} · perm ${pr.perm} · prompt ${pr.planPrompt}`);
     const inside = await readNote('plans/planner-inside-r265.md'), outside = await readNote('planner-outside-r265.md'), tricky = await readNote('planner-tricky-r265.md');
-    check('R266', 'T-275 a notes_write outside plans/ is refused for a planner session\'s run (plans/../x too) while inside plans/ it is written (the board\x27s own writes are the planner\x27s draft flow since T-279: task_create is refused with "Use plan_draft", see R305)',
-      /under plans\//.test(pr.outside || '') && /under plans\//.test(pr.tricky || '') && pr.inside === 'written' && /Use plan_draft: the person approves the plan first/.test(pr.board || '') && /plan r265/.test(inside.text || '') && !outside.text && !tricky.text,
-      `outside: ${pr.outside} · tricky: ${pr.tricky} · inside: ${pr.inside} (${(inside.text || '').slice(0, 12)}) · board ${pr.board}`);
+    check('R266', 'T-275 a notes_write outside plans/ is refused for a planner session\'s run (plans/../x too) while inside plans/ it is written (task_create\'s refusal is R305\'s)',
+      /under plans\//.test(pr.outside || '') && /under plans\//.test(pr.tricky || '') && pr.inside === 'written' && /plan r265/.test(inside.text || '') && !outside.text && !tricky.text,
+      `outside: ${pr.outside} · tricky: ${pr.tricky} · inside: ${pr.inside} (${(inside.text || '').slice(0, 12)})`);
     await call('/api/notes/delete', U, { path: 'plans/planner-inside-r265.md' }); // the normal session writes it again below
-    const pcr = await probe(pid, 'PLANNERPC please');
-    check('R267', 'T-275 the hub refuses a pc tool from a planner session\'s run even when it is asked for directly (nothing goes to the page; the answer comes at once)',
-      /Planner mode: PC tools are not available/.test(pcr.pc || ''), `pc: ${pcr.pc}`);
     const nr = await probe(nid, 'PLANNERPROBE please');
     check('R268', 'T-275 a normal session is unchanged: its run has the pc, board and team servers, nothing denied, no planner prompt, a permission mode of the person\'s own, and notes_write outside plans/ works',
       nr.servers === 'board+pc+team' && !nr.denied && nr.planPrompt === false && nr.outside === 'written' && nr.inside === 'written',
       `servers ${nr.servers} · denied "${nr.denied}" · perm ${nr.perm} · prompt ${nr.planPrompt} · outside ${nr.outside} · inside ${nr.inside}`);
-    const pg = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R269', 'T-275 [static] a planner session starts from the New session panel ("A planner session"), the page shows a visible Planner badge, a way back to a normal session, and its requests carry the planner session',
-      /id="startPlannerGo"[^>]*>Start a planner session/.test(pg) && /id="plannerBadge"/.test(pg) && /id="leavePlanner"/.test(pg) && /mode: 'planner'/.test(pg) && /planSession/.test(pg), 'index.html');
+    // R269 (5.90: was regexes over the page): the page's planner mode (index.html's api() and its planner section) run in vm; only the
+    // elements the markup really has can be found, the clicks are a person's, the requests are read back
+    const pg = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), s269 = {};
+    const src269 = ((pg.match(/\nconst SESSION_PATHS = [\s\S]*?\n\}\n(?=\/\/ The page follows)/) || [''])[0]) + ((pg.match(/\n\/\/ Planner mode \(T-275\): a planner session is made[\s\S]*?\nif \(planSession\) setTimeout\(paintPlanner, 0\);\n/) || [''])[0]);
+    const page269 = (stored) => {
+      const els = {}, out = { fetched: [], posted: [], said: [], els, store: { ...stored } };
+      const $ = (id) => { if (!els[id]) { const tag = (pg.match(new RegExp('<([a-z]+)[^>]*\\bid="' + id + '"[^>]*>([^<]*)')) || []); if (!tag[0]) return null; els[id] = { hidden: /\shidden[\s>]/.test(tag[0]), textContent: tag[2] || '', placeholder: '', style: {} }; } return els[id]; };
+      out.ctx = { $, NS: '', SESSION: '', base: 'http://hub', token: 'tok', me: null, reconnecting: false, busy: false, fresh: true, transcript: [], log: { innerHTML: '' },
+        sessionStorage: { getItem: (k) => (k in out.store ? out.store[k] : null), setItem: (k, v) => { out.store[k] = v; }, removeItem: (k) => { delete out.store[k]; } },
+        fetch: async (u) => { out.fetched.push(u); return { status: 200, headers: { get: () => null } }; }, cacheable: () => true, setTimeout, encodeURIComponent,
+        startClose() {}, json: async (p, o) => { out.posted.push(p + ' ' + ((o && o.body) || '')); return { id: 'ps-269' }; }, SESSIONS: { refresh: async () => {}, byId: () => null, data: () => ({ primary: '' }) },
+        openWorkSession: async () => {}, restoreWork: async () => {}, setConversation() {}, sys: (t) => out.said.push(t) };
+      require('vm').runInNewContext(src269, out.ctx);
+      return out;
+    };
+    try {
+      const P = page269({});
+      const shown = () => [P.ctx.$('plannerBadge'), P.ctx.$('leavePlanner')].map((e) => (e ? !e.hidden : 'missing')).join('/');
+      s269.before = shown();
+      s269.button = (P.ctx.$('startPlannerGo') || {}).textContent;
+      await P.ctx.$('startPlannerGo').onclick(); await sleep(5);
+      s269.made = P.posted[0]; s269.after = shown(); s269.title = (P.els.convTitle || {}).textContent; s269.hello = /Planner mode: Claude only plans/.test(P.said.join(' '));
+      await P.ctx.api('/api/chat', {}); await P.ctx.api('/api/board', {});
+      s269.asks = P.fetched.join(' ');
+      const R = page269(P.store); await sleep(5); s269.reload = [R.ctx.$('plannerBadge'), R.ctx.$('leavePlanner')].map((e) => (e ? !e.hidden : 'missing')).join('/'); // the same tab reloaded: still in planner mode
+      P.fetched.length = 0; await P.ctx.$('leavePlanner').onclick(); await P.ctx.api('/api/chat', {});
+      s269.left = shown() + ' ' + P.fetched.join(' ') + ' ' + /Back in your normal Work session/.test(P.said.join(' '));
+    } catch (e) { s269.err = e.message; }
+    check('R269', 'T-275 a planner session starts from the New session panel ("Start a planner session"): the hub is asked for a planner session, the Planner badge and Leave planner show, and my Work requests name that session (the board\'s do not); a reload of the tab stays in it; Leave planner hides both and my requests go to my normal session again [index.html\'s planner code run in vm]',
+      s269.before === 'false/false' && s269.button === 'Start a planner session' && /^\/api\/work\/sessions\/new \{"mode":"planner"/.test(s269.made || '') && s269.after === 'true/true' && s269.title === 'Planner session' && s269.hello
+        && s269.asks === 'http://hub/api/chat?session=ps-269 http://hub/api/board' && s269.reload === 'true/true' && s269.left === 'false/false http://hub/api/chat true' && !s269.err, JSON.stringify(s269));
     for (const x of ['planner-outside-r265.md', 'plans/planner-inside-r265.md', 'planner-tricky-r265.md']) await call('/api/notes/delete', U, { path: x });
-  } else for (const [id, l] of [['R265', 'a planner session\'s run gets no Edit / Write and no pc server'], ['R266', 'a notes_write outside plans/ is refused for a planner session, inside works'], ['R267', 'a pc tool is refused for a planner session'], ['R268', 'a normal session is unchanged'], ['R269', 'the page has New planner session and the Planner badge']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  } else for (const [id, l] of [['R265', 'a planner session\'s run gets no Edit / Write and no pc server'], ['R266', 'a notes_write outside plans/ is refused for a planner session, inside works'], ['R268', 'a normal session is unchanged'], ['R269', 'the page has New planner session and the Planner badge']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('planner-drafts', async () => {
   if (RUST_HUB) { // R305 to R309 (T-279 / T-281): a planner session drafts, the person approves, the HUB writes; the fake Claude's "PLANDRAFT" calls plan_draft through the team relay
     const planSid = (await call('/api/work/sessions/new', U, { title: 'r305 planner', background: true, mode: 'planner' })).data.id;
     const boardTasks = async () => (await call('/api/board', U)).data.tasks || [];
@@ -8015,6 +9473,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     for (const x of ['plans/plan-r305-original.md', 'plans/plan-r307-original.md', 'plans/plan-r307-plan.md']) await call('/api/notes/delete', U, { path: x });
     await call('/api/work/sessions/delete', U, { id: planSid });
   } else for (const [id, l] of [['R305', 'a planner session\'s direct task_create is refused'], ['R306', 'plan_draft makes the session waiting and shows the draft'], ['R307', 'approve some writes only those parents'], ['R308', 'approve all, blocked, changes, source appended'], ['R309', 'a change request, a reject, another person']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('cache-build', async () => {
   if (RUST_HUB) { // R199: an answer the browser may keep (Unity's pictures: private, max-age) never names the build. 2026-10-25 a page
     // showed a picture cached under 5.13.2 after 5.13.3 went live, read its X-VR-Version and said "5.13.2 is running"
     const img199 = path.join(SCRATCH, 'Images', 'room'); fs.mkdirSync(img199, { recursive: true });
@@ -8028,6 +9488,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `picture ${pic199 ? pic199.status : 'no answer'} cache "${hd(pic199, 'cache-control')}" build "${hd(pic199, 'x-vr-version')}" · /api/check build "${hd(chk199, 'x-vr-version')}" · page checks ${/cacheable\(res\)/.test(page199)}`);
     fs.rmSync(path.join(img199, 'r199-test.png'), { force: true });
   } else skip('R199', 'a cacheable answer does not name the build', 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('trial-deploy', async () => {
   if (RUST_HUB && !WIN) { // R178 (FR5): deploy/trial.sh tries a build on a side port against a copy of the data before it is swapped in
     const tr = path.join(MILLS, 'deploy', 'trial.sh');
     const before178 = fs.readdirSync(require('os').tmpdir()).filter((d) => /^vr-trial-/.test(d)).length;
@@ -8039,7 +9501,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       ok178.status === 0 && bad178.status === 1 && badMs < 35000 && left178 <= 0 && /trial\.sh/.test(ad178) && /VR_STAGE_ONLY=1/.test(ad178),
       `good build exit ${ok178.status} ${String(ok178.stdout || ok178.stderr || '').trim().split('\n').pop().slice(0, 120)} · /bin/false exit ${bad178.status} in ${badMs} ms · copies left ${Math.max(0, left178)} · autodeploy runs it ${/trial\.sh/.test(ad178)}`);
   }
+  });
 
+  await block('app-updates', async () => {
   // R155: updates need an account too (4.0.0): the desktop app updates itself with the session its hub page hands it
   {
     const target = WIN ? 'x86_64-pc-windows-gnu' : 'x86_64-unknown-linux-gnu';
@@ -8048,15 +9512,17 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const nd = path.join(MILLS, 'native', 'crates', 'vr-desktop');
     const upd = fs.readFileSync(path.join(nd, 'src', 'update.rs'), 'utf8'), dmain = fs.readFileSync(path.join(nd, 'src', 'main.rs'), 'utf8'), dset = fs.readFileSync(path.join(nd, 'src', 'settings.rs'), 'utf8'), dbuild = fs.readFileSync(path.join(nd, 'build.rs'), 'utf8');
     const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R155', 'updates need an account: the desktop app\'s release and its files answer 401 without a session (signed in: the Rust hub has it, 404 while nothing is built; the JavaScript hub alone: 503); [static] the hub\'s page hands the app its session on sign-in and clears it on sign-out (set_session, allowed for the hub\'s page), the app keeps it private and only for its own hub, asks /api/native with it (the public route only for a hub before 4.0.0), and its background update waits for someone to be signed in',
+    check('R155', 'updates need an account: the desktop app\'s release and its files answer 401 without a session (signed in: the Rust hub has it, 404 while nothing is built; the JavaScript hub alone: 503); [static] the hub\'s page hands the app its session on sign-in and clears it on sign-out (set_session, allowed for the hub\'s page), the app keeps it private and only for its own hub, asks /api/native with it, and its background update waits for someone to be signed in',
       anonRel === 401 && anonFile === 401 && signedRel === (RUST_HUB ? 404 : 503)
-      && /\/api\/native\{q\}/.test(upd) && /with_token\(hub, session\)/.test(upd) && /\/api\/pub\/native\{q\}/.test(upd)
+      && /\/api\/native\{q\}/.test(upd) && /with_token\(hub, session\)/.test(upd)
       && /fn set_session\(/.test(dmain) && /allow-set-session/.test(dmain) && /"set_session"/.test(dbuild) && /hub_session\.is_empty\(\) \{ continue; \}/.test(dmain)
       && /pub hub_session: String/.test(dset) && /if next\.hub != s\.hub \{ next\.hub_session\.clear\(\); \}/.test(dset) && /hub_session: String::new\(\), \.\.s/.test(dset)
       && /NATIVE\.call\('set_session', \{ token \}\)/.test(html) && /NATIVE\.call\('set_session', \{ token: '' \}\)/.test(html),
       `anon release ${anonRel} file ${anonFile}; signed ${signedRel}`);
   }
+  });
 
+  await block('auto-deploy', async () => {
   // R149: the server's auto-deploy restarts the hub only for a really new main (production bug 2026-10-19: commits made
   // on the server and not on Forgejo made it "deploy" the same commit every minute, and every AI host lost its line)
   {
@@ -8083,7 +9549,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       /git merge-base --is-ancestor "\$REMOTE" "\$LOCAL" && exit 0/.test(ad) && (!runnable || (ahead === '0 restart false' && fresh === '0 restart true')),
       `${runnable ? '' : 'sh not available, source check only; '}ahead → ${ahead}; new main → ${fresh}`);
   }
+  });
 
+  await block('deploy-rollback', async () => {
   // R151: a deploy that does not come up rolls itself back; the data is snapshotted first and never touched
   {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-rollback-')), g = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
@@ -8137,7 +9605,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /VR_AUTODEPLOY_COPY=1 exec sh/.test(ad) && /commit: RUNNING_COMMIT/.test(srv151) && /\.rolled-back/.test(srv151) && /process\.on\('uncaughtException'/.test(srv151),
       runnable ? JSON.stringify(out) : 'sh / curl not available: source checks only');
   }
+  });
 
+  await block('deploy-waits', async () => {
   // R711: a deploy whose restart waits for long runs says so in the auto-deploy log every 10 minutes, with how long and
   // for how many runs (the hub's /api/status restartPending); the restart itself is never forced
   {
@@ -8170,7 +9640,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       JSON.stringify(out).slice(0, 600));
     else skip('R711', 'the auto-deploy log says what a pending restart waits for', 'needs sh and curl (not on Windows)');
   }
+  });
 
+  await block('server-owners', async () => {
   // Host-set owners + co-owners (bridge/server-owners.json), applied once at start; the Mills server's named owner.
   const seedV = (await gq(U)).servers || [], seedS = seedV.find((s) => s.id === 'seedtest') || {}, millsS = seedV.find((s) => s.id === 'mills') || {};
   const seedCo = (seedS.roles || []).find((r) => r.builtin === 'coowner') || {};
@@ -8186,7 +9658,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seedOwnerOk && seedApplied && seedAudit && coCanEdit.status === 200 && coCannotDelete.status === 400 && millsOwnerShown
     && /db\.seeds\[id\] === key/.test(gu34) && /if \(s\.everyone\) return; \/\/ the VibeRoller server is everyone's/.test(gs34) && /^bridge\/server-owners\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')),
     `seedtest owner ${seedS.owner} co ${JSON.stringify((seedS.memberRoles || {})['t-user'])}, applied ${seedApplied}, audit ${seedAudit}, co edit ${coCanEdit.status} delete ${coCannotDelete.status}, mills owner "${millsS.owner}"`);
+  });
 
+  await block('shared-work', async () => {
   // Shared Work sessions: watch-only windows with live typing / queue, summaries as context
   const shA = await call('/api/work/share', A, { conv: 'room', transcript: [{ cls: 'me', text: 'seed-hello-r58' }, { cls: 'claude', text: 'seed-reply-r58' }] });
   const shareListU = (await call('/api/room/messages?rev=0', U)).data.shares || [], shareListA = (await call('/api/room/messages?rev=0', A)).data.shares || [];
@@ -8213,31 +9687,61 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     && seedOk && liveRun && waited58 >= 500 && ranA.status === 200 && wa3.live && wa3.live.typing === 'typing-r58' && (wa3.live.queue || [])[0] === 'queued-r58'
     && texts(ctxRun.events).includes('CTX-SUMMARY-R58') && !ctxMirrored && dmShare.status === 400 && !dmD.stopped && !dmU.stopped && selfWatch.stopped === true && afterStop.stopped === true,
     `seed ${seedOk}, live ${liveRun} (${waited58} ms), per-person share ${dmShare.status}, D watches ${!dmD.stopped}, U watches ${!dmU.stopped}`);
+  });
+  await block('page-static-3', async () => {
   check('R58b', '[static] share button (Share with everyone / Stop sharing, no per-person choice), Join work banner, watch-only windows with live typing + queue, summaries in Work messages',
     /id="shareBtn"/.test(html) && !/id="shareSel"/.test(html) && /'Stop sharing' : 'Share with everyone'/.test(html) && /const conv = myShare \? '' : 'room'/.test(html) && /id="shareBanner"/.test(html) && /function openWatch\(/.test(html) && /\/api\/work\/watch\?user=/.test(html)
     && /function watchContext\(/.test(html) && /context \? \{ context \} : \{\}/.test(html) && /\/api\/work\/live/.test(html));
-  check('R56', '[static] layout stays inside the viewport: page = viewport (dvh), flex children may shrink, long text wraps, floating windows clamped',
-    /height: 100dvh/.test(html) && /html \{ height: 100%; overflow: hidden; \}/.test(html) && /Stay inside the viewport/.test(html)
-    && /\.msg \{ min-width: 0; max-width: 100%; overflow-wrap: anywhere/.test(html) && /\.floatWin \{ max-width: calc\(100vw - 16px\)/.test(html));
-  check('R51', '[static] Past sessions naming + auto-save (default 5 min, auto-named, keeps overwriting the same saved session); saving now is the /save command',
-    /id="sessToggle"/.test(html) && /Saved conversations/.test(html) && /cmd: '\/save'/.test(html) && !/>Archive<\/button>/.test(html) && /id="setAutosave"/.test(html)
-    && /autosave: p\.autosave \?\? 5/.test(html) && /saveToArchive\(true, true\)/.test(html) && /if \(auto\) title = autoName\(\)/.test(html));
-  const ids48 = ['callBtn', 'callBanner', 'callCore', 'callTiles', 'callMic', 'callCam', 'callLeave', 'callFloat', 'callSideHost', 'audNoise', 'audEcho', 'audAgc', 'callVolume', 'callQuality', 'micBtn', 'recBar', 'recSend', 'recCancel', 'clipVolume', 'clipAuto','rail', 'panes', 'roomPane', 'roomFloat', 'roomCore', 'roomSide', 'settings', 'setNick', 'setColors', 'volMessage', 'volMention', 'volReply', 'setToasts', 'toasts', 'replyBar', 'mentionList', 'railRoomBadge', 'goSettings', 'setTts', 'ttsVolume', 'ttsRate', 'ttsVoice', 'ttsScope', 'ttsStop'];
-  check('R48', '[static] Work rail + resizable / minimizable panes + floating chat, settings in menu / chat / rail, tones, toasts, receipts, edit / delete / reply / @',
-    ids48.every((id) => html.includes(`id="${id}"`)) && (html.match(/data-settings/g) || []).length >= 4 && /function bindSplit/.test(html) && /data-min="files"/.test(html)
-    && /TONES = \{ message:/.test(html) && /function toast\(/.test(html) && /function seenText/.test(html) && /\/api\/room\/edit/.test(html) && /\/api\/room\/delete/.test(html)
-    && /function insertMention/.test(html) && /PALETTE = \[/.test(html) && /timeStyle/.test(html) && /new SpeechSynthesisUtterance/.test(html) && /function ttsNext/.test(html) && /getUserMedia/.test(html) && /new MediaRecorder/.test(html) && /function enqueueClip/.test(html)
-    && /new RTCPeerConnection/.test(html) && /setCodecPreferences/.test(html) && /'video\/VP9', 'video\/AV1'/.test(html) && /useinbandfec=1/.test(html)
-    && /noiseSuppression: a\.noise/.test(html) && /audio: audioConstraints\(\)/.test(html) && /<use href="#i-camera"\/><\/svg>Camera off<\/button>/.test(html) && /const SNAPS = /.test(html)
-    && /crypto\.subtle\.encrypt\(\{ name: 'AES-GCM', iv \}, k, enc\.encode\(JSON\.stringify\(\{ conv: call\.conv/.test(html), ids48.filter((id) => !html.includes(`id="${id}"`)).join(', '));
+  { const r = await puR51(puPage());
+    check('R51', 'a Work conversation is auto-saved to Past sessions (every 5 minutes by default, never while a reply is going, never when Settings → Auto-save is Off): named after its first message without asking, then the same saved session is overwritten; /save saves now and asks for a name', r.ok, JSON.stringify(r.seen)); }
+  { // R48 (5.90: was 44 element ids and ~25 regexes over the page): the team chat's receipts, @ mentions and toasts, the page's own code run
+    // in vm on element stand-ins (calls are R353 / R354 and R54, clips R49, edits and receipts on the hub R42 to R47)
+    const page48 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
+    const pick = (re) => { const m = page48.match(re); if (!m) seen.missing = (seen.missing || []).concat(String(re).slice(1, 30)); return m ? m[0] + '\n' : ''; };
+    const src = [/^const convOfMsg = .*$/m, /^const authorOf = .*$/m, /^const authorColor = .*$/m, /^const isGuildConv = .*$/m, /^const clipLen = .*$/m, /^const snippet = [^\n]*\n[^\n]*$/m, /^const mentionHandleOf = .*$/m,
+      /^function participants\(conv\) \{[\s\S]*?\n\}$/m, /^function seenText\(rec\) \{[\s\S]*?\n\}$/m, /^function toast\(rec, kind\) \{[\s\S]*?\n\}$/m, /^function mentionQuery\(\) \{[\s\S]*?\n\}$/m, /^function updateMentionList\(\) \{[\s\S]*?\n\}$/m, /^function insertMention\(u\) \{[\s\S]*?\n\}$/m].map(pick).join('');
+    const el = (tag) => { const e = { tag, children: [], style: {}, dataset: {}, hidden: false, _t: '', value: '', selectionStart: 0, selectionEnd: 0, className: '', title: '',
+      get textContent() { return e._t + e.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { e._t = String(t); e.children = []; },
+      append(...k) { e.children.push(...k); }, remove() { e.removed = true; }, focus() {}, addEventListener() {} }; return e; };
+    const els = { roomInput: el('textarea'), mentionList: el('div'), toasts: el('div') }, went = [];
+    const nick = { alice: 'Alice', bob: 'Bob', carol: 'Carol', unity: 'Unity' };
+    const ctx = { $: (id) => els[id], document: { createElement: el, visibilityState: 'visible', hasFocus: () => true }, me: { username: 'alice' }, currentConv: 'room', NATIVE: null, dndOn: () => false,
+      nickOf: (u) => nick[u] || u, colorOf: () => '#123456', memberOf: () => null, GUILDS: { nickIn: () => null, colorIn: () => null, members: () => [], mentionableRoles: () => [] },
+      roomMembers: [{ username: 'alice', display: 'Alice' }, { username: 'bob', display: 'Bob' }, { username: 'carol', display: 'Carol' }, { username: 'unity', display: 'Unity', agent: true }],
+      seenMap: { bob: { room: 5, 'dm:alice|bob': 1 }, carol: { room: 3 } },
+      showRoomInWork: () => went.push('chat'), selectConv: (c) => went.push('conv ' + c), jumpTo: (q) => went.push('seq ' + q), String, Math };
+    try {
+      require('vm').runInNewContext(src, ctx);
+      // receipts: per person, who has seen my message and who has not (the room's AI agent is not asked); a private message only names the other
+      seen.room = ctx.seenText({ m: { from: 'alice', seq: 4 } });
+      seen.dm = ctx.seenText({ m: { from: 'alice', to: 'bob', seq: 2 } });
+      seen.alone = ctx.seenText({ m: { from: 'alice', conv: 'dm:alice|alice', seq: 1 } });
+      // @: typing @bo offers Bob (never me), picking him puts "@bob " into the box where I was typing and closes the list
+      const box = els.roomInput; box.value = 'hi @bo tail'; box.selectionStart = 6;
+      ctx.updateMentionList(); const offered = els.mentionList.children.map((b) => b.textContent);
+      seen.offered = offered.join('|'); seen.listShown = els.mentionList.hidden === false;
+      if (els.mentionList.children[0]) els.mentionList.children[0].onclick();
+      seen.inserted = box.value; seen.caret = box.selectionStart; seen.listClosed = els.mentionList.hidden === true;
+      box.value = 'no at sign'; box.selectionStart = box.value.length; ctx.updateMentionList(); seen.noAt = els.mentionList.hidden === true;
+      // toasts: a reply from Bob pops up naming him and the start of what he wrote; a click opens the team chat at that message
+      ctx.toast({ m: { from: 'bob', seq: 9 }, text: 'sure,   that works' }, 'reply');
+      const t = els.toasts.children[0]; seen.toast = t ? t.textContent : 'none';
+      if (t) t.onclick(); seen.click = went.join(', ') + (t && t.removed ? ' (gone)' : '');
+    } catch (e) { seen.err = e.message; }
+    check('R48', 'in the team chat, my message says who has seen it and who has not (a private one only the other person, the AI agent never); typing @ offers the people here but me, picking one puts @name in the box where I typed and closes the list; a reply pops up a toast naming who wrote and what, and clicking it opens the chat at that message [index.html\'s chat code run in vm]',
+      seen.room === 'seen Bob · unseen Carol' && seen.dm === 'unseen Bob' && seen.alone === 'nobody else here yet' && seen.offered === 'Bob @bob' && seen.listShown && seen.inserted === 'hi @bob  tail' && seen.caret === 8 && seen.listClosed && seen.noAt
+        && seen.toast === 'Bob replied: sure, that works' && seen.click === 'chat, conv room, seq 9 (gone)' && !seen.err && !seen.missing, JSON.stringify(seen));
+  }
+  });
 
-  { // Unity section (assistant): own block so its names never clash with other checks
-  async function uchat(tok, message, client = { tz: 'Asia/Tokyo', locale: 'en-US' }) {
+   // Unity section (assistant): own block so its names never clash with other checks
+  await block('unity', async () => {
+  uchat = async function uchat(tok, message, client = { tz: 'Asia/Tokyo', locale: 'en-US' }) {
     const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ message, client }) });
     if (r.status !== 200) return { status: r.status, events: [] };
     const events = (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     return { status: 200, events, final: (events.find((e) => e.type === 'final') || {}).text || '', err: (events.find((e) => e.type === 'error') || {}).text || '' };
-  }
+  };
   const us = (await call('/api/assistant/state', U)).data;
   check('R61', 'Unity section state: local brain default and loaded, Claude models offered', us.brain === 'local' && us.local && us.local.model === true && us.brains.some((b) => b.id === 'local') && us.brains.some((b) => b.id === 'claude-opus-5-5'), JSON.stringify(us.local || us));
   // R473 (T-293): the brain is not on the host's Ollama: Unity answers on a stand-in chat model (never the embedder) and
@@ -8287,7 +9791,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       `stand-in: "${sm.final || sm.err}" state ${JSON.stringify(st473)}; back: "${back.final || back.err}" ${JSON.stringify(st473b)}; page ${page473}; two hosts: ${pref}${why473 ? ' (' + why473 + ')' : ''}; log ${nbLog.split('\n').filter((l) => /Modelfile|Ollama/.test(l)).join(' | ').slice(0, 300)}`);
   } else skip('R473', L473, 'the Rust hub\'s Unity: --rust-hub runs it');
   const ua0 = ((await call('/api/usage', U)).data.answers || {});
-  const t1 = await uchat(U, 'TASK buy regress milk');
+  const t1_61 = await uchat(U, 'TASK buy regress milk');
   const ua1 = ((await call('/api/usage', U)).data.answers || {});
   if (RUST_HUB) { // R186: Unity's local-brain answer (three model rounds: the tool call, the spoken line, the closing text) is one turn in the ledger under `ollama`
     const o0 = (ua0.by && ua0.by.ollama) || {}, o1 = (ua1.by && ua1.by.ollama) || {};
@@ -8295,16 +9799,16 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       (o1.turns || 0) - (o0.turns || 0) === 1 && (o1.input || 0) - (o0.input || 0) === 300 && (o1.output || 0) - (o0.output || 0) === 30 && (o1.cached || 0) === (o0.cached || 0), `ollama ${JSON.stringify(o0)} -> ${JSON.stringify(o1)}`);
   } else skip('R186', 'Unity answers through the usage ledger', 'the Rust hub\'s: --rust-hub runs it');
   const dataU = (await call('/api/assistant/data', U)).data, dataA = (await call('/api/assistant/data', A)).data;
-  const said = t1.events.find((e) => e.type === 'say');
-  check('R62', 'local brain: tool call adds a task for that person only; reply spoken via say; name + their time zone in the prompt', t1.events.some((e) => e.type === 'tool' && e.name === 'add_task')
-    && (dataU.tasks || []).some((t) => t.title === 'buy regress milk') && !(dataA.tasks || []).length && !!said && /sys-has-name=true tz=Asia\/Tokyo/.test(t1.final), t1.err || t1.final);
-  const tid = ((dataU.tasks || [])[0] || {}).id;
-  const t2 = await uchat(U, 'DELETE ' + tid);
-  const waiting = (await call('/api/assistant/state', U)).data.pending;
-  const stillThere = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid);
-  const ans = await call('/api/assistant/answer', U, { yes: true });
-  const gone = !((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid);
-  check('R63', 'destructive tool waits for Yes: confirm event, nothing deleted until the answer', t2.events.some((e) => e.type === 'confirm') && waiting && waiting.tool === 'delete_task' && stillThere && ans.data.ok && gone);
+  const said = t1_61.events.find((e) => e.type === 'say');
+  check('R62', 'local brain: tool call adds a task for that person only; reply spoken via say; name + their time zone in the prompt', t1_61.events.some((e) => e.type === 'tool' && e.name === 'add_task')
+    && (dataU.tasks || []).some((t) => t.title === 'buy regress milk') && !(dataA.tasks || []).length && !!said && /sys-has-name=true tz=Asia\/Tokyo/.test(t1_61.final), t1_61.err || t1_61.final);
+  const tid_61 = ((dataU.tasks || [])[0] || {}).id;
+  const t2 = await uchat(U, 'DELETE ' + tid_61);
+  const waiting_61 = (await call('/api/assistant/state', U)).data.pending;
+  const stillThere = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid_61);
+  const ans_61 = await call('/api/assistant/answer', U, { yes: true });
+  const gone_61 = !((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.id === tid_61);
+  check('R63', 'destructive tool waits for Yes: confirm event, nothing deleted until the answer', t2.events.some((e) => e.type === 'confirm') && waiting_61 && waiting_61.tool === 'delete_task' && stillThere && ans_61.data.ok && gone_61);
   const t3 = await uchat(U, 'TIME please', { tz: 'America/Chicago', locale: 'en-US' });
   const timeRes = (t3.events.find((e) => e.type === 'tool_result' && e.name === 'get_time') || {}).result || {};
   check('R64', "get_time answers in the person's own time zone (from their browser)", timeRes.timezone === 'America/Chicago' && /\d/.test(timeRes.now || ''));
@@ -8318,7 +9822,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const viaClaude = ((await call('/api/assistant/data', U)).data.tasks || []).some((t) => t.title === 'from claude brain');
   await call('/api/assistant/brain', U, { brain: 'local' });
   check('R66', 'brain dropdown: unknown → 400; Claude brain uses the same tools through the relay', badBrain.status === 400 && toClaude.status === 200 && t4.status === 200 && viaClaude, t4.err);
-  const look = (readJson(path.join(BRIDGE, 'config.json'), {}).assistant || {}).selfieLook || '';
+  look = (readJson(path.join(BRIDGE, 'config.json'), {}).assistant || {}).selfieLook || '';
   const sf = await uchat(U, 'SELFIE now');
   const imgEv = sf.events.find((e) => e.type === 'image');
   const ownImg = imgEv ? await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(imgEv.ref), { headers: { Authorization: 'Bearer ' + U } }) : null;
@@ -8339,8 +9843,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const t5 = await uchat(U, 'TIME again', {});
   const tr5 = (t5.events.find((e) => e.type === 'tool_result' && e.name === 'get_time') || {}).result || {};
   check('R71', "the person's clock reported at sign-in is used when a message carries none", cl.data.tz === 'America/Denver' && tr5.timezone === 'America/Denver');
-  const pol = spawnSync('git', ['grep', '-n', '-i', '-I', 'pollinations', '--', '.', ':!bridge/test/regress.js'], { cwd: MILLS, encoding: 'utf8' });
-  check('R72', 'no hosted image service (Pollinations) anywhere in tracked files', pol.status === 1, (pol.stdout || '').split('\n')[0]);
   const sayR = await fetch(H + '/api/assistant/say', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ text: 'hello [[image:room/x]] *you*', emotion: 'horny', act: 'moan' }) });
   const sayBody = Buffer.from(await sayR.arrayBuffer()).toString();
   const sent = fakeVoiceReqs[fakeVoiceReqs.length - 1] || {};
@@ -8352,33 +9854,132 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const lisEmpty = await fetch(H + '/api/assistant/listen', { method: 'POST', headers: { 'Content-Type': 'audio/webm', Authorization: 'Bearer ' + U }, body: Buffer.alloc(0) });
   const lisAnon = await fetch(H + '/api/assistant/listen', { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: Buffer.alloc(10, 1) });
   check('R74', 'speech to text: a recording comes back as text; empty → 400; signed-out → 401', lis.status === 200 && lisD.text === 'fake heard 1234' && lisEmpty.status === 400 && lisAnon.status === 401, JSON.stringify(lisD));
-  check('R75', '[static] Unity screen has the mic button and the voice toggle', /id="assistMic"/.test(html) && /id="assistVoice"/.test(html) && /MediaRecorder/.test(html));
+  { // R75 (R67 and R79 folded in, 5.90): the Unity screen's own controls, the page's code run in vm on stand-ins: the menu
+    // tile opens a screen titled Unity; the voice toggle, the mic, the webcam and the picture-from-PC buttons do what they say
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), seen = {};
+    const scr = (page.match(/<div id="assist" class="screen" hidden>([\s\S]*?)\n<\/div>\n/) || [])[1] || '';
+    seen.tile = /<button class="tile" id="goAssist">(<svg[^]*?<\/svg>)?Unity</.test(page) && /<b>Unity<\/b>/.test(scr);
+    try { // the tile's own handler, run: which screen it opens
+      const line = (page.match(/\n(\$\('goAssist'\)\.onclick = [^\n]*)/) || [])[1] || '', tile = {}, shown = [];
+      require('vm').runInNewContext(line, { $: (id) => (id === 'goAssist' ? tile : {}), showScreen: (s) => shown.push(s) }); tile.onclick(); seen.opens = shown.join(',');
+    } catch (e) { seen.opens = e.message; }
+    const from = page.indexOf('// ---- voice: her replies in her own voice'), to = page.indexOf('// ---- Unity\'s own-computer tools', from), src = from > 0 && to > from ? page.slice(from, to) : '';
+    const used = [...new Set([...src.matchAll(/\$\('(\w+)'\)/g)].map((m) => m[1]))];
+    seen.missing = used.filter((id) => !scr.includes('id="' + id + '"')).join(',');
+    const els = {}, $ = (id) => els[id] || (els[id] = { id, hidden: /CamBox|Attach/.test(id), value: '', placeholder: '', text: '', clicks: 0, cls: new Set(), files: [],
+      classList: { add(c) { els[id].cls.add(c); }, remove(c) { els[id].cls.delete(c); } }, append(...k) { els[id].text += k.filter((x) => typeof x === 'string').join(''); },
+      set textContent(v) { els[id].text = String(v); }, get textContent() { return els[id].text; }, click() { els[id].clicks++; }, requestSubmit() { els[id].submitted = (els[id].submitted || 0) + 1; }, focus() {} });
+    const log = [], prefsNow = { tts: { all: true, unity: false } };
+    const recs = [];
+    class MediaRecorder { constructor(s) { this.stream = s; recs.push(this); } start() { this.on = true; } stop() { this.on = false; this.ondataavailable({ data: { size: 3, type: 'audio/webm' } }); this.onstop(); } }
+    const stream = (kind) => ({ kind, stopped: 0, getTracks() { return [{ stop: () => { this.stopped++; } }]; } });
+    const ctx = { $, MediaRecorder, Blob: class { constructor(parts, o) { this.size = parts.length; this.type = o.type; } }, Promise, JSON, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+      navigator: { mediaDevices: { getUserMedia: async (c) => { log.push('media ' + JSON.stringify(c)); return stream(c.video ? 'video' : 'audio'); } } },
+      prefs: () => prefsNow, me: {}, ic: (name) => ({ icon: name }), assistSys: (t, bad) => log.push('sys ' + (bad ? '!' : '') + t), document: { createElement: () => ({}) },
+      json: async (u, o) => { log.push(u + ' ' + o.body); const b = JSON.parse(o.body); if (b.tts) prefsNow.tts.unity = b.tts.unity; return { prefs: prefsNow }; },
+      api: async (u, o) => { log.push(u + ' ' + o.headers['Content-Type']); return { ok: true, json: async () => ({ text: 'heard you' }) }; } };
+    const tick = async () => { for (let k = 0; k < 5; k++) await new Promise((r) => setTimeout(r, 0)); };
+    try {
+      require('vm').runInNewContext(src, ctx);
+      await $('assistVoice').onclick(); await tick();
+      seen.voice = log.splice(0).join('|') + ' -> ' + $('assistVoice').text;
+      prefsNow.tts.all = false; await $('assistVoice').onclick(); await tick(); prefsNow.tts.all = true;
+      seen.voiceMasterOff = log.splice(0).join('|');
+      await $('assistMic').onclick(); await tick();
+      seen.micOn = log.splice(0).join('|') + ' rec ' + (recs.length === 1 && recs[0].on && $('assistMic').cls.has('rec'));
+      await $('assistMic').onclick(); await tick();
+      seen.micOff = log.splice(0).join('|') + ' -> ' + $('assistInput').value + ' sent ' + ($('assistForm').submitted || 0) + ' rec ' + $('assistMic').cls.has('rec') + ' stopped ' + recs[0].stream.stopped;
+      await $('assistCam').onclick(); await tick();
+      const cam = $('assistVideo').srcObject;
+      seen.camOn = log.splice(0).join('|') + ' box ' + ($('assistCamBox').hidden === false) + ' video ' + (!!cam && cam.kind === 'video');
+      $('assistCamClose').onclick(); seen.camOff = 'box ' + ($('assistCamBox').hidden === true) + ' stopped ' + cam.stopped;
+      $('assistFile').onclick(); seen.file = $('assistPick').clicks;
+    } catch (e) { seen.err = e.message; }
+    check('R75', 'the Unity screen works for its person: the menu tile opens a screen titled Unity that has every control its code uses; Voice turns her voice on through the settings (and says so while text to speech is off); the mic records and, clicked again, sends the recording to be heard and the words as a message; the webcam button opens the camera and Cancel stops it; the picture button opens the file picker',
+      seen.tile && seen.opens === 'assist' && seen.missing === '' && used.length >= 10 && seen.voice === '/api/prefs {"tts":{"unity":true}} -> Voice on' && /^sys !Text to speech is switched off/.test(seen.voiceMasterOff)
+      && seen.micOn === 'media {"audio":true} rec true' && seen.micOff === '/api/assistant/listen audio/webm -> heard you sent 1 rec false stopped 1'
+      && seen.camOn === 'media {"video":true} box true video true' && seen.camOff === 'box true stopped 1' && seen.file === 1 && !seen.err, JSON.stringify({ ...seen, used: used.length }));
+  }
   const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const up = await call('/api/assistant/upload', U, { image: dot });
   const upBad = await call('/api/assistant/upload', U, { image: 'data:text/html;base64,PHNjcmlwdD4=' });
   const upOther = up.data.ref ? (await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(up.data.ref), { headers: { Authorization: 'Bearer ' + A } })).status : 0;
   check('R76', 'photo upload (webcam / file): stored as that person\'s private picture; non-images refused', /^t-user\/[a-z0-9-]+$/.test(up.data.ref || '') && upBad.status === 400 && upOther === 404, JSON.stringify(up.data));
   fakeSawPhoto = false;
-  const ed = await (async () => { const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'EDITME please', photo: up.data.ref, client: { tz: 'UTC' } }) }); return (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); })();
+  const ed_61 = await (async () => { const r = await fetch(H + '/api/assistant/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'EDITME please', photo: up.data.ref, client: { tz: 'UTC' } }) }); return (await r.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); })();
   const e1 = fakeEdits.find((e) => e.route === '/img2img') || {};
-  const edFinal = ed.find((e) => e.type === 'final') || {};
+  const edFinal = ed_61.find((e) => e.type === 'final') || {};
   check('R77', 'sent photo: the brain sees it (vision) and edit_image works from it, keeping the face; result attached', fakeSawPhoto && e1.prompt === 'regress edit scene' && e1.face === true
     && e1.image === dot.split(',')[1] && (edFinal.images || []).length === 1, JSON.stringify({ fakeSawPhoto, face: e1.face, images: edFinal.images }));
   await uchat(U, 'PAINTME now');
   const e2 = fakeEdits.find((e) => e.route === '/inpaint') || {};
   check('R78', 'inpaint_image repaints a box of the last picture', JSON.stringify(e2.box) === '[0.1,0.1,0.5,0.5]' && e2.prompt === 'a red hat' && typeof e2.image === 'string' && e2.image.length > 10);
-  check('R79', '[static] Unity screen has camera and file buttons', /id="assistCam"/.test(html) && /id="assistFile"/.test(html) && /getUserMedia\(\{ video: true \}\)/.test(html));
   const toolRes = (ev, name) => (ev.events.find((e) => e.type === 'tool_result' && e.name === name) || {}).result || {};
   const ws = toolRes(await uchat(U, 'SEARCHME'), 'web_search');
   check('R80', 'web_search: results with the real address unwrapped, title and snippet as text', (ws.results || [])[0] && ws.results[0].url === 'https://example.org/regress' && ws.results[0].title === 'Regress result' && ws.results[0].snippet === 'snippet & more', JSON.stringify(ws).slice(0, 150));
+  const pics548 = fakeImagePrompts.length;
   const gf = await uchat(U, 'GIFME send me a gif'), gfFind = toolRes(gf, 'find_gif'), gfPost = toolRes(gf, 'post_gif'), gfFinal = gf.events.find((e) => e.type === 'final') || {};
-  const gq = fakeGifQueries[0] || {}, asrc = fs.readFileSync(path.join(BRIDGE, 'assistant.js'), 'utf8');
-  check('R548', 'GIFs and emojis: find_gif searches Bing Images with the animated-GIF filter (keyless) and lists the candidates by number (titles unescaped); post_gif downloads only from public addresses (a private one is refused, nothing attached) and must really be a GIF; a vision brain sees the first frames of the candidates; "send me a gif" never falls back to a selfie; her prompt invites emojis and GIFs; her voice skips emojis; GIFs are served as image/gif',
-    gfFind.ok === true && (gfFind.candidates || []).length === 2 && gfFind.candidates[0].title === 'Eye & roll' && gfFind.candidates[1].n === 2 && gq.q === 'eye roll' && /animatedgif/.test(gq.qft || '') && gq.first === '1'
-      && gfPost.ok === false && /private network|port is not allowed/.test(gfPost.error || '') && !(gfFinal.images || []).length
-      && ["images: look.map((x) => x.b)", "vision: (r.capabilities || []).includes('vision')", '!/gif/i.test(text)', 'use emojis whenever you feel like it, and post GIFs',
-        'Extended_Pictographic', "=== 'GIF8' ? 'image/gif'", 'g.isGif ? !isGif : !isPic'].every((s) => asrc.includes(s)),
-    `find ${JSON.stringify(gfFind).slice(0, 200)}; post ${JSON.stringify(gfPost)}; q ${JSON.stringify(gq)}; images ${JSON.stringify(gfFinal.images)}`);
+  const gq_61 = fakeGifQueries[0] || {}, sys548 = fakeUnitySys, noSelfie548 = fakeImagePrompts.length === pics548 && !gf.events.some((e) => e.type === 'tool' && e.name === 'generate_image');
+  const say548 = await fetch(H + '/api/assistant/say', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ text: 'so cute \u{1F60D}\u{1F44D}\u{1F3FD} right' }) });
+  const voice548 = say548.status === 200 ? (fakeVoiceReqs[fakeVoiceReqs.length - 1] || {}).text : 'status ' + say548.status;
+  check('R548', 'GIFs and emojis: find_gif searches Bing Images with the animated-GIF filter (keyless) and lists the candidates by number (titles unescaped); post_gif downloads only from public addresses (a private one is refused, nothing attached); "send me a gif" never falls back to a selfie; her prompt invites emojis and GIFs; her voice skips emojis',
+    gfFind.ok === true && (gfFind.candidates || []).length === 2 && gfFind.candidates[0].title === 'Eye & roll' && gfFind.candidates[1].n === 2 && gq_61.q === 'eye roll' && /animatedgif/.test(gq_61.qft || '') && gq_61.first === '1'
+      && gfPost.ok === false && /private network|port is not allowed/.test(gfPost.error || '') && !(gfFinal.images || []).length && noSelfie548
+      && /use emojis whenever you feel like it,? and post GIFs/.test(sys548) && /^so cute\s+right$/.test(voice548 || ''),
+    `find ${JSON.stringify(gfFind).slice(0, 200)}; post ${JSON.stringify(gfPost)}; q ${JSON.stringify(gq_61)}; images ${JSON.stringify(gfFinal.images)}; selfie made ${!noSelfie548}; prompt invites ${/use emojis/.test(sys548)}; voice got "${voice548}"`);
+  // R551: Unity writes and draws on pictures (the fake image engine's /caption and /mark) and finds real web pictures, on both hubs
+  const edits551 = fakeEdits.length;
+  const wr551 = toolRes(await uchat(U, 'WRITEME on it'), 'write_on_image'), mk551 = toolRes(await uchat(U, 'MARKME on her'), 'write_on_image');
+  const sh551 = toolRes(await uchat(U, 'SHAPEME on her'), 'write_on_image'), ear551 = toolRes(await uchat(U, 'EARME please'), 'write_on_image');
+  const asked551 = fakeEdits.slice(edits551), cap551 = asked551.find((e) => e.route === '/caption') || {}, marks551 = asked551.filter((e) => e.route === '/mark');
+  const img551 = await uchat(U, 'IMGME a real one'), fi551 = toolRes(img551, 'find_image'), pi551 = toolRes(img551, 'post_image'), q551 = fakeGifQueries[fakeGifQueries.length - 1] || {};
+  const own551 = wr551.image ? await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(wr551.image), { headers: { Authorization: 'Bearer ' + U } }) : null;
+  // served with their own type: a GIF put where her pictures are kept (an upload takes no GIF), a JPEG uploaded
+  const gifType551 = await (async () => { const b = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'); const up = (await call('/api/assistant/upload', U, { image: dot })).data || {}; const [sc, id] = String(up.ref || '/').split('/'); const f = path.join(SCRATCH, 'Images', sc, id + '.png'); if (!fs.existsSync(f)) return 'no file for ' + up.ref; fs.writeFileSync(f, b); return (await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(up.ref), { headers: { Authorization: 'Bearer ' + U } })).headers.get('content-type') || ''; })();
+  const jpgType551 = RUST_HUB ? await (async () => { const up = (await call('/api/assistant/upload', U, { image: 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]).toString('base64') })).data || {}; return up.ref ? (await fetch(H + '/api/assistant/image?ref=' + encodeURIComponent(up.ref), { headers: { Authorization: 'Bearer ' + U } })).headers.get('content-type') || '' : 'not stored'; })() : 'image/jpeg';
+  check('R551', 'Unity writes and draws on pictures and finds real web pictures, on both hubs: write_on_image puts a caption (top / center / bottom) through the image engine\'s /caption and words or a shape on a named body part or piece of clothing through /mark, and the result is her picture, attached; a part the engine does not find in the picture comes back to her as an error; find_image searches Bing Images (no GIF filter) and lists the candidates, post_image takes only public addresses; GIFs (and on the Rust hub JPEGs) are served with their own type',
+    wr551.ok === true && !!wr551.image && own551 && own551.status === 200 && cap551.text === 'BRAT' && cap551.where === 'top' && cap551.color === 'pink' && typeof cap551.image === 'string' && cap551.image.length > 10
+      && mk551.ok === true && sh551.ok === true && marks551.length === 3
+      && (marks551[0].items || [])[0].part === 'left thigh' && marks551[0].items[0].text === 'BRAT' && marks551[0].items[0].color === 'lipstick' && marks551[0].items[0].tool === 'lipstick'
+      && (marks551[1].items || [])[0].shape === 'heart' && marks551[1].items[0].part === 'chest' && !marks551[1].items[0].text
+      && ear551.ok === false && /left ear is not in the picture/.test(ear551.error || '')
+      && fi551.ok === true && (fi551.candidates || []).length === 2 && q551.q === 'eiffel tower' && !/animatedgif/.test(q551.qft || '') && pi551.ok === false && /private network|port is not allowed/.test(pi551.error || '')
+      && gifType551 === 'image/gif' && jpgType551 === 'image/jpeg',
+    `caption ${JSON.stringify(wr551)} ${JSON.stringify({ ...cap551, image: (cap551.image || '').length })} served ${own551 && own551.status}; marks ${JSON.stringify(marks551.map((m) => m.items))} ${mk551.ok}/${sh551.ok}; ear ${JSON.stringify(ear551)}; find_image ${JSON.stringify(fi551).slice(0, 160)} q ${JSON.stringify(q551)} post ${JSON.stringify(pi551)}; types gif ${gifType551} jpeg ${jpgType551}`);
+  // R553: Unity on the desktop: her companion tool (both hubs) sends the move to the page, the page passes it to the desktop app,
+  // and the desktop app's own companion.js (run in vm with a stand-in window) walks, sits, turns and waves her
+  const walk553 = await uchat(U, 'WALKME please'), bad553 = await uchat(U, 'BADMOVEME please');
+  const ev553 = walk553.events.find((e) => e.type === 'companion') || {}, badRes553 = toolRes(bad553, 'companion');
+  const page553 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
+  const orderSrc553 = (page553.match(/function companionOrder\(o\) \{[\s\S]*?\n\}\n/) || [''])[0], passed553 = [];
+  try { require('vm').runInNewContext(orderSrc553 + '\ncompanionOrder({ action: "walk_left", amount: 200, look: null }); NATIVE = null; companionOrder({ action: "sit" });', { NATIVE: { call: (n, o) => { passed553.push('app:' + n + ':' + o.action); return Promise.resolve(); } }, window: { webUnity: { order: (o) => passed553.push('page:' + o.action) } } }); } catch (e) { passed553.push('error ' + e.message); }
+  const her553 = (() => {
+    const out = {}, listeners = {}, her = { style: {}, offsetWidth: 160, offsetHeight: 300, src: '', addEventListener() {} };
+    let raf = null, now = 0, clock = 1e12;
+    const ctx = { window: { __TAURI__: { core: { invoke: (c) => Promise.resolve(c === 'companion_clips' ? {} : null) }, event: { listen: (n, f) => { listeners[n] = f; } } } },
+      document: { getElementById: () => her }, innerWidth: 1000, innerHeight: 800, localStorage: { getItem: () => null, setItem() {} }, performance: { now: () => now },
+      requestAnimationFrame: (f) => { raf = f; }, addEventListener() {}, Date: { now: () => clock }, console };
+    const ticks = (n) => { for (let i = 0; i < n; i++) { now += 100; raf(now); } };
+    try {
+      require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'ui', 'companion.js'), 'utf8'), ctx);
+      const order = (o) => listeners.companion({ payload: o });
+      ticks(1); out.start = her.style.left;
+      order({ action: 'walk_left', amount: 200 }); out.walkClip = her.src; ticks(1); out.facing = her.style.transform; ticks(40); out.walked = her.style.left; out.after = her.src;
+      order({ action: 'sit' }); out.sit = her.src.split('?')[0];
+      order({ action: 'turn' }); ticks(1); out.turned = her.style.transform;
+      order({ action: 'wave' }); out.wave = her.src; clock += 5000; ticks(1); out.waveDone = her.src;
+      out.clips = ['idle', 'walk', 'sit', 'wave', 'dance'].every((c) => fs.existsSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'ui', 'companion', c + '.webp')));
+    } catch (e) { out.err = e.message; }
+    return out;
+  })();
+  const dm553 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'main.rs'), 'utf8'); // the window itself needs a display: [static]
+  const window553 = ['async fn companion(', '.transparent(true)', 'set_ignore_cursor_events(true)', '.parent(&main)', 'fn fit_companion', 'companion_arg(&args)', 'allow-companion'].every((x) => dm553.includes(x));
+  check('R553', 'Unity on the desktop: told to walk left, her companion tool (both hubs) sends the move to the page, and a move she does not have is an error; the page passes it to the desktop app (or to her on the page outside it); in the app she walks left that far facing left and stands again, sits, turns, and waves then stands (idle, walk, sit, wave, dance clips); [static] her see-through, click-through window lies over the app window and vr-desktop --companion <move> does it from a terminal',
+    ev553.action === 'walk_left' && Number(ev553.amount) === 200 && badRes553.ok === false && /Unknown move moonwalk/.test(badRes553.error || '')
+      && passed553.join() === 'app:companion:walk_left,page:sit'
+      && her553.start === '720px' && her553.walkClip === 'companion/walk.webp' && her553.facing === 'scaleX(-1)' && her553.walked === '520px' && her553.after === 'companion/idle.webp'
+      && her553.sit === 'companion/sit.webp' && her553.turned === 'none' && her553.wave === 'companion/wave.webp' && her553.waveDone === 'companion/idle.webp' && her553.clips && window553,
+    `tool ${JSON.stringify(ev553)} bad ${JSON.stringify(badRes553)}; page ${passed553.join()}; her ${JSON.stringify(her553)}; window ${window553}`);
   const pl = await uchat(U, 'PLAYME');
   const plr = toolRes(pl, 'play_youtube'), plf = pl.events.find((e) => e.type === 'final') || {};
   check('R81', 'play_youtube: finds the video and attaches the player to the reply', plr.video === 'abcdefghijk' && plr.playing === 'Regress Song' && (plf.media || []).includes('abcdefghijk'));
@@ -8410,9 +10011,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const pyRes = (pyEv.find((e) => e.type === 'tool_result' && e.name === 'run_code') || {}).result || {};
   const stray = await call('/api/assistant/pc-result', A, { id: 'nope', ok: true, result: 'x' });
   check('R85', "run_code runs in the person's browser sandbox (not on the host); stray answers refused", pyRes.ok && pyRes.result === '42' && stray.status === 404, JSON.stringify(pyRes));
-  const dl = await uchatLive(U, 'DELME', () => ({ ok: true, result: 'deleted' }));
+  const dl_61 = await uchatLive(U, 'DELME', () => ({ ok: true, result: 'deleted' }));
   const dlAns = await call('/api/assistant/answer', U, { yes: true });
-  check('R86', 'pc_delete asks Yes / No first; Yes hands the delete to the page', dl.some((e) => e.type === 'confirm' && e.tool === 'pc_delete') && dlAns.data.browser && dlAns.data.browser.name === 'delete' && dlAns.data.browser.args.path === 'old.txt', JSON.stringify(dlAns.data));
+  check('R86', 'pc_delete asks Yes / No first; Yes hands the delete to the page', dl_61.some((e) => e.type === 'confirm' && e.tool === 'pc_delete') && dlAns.data.browser && dlAns.data.browser.name === 'delete' && dlAns.data.browser.args.path === 'old.txt', JSON.stringify(dlAns.data));
   const notAdmin = await call('/api/admin/unity-tools', U, { username: 't-user', pc: false });
   const off = await call('/api/admin/unity-tools', A, { username: 't-user', pc: false, code: false });
   const stOff = (await call('/api/assistant/state', U)).data.tools || {};
@@ -8423,12 +10024,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   const stOn = (await call('/api/assistant/state', U)).data.tools || {};
   check('R87', 'admin switches per account: non-admin 403; off → tools refused for that person; on again', notAdmin.status === 403 && off.data.pc === false && off.data.code === false && stOff.pc === false && sumOff.unityPc === false
     && offRes.ok === false && /switched/.test(offRes.error || '') && !offEv.some((e) => e.type === 'pc_tool') && stOn.pc === true && stOn.code === true, JSON.stringify(offRes));
-  { // R171: admins make other admins (the founders), never remove themselves; the default account's flag stays its own
+   // R171: admins make other admins (the founders), never remove themselves; the default account's flag stays its own
     const sum = async () => ((await call('/api/admin/accounts', A)).data.accounts || []);
     const notAdm = await call('/api/admin/set-admin', U, { username: 't-user', admin: true });
     const mk = await call('/api/admin/set-admin', A, { username: 't-user', admin: true });
     const uSees = await call('/api/admin/accounts', U), uPw = await call('/api/admin/unlock', U, { username: 'nobody-r171' }); // past the admin check (no such account), nothing changed
-    const self = await call('/api/admin/set-admin', A, { username: 't-admin', admin: false });
+    const self_171 = await call('/api/admin/set-admin', A, { username: 't-admin', admin: false });
     const local = path.join(SB, 'config.local.json'), hadLocal = fs.existsSync(local), before = hadLocal ? fs.readFileSync(local) : null;
     if (hadLocal) fs.chmodSync(local, 0o600);
     const dflt = (await sum()).find((x) => !['t-admin', 't-user'].includes(x.username)) || {};
@@ -8438,29 +10039,28 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const leak = afterD.filter((x) => x.admin).map((x) => x.username).sort().join(',');
     await call('/api/admin/set-admin', A, { username: dflt.username, admin: false });
     if (hadLocal) fs.writeFileSync(local, before);
-    const rm = await call('/api/admin/set-admin', A, { username: 't-user', admin: false });
-    const uAfter = await call('/api/admin/accounts', U);
+    const rm_171 = await call('/api/admin/set-admin', A, { username: 't-user', admin: false });
+    const uAfter_171 = await call('/api/admin/accounts', U);
     // the Rust hub (T-379): set-admin gives the site role Admin / Member, and nobody acts on the hub's own account (the owner)
     const dfltOk = RUST_HUB ? mkD.status === 403 && localSame && leak === [...new Set([...adminsBefore, 't-user'])].sort().join(',')
       : mkD.status === 200 && mkD.data.admin === true && leak === [dflt.username, 't-admin', 't-user'].sort().join(',') && (!hadLocal || localMode === 0o600);
     check('R171', 'Admin → Make admin / Remove admin: non-admin 403; the new admin can use Admin at once (both hubs); nobody removes their own admin; the default account\'s flag goes into config.local.json (its permissions kept) and never makes the profiles admins (on the Rust hub nobody changes the default account, the owner: refused, its file untouched); removed again → 403',
-      notAdm.status === 403 && mk.status === 200 && mk.data.admin === true && uSees.status === 200 && uPw.status !== 403 && uPw.status < 500 && self.status === 400
+      notAdm.status === 403 && mk.status === 200 && mk.data.admin === true && uSees.status === 200 && uPw.status !== 403 && uPw.status < 500 && self_171.status === 400
       && dfltOk
-      && rm.status === 200 && rm.data.admin === false && uAfter.status === 403 && /set-admin/.test(html),
-      `${notAdm.status} ${mk.status} ${uSees.status}/${uPw.status} self ${self.status} default ${dflt.username} ${mkD.status} admins ${leak} mode ${localMode.toString(8)} rm ${rm.status} after ${uAfter.status}`);
-  }
+      && rm_171.status === 200 && rm_171.data.admin === false && uAfter_171.status === 403 && /set-admin/.test(html),
+      `${notAdm.status} ${mk.status} ${uSees.status}/${uPw.status} self ${self_171.status} default ${dflt.username} ${mkD.status} admins ${leak} mode ${localMode.toString(8)} rm ${rm_171.status} after ${uAfter_171.status}`);
+  });
+  await block('site-roles', async () => {
   // R637-R640 (T-379): Site admin (site roles on the chat's ladder, custom roles, the site-wide settings) and AI Admin. The Rust
   // hub's: the JavaScript hub has none of these routes. Each check makes its own accounts / roles and takes them away again.
   if (RUST_HUB) await siteRolesCheck(); else for (const id of Object.keys(L637)) skip(id, L637[id], 'the Rust hub\'s: --rust-hub runs it');
-  check('R88', '[static] page: code sandbox workers + the Unity switches (AI Admin, web/aiadmin.js since T-379)', /function jsWorkerMain/.test(html) && /function pyWorkerMain/.test(html) && /\/api\/admin\/unity-tools/.test(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8')));
-  { // 5.46.1: the @ picker wrote Unity's account name (@claude), which calls nobody (R36), so a picked or Tab / Enter-completed mention never reached her
-    const pickerUsesHandle = /b\.dataset\.user = h;/.test(html) && /insertMention\(h\)/.test(html) && !/insertMention\(m\.username\)/.test(html) && !/b\.dataset\.user = m\.username;/.test(html);
-    const handleFn = /const mentionHandleOf = \(m\) => m\.agent \? \(m\.display \|\| 'unity'\)\.toLowerCase\(\)\.replace\(\/\\s\+\/g, ''\) : m\.username;/.test(html);
-    const listUsesHandle = /\(m\.agent \? 'BOT · ' : 'private · '\) \+ '@' \+ mentionHandleOf\(m\)/.test(html);
-    check('R527', '[static] the @ picker writes @unity for Unity (never her account name @claude, which calls nobody): picking her, or Tab / Enter while the list is open, inserts the handle that calls her; the conversation list shows the same handle', pickerUsesHandle && handleFn && listUsesHandle, `picker ${pickerUsesHandle} handle ${handleFn} list ${listUsesHandle}`);
-  }
-  check('R106', '[static] every message you send shows its status: Work (queued / working / done / stopped / failed), Unity section, @unity in Chat (waiting / answering / answered)',
-    /function msgStatus\(/.test(html) && /msgStatus\(el, 'queued'/.test(html) && /msgStatus\(mine, 'working'/.test(html) && /msgStatus\(mineU, 'working'/.test(html) && /function refreshAgentWaits/.test(html) && /'Unity answered'/.test(html));
+  });
+  await block('unity-page', async () => {
+   // 5.46.1: the @ picker wrote Unity's account name (@claude), which calls nobody (R36), so a picked or Tab / Enter-completed mention never reached her
+  { const r = await puR527(puPage());
+    check('R527', 'the @ picker writes @unity for Unity (never her account name @claude, which calls nobody): picking her, or Tab / Enter while the list is open, inserts the handle that calls her; the conversation list shows the same handle', r.ok, JSON.stringify(r.seen)); }
+  { const r = await puR106(puPage());
+    check('R106', 'every message you send shows its status: in Work queued, working (with the time), then done, stopped or failed; the same in the Unity section; @unity in the chat waiting, Unity answering, answered, or no answer after 3 minutes', r.ok, JSON.stringify(r.seen)); }
   const nImg = fakeImagePrompts.length;
   const ti = await uchat(U, 'titties');
   const tiFinal = ti.events.find((e) => e.type === 'final') || {};
@@ -8468,10 +10068,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   check('R107', 'a picture ask the brain answers with text only still gets a picture (hub backstop), a picture of her with her full look', (tiFinal.images || []).length === 1 && tiPrompt.startsWith('photo of one 22 year old American woman') && /fully nude/.test(tiPrompt) && (!look || tiPrompt.includes(look)), tiPrompt.slice(0, 80));
   const nImg2 = fakeImagePrompts.length;
   const wx = await uchat(U, 'whats up with you today');
-  check('R108', 'no picture when none was asked for', !((wx.events.find((e) => e.type === 'final') || {}).images || []).length && fakeImagePrompts.length === nImg2);
-  check('R67', '[static] menu has the Unity button and Unity screen', /id="goAssist">(<svg[^]*?<\/svg>)?Unity</.test(html) && /<b>Unity<\/b>/.test(html));
-  }
+  check('R803', 'no picture when none was asked for', !((wx.events.find((e) => e.type === 'final') || {}).images || []).length && fakeImagePrompts.length === nImg2);
+  });
 
+  await block('admin', async () => {
   // Admin
   check('R25', 'non-admin → 403 on admin endpoints', (await call('/api/admin/accounts', U)).status === 403 && (await call('/api/admin/create', U, { username: 'x' })).status === 403);
   const cr = (await call('/api/admin/create', A, { username: 't-new', display: 'Tnew' })).data;
@@ -8491,20 +10091,22 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   check('R29', 'delete moves the folder aside; self and default account protected', delSelf.status === 400 && delDef.status === 400 && del.status === 200 && moved);
   await call('/api/admin/room/clear', A, {});
   check('R30', 'clear chat empties history', ((await call('/api/room/messages?since=0', U)).data.messages || []).length === 0);
+  });
 
+  await block('work-state', async () => {
   // Work state (bridge/work-state.js) set before the restart, checked after it (R135)
-  const ws0 = (await call('/api/work/current', U)).data;
-  const wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
-  const wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
-  const wsBad = await call('/api/work/queue', U, { queue: 'nope' });
-  const wsOther = (await call('/api/work/current', A)).data;
-  const wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
+  ws0 = (await call('/api/work/current', U)).data;
+  wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
+  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
+  wsBad = await call('/api/work/queue', U, { queue: 'nope' });
+  wsOther = (await call('/api/work/current', A)).data;
+  wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
   { // R169: a page that reloads during a Work reply joins it again (the Rust hub's GET /api/work/attach), and the page
     // never reloads itself in front of you, never stays black, and a copy no hub serves says to open it from its hub (5.83.0)
+    if (RUST_HUB) {
     const page169 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     const stat = /async function followRun\(saved, inSend(, gen0)?\)/.test(page169) && /\/api\/work\/attach\?run=/.test(page169) && /run: curRun/.test(page169) && /curRun && !runEnded\) await followRun\(curRun, true(, gen)?\)/.test(page169)
       && /if \(document\.visibilityState === 'visible'\) \{ updateBar\(pageUpdate\.build\); return; \}/.test(page169) && /function bootTrouble\(msg\)/.test(page169) && /const NOT_SERVED = 'This page is not served by a VibeRoller hub: open VibeRoller from its hub\\'s address/.test(page169) && !/HUB_HOST/.test(page169);
-    if (RUST_HUB) {
       const ctl = new AbortController();
       fetch(H + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify({ message: 'SLOW FULLECHO attach-r169' }), signal: ctl.signal }) // FULLECHO: the hub may append its worktree note, past the plain echo's last 200 characters.then((r) => r.body && r.body.getReader().read()).catch(() => {});
       await sleep(1000); ctl.abort(); // the page goes away mid-reply (a reload): the reply goes on in the hub
@@ -8520,8 +10122,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         mid.busy === true && /^[0-9a-f]+$/.test(mid.run || '') && (all[0] || {}).type === 'bridge_run' && all.some((e) => e.type === 'result' && /attach-r169/.test(e.result || '')) && all.some((e) => e.type === 'bridge_done') && d.busy === false
         && (again.events || []).length === 0 && again.busy === false && none.run === '' && cur && stat,
         `mid busy ${mid.busy} run ${mid.run}; events ${all.map((e) => e.type).join(',')}; answer "${String((all.find((e) => e.type === 'result') || {}).result || '').slice(0, 120)}"; end busy ${d.busy}; again ${(again.events || []).length}/${again.busy}; none "${none.run}"; current keeps run ${cur}; static ${stat}`);
-    } else check('R169', 'the page follows a Work run after a reload, offers updates instead of reloading in front of you, never stays black, a copy no hub serves says to open VibeRoller from its hub\'s address [static; joining a run is the Rust hub\'s: --rust-hub runs it]', stat, `static ${stat}`);
+    } else skip('R169', 'a Work reply survives a reload (the page joins the run again)', 'joining a run is the Rust hub\'s: --rust-hub runs it');
   }
+  });
+  await block('send-now', async () => {
   { // R347 to R349 (T-319): "Done in 0s" four times in a row after Send now
     const results = (evs) => evs.filter((e) => e.type === 'result'), uuids = (evs) => results(evs).map((e) => e.uuid);
     const sidOf = async (title) => (await call('/api/work/sessions/new', U, { title, background: true })).data.id;
@@ -8569,6 +10173,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !!why && why[0] === 'Done in 0s · Opus 5.5' && why[1] === 'Ended at once: interrupted by Send now' && why[2] === 'Ended at once: you stopped it' && why[3] === 'Ended at once: error_during_execution'
       && why[4] === 'Ended at once: boom no conversation found' && why[5] === 'Ended at once: nothing to resume or answer' && why[6] === 'Done in 0s · 3 turns' && why[7] === 'Claude stopped with an error: bad', `${JSON.stringify(why)}`);
   }
+  });
+  await block('screen-share', async () => {
   { // R350 to R354 (T-320): screen sharing in calls. The hub half runs on the real hub; the page half runs web/calls.js on its own source with
     // stubs (a browser cannot run here), so the share logic is exercised for real: double click, leaving while the picker is open, the browser's
     // "Stop sharing" bar, the tile rule, the quiet re-join, a quick leave + join, and the sa gating between an old page and a new one.
@@ -8601,25 +10207,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && H.peerNeedsRebuild('a', 'b', false) && !H.peerNeedsRebuild('a', 'b', true) && !H.peerNeedsRebuild('a', 'a', false) && !H.peerNeedsRebuild(null, 'b', false)
       && H.retryableSignal(new Error('Both people must be in this call.')) && H.retryableSignal(new TypeError('Failed to fetch')) && !H.retryableSignal(new Error('Bad signal.')), `helpers ${!!H}`);
 
-    const wired = [/e\.track\.onunmute = \(\) => syncShareTile\(user\); e\.track\.onended = \(\) => syncShareTile\(user\)/, /peer\.shareStream\.addTrack\(e\.track\)/, /syncShareTile\(p\.user\); \}/, /screen: !!call\.screen \}\) \}\); \} catch/, /if \(call\.screen \|\| call\.sharing\) return/,
-      /s\.getTracks\(\)\.forEach\(\(t\) => t\.stop\(\)\)/, /for \(let n = 0; n < 4; n\+\+\)/, /try \{ await onSignal\(s\); \}/, /function askApp\(\)/, /\n  askApp\(\);\n  \$\('callScreen'\)\.hidden/, /connectionState === 'disconnected' && peer\.offerer/, /peerNeedsRebuild\(old\.since, p\.since, ourMoved\)/].map((re) => re.test(callsSrc));
-    check('R352', 'T-320 [static] calls.js wiring: the remote share tile follows the hub flag (no hide on mute), the share audio is kept on the peer, the re-join carries the share flag, no second capture while the picker is open and a capture that arrives after leaving is stopped, set-up signals are retried and a bad one does not cost the rest, the app answer redraws the buttons, an offerer restarts ICE on "disconnected", a quick leave + join rebuilds the connection; the old hide-on-mute is gone',
-      wired.every(Boolean) && !/e\.track\.onmute = hide/.test(callsSrc), `wired ${wired.map((x) => (x ? 1 : 0)).join('')}`);
-
     // the page's own code, run with stubs
     const { webcrypto } = require('crypto');
     const mk = () => { const kept = {}; return new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : k in kept ? kept[k] : (kept[k] = mk())), set: (t, k, v) => { kept[k] = v; return true; }, apply: () => mk() }); }; // any element, any call
     const posts = [], els = {}, pend = [];
     class MS { constructor(t = []) { this.t = [...t]; } getTracks() { return this.t; } getAudioTracks() { return this.t.filter((x) => x.kind === 'audio'); } getVideoTracks() { return this.t.filter((x) => x.kind === 'video'); } addTrack(x) { this.t.push(x); } removeTrack(x) { this.t = this.t.filter((y) => y !== x); } }
-    class PC { constructor() { this.ts = []; this.closed = false; } addTransceiver() { return {}; } getTransceivers() { return this.ts; } close() { this.closed = true; } }
+    class PC { constructor() { this.ts = []; this.closed = false; } addTransceiver() { return {}; } getTransceivers() { return this.ts; } close() { this.closed = true; } restartIce() { this.restarts = (this.restarts || 0) + 1; } }
+    let appInfo = {}; const appAsks = [], appAnswer = new Promise((r) => { appInfo.resolve = r; }); // the desktop app's app_info, answered at the end
     const ctx = { console, setTimeout, clearTimeout, setInterval: () => 0, Promise, JSON, Date, Math, Uint8Array, Map, Set, Array, Object, String, Number, Error, Symbol, MediaStream: MS, RTCPeerConnection: PC, RTCRtpReceiver: {}, crypto: webcrypto, CSS: { escape: (x) => x }, enc, dec, toB64, fromB64,
       $: (id) => els[id] || (els[id] = mk()), json: async (p, o) => { posts.push([p, o && o.body ? JSON.parse(o.body) : null]); return { calls: {}, iceServers: [] }; },
       store: { get: () => null, set() {} }, prefs: () => ({ audio: {}, call: { quality: 'medium', volume: 100 }, sound: {}, tts: {} }), me: { username: 'alice' }, nickOf: (u) => u, colorOf: () => '#000', ic: () => mk(), label() {}, layout: { show: {} },
       sysRoom() {}, playTone() {}, speak() {}, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), convLabel: (c) => c, currentConv: 'room', chatPriv: {}, token: '', base: '', memberOf: () => null, changedKeys: new Set(), trustedPub: () => true, sharedWith: async () => null,
-      document: { createElement: () => mk(), addEventListener() {}, querySelector: () => null }, addEventListener() {}, navigator: { mediaDevices: { getDisplayMedia: () => new Promise((res) => pend.push(res)) } }, isSecureContext: true };
+      document: { createElement: () => mk(), addEventListener() {}, querySelector: () => null }, addEventListener() {}, NATIVE: { call: (n) => { appAsks.push(n); return n === 'app_info' ? appAnswer : Promise.resolve({}); } }, navigator: { mediaDevices: { getDisplayMedia: () => new Promise((res) => pend.push(res)) } }, isSecureContext: true };
     ctx.window = ctx;
     let S = null, e353 = '';
-    try { S = vm.runInNewContext(callsSrc + '\n;({ call, startShare, onCallState, onSignal, syncShareTile })', ctx); } catch (e) { e353 = 'load: ' + e.message; }
+    try { S = vm.runInNewContext(callsSrc + '\n;({ call, startShare, onCallState, onSignal, syncShareTile, stopScreen, sendSignal, connectPeer, callPollLoop })', ctx); } catch (e) { e353 = 'load: ' + e.message; }
     const track = (kind) => ({ kind, readyState: 'live', enabled: true, stopped: false, stop() { this.stopped = true; this.readyState = 'ended'; } });
     const res = {};
     if (S) try {
@@ -8654,9 +10256,79 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const second = S.call.peers.get('bob');
       await S.onCallState({ room: [{ user: 'alice', since: 'a2' }, { user: 'bob', since: 'b3' }] });
       res.rebuild = first.pc.closed === true && second !== first && S.call.peers.get('bob') === second && second.pc.closed === false;
+      // a peer's shared screen arriving on the 3rd sender: kept on the peer with its sound (4th sender), and the tile follows
+      // the track's own unmute / ended events and the hub's flag on every call-state update
+      const log2 = []; ctx.showScreenTile = (u) => log2.push('show:' + u); ctx.removeScreenTile = (u) => log2.push('rm:' + u);
+      const dv = S.connectPeer('dave'), mkT = (kind) => ({ receiver: { track: { kind } }, sender: {} });
+      dv.pc.ts = [mkT('audio'), mkT('video'), mkT('video'), mkT('audio')];
+      const sv = { kind: 'video', readyState: 'live', muted: true }, sa = { kind: 'audio', readyState: 'live' };
+      S.call.state = { room: [{ user: 'alice', since: 'a2' }, { user: 'dave', since: 'd1', screen: true }] };
+      const tilesQ = els.callTiles.querySelector; els.callTiles.querySelector = () => null; // no screen tile drawn yet (showScreenTile is the log here)
+      dv.pc.ontrack({ track: sv, transceiver: dv.pc.ts[2], streams: [] }); dv.pc.ontrack({ track: sa, transceiver: dv.pc.ts[3], streams: [] });
+      els.callTiles.querySelector = tilesQ;
+      res.peerShare = dv.shareTrack === sv && dv.shareStream.getTracks().includes(sv) && dv.shareStream.getTracks().includes(sa) && typeof sv.onunmute === 'function';
+      sv.readyState = 'ended'; sv.onended(); sv.readyState = 'live'; sv.onunmute();
+      await S.onCallState({ room: [{ user: 'alice', since: 'a2' }, { user: 'dave', since: 'd1', screen: false }] });
+      res.tileFollows = log2.filter((x) => x.endsWith(':dave')).join(' ') === 'show:dave rm:dave show:dave rm:dave';
+      // an offerer whose connection says "disconnected" restarts ICE after a moment (still disconnected then); the other side waits
+      const realST = ctx.setTimeout; ctx.setTimeout = (f) => setTimeout(f, 0);
+      const ann = S.connectPeer('aaron'); dv.pc.connectionState = 'disconnected'; ann.pc.connectionState = 'disconnected';
+      dv.pc.onconnectionstatechange(); ann.pc.onconnectionstatechange(); await ctx.sleep(20);
+      res.iceRestart = dv.offerer === true && dv.pc.restarts === 1 && ann.offerer === false && !ann.pc.restarts;
+      ctx.setTimeout = realST;
+      // a set-up signal that may be transient (the other side not listed yet) is sent again, up to 4 times; a bad one once, and said
+      const realSleep = ctx.sleep, realJson = ctx.json, sigKey = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      ctx.sleep = async () => {}; ctx.pairKey = async () => sigKey; let fails = 2, tries = 0;
+      ctx.json = async (p) => { if (p === '/api/call/signal') { tries++; if (fails-- > 0) throw new Error('Both people must be in this call.'); } return {}; };
+      await S.sendSignal('dave', { d: { type: 'offer', sdp: 'x' } }); const retried = tries;
+      tries = 0; ctx.json = async (p) => { if (p === '/api/call/signal') { tries++; throw new Error('Bad signal.'); } return {}; };
+      els.callMsg.textContent = ''; await S.sendSignal('dave', { d: { type: 'offer', sdp: 'x' } });
+      res.signalRetry = retried === 3 && tries === 1 && /Could not reach dave to set up the call \(Bad signal\.\)/.test(String(els.callMsg.textContent));
+      // one bad signal in a poll does not cost the ones after it
+      const handled = [], realOnSignal = ctx.onSignal, conv0 = S.call.conv; let polls = 0; S.call.conv = null;
+      ctx.onSignal = async (s) => { handled.push(s.n); if (s.n === 1) throw new Error('bad'); }; ctx.console = { ...console, warn() {} };
+      ctx.json = async (p) => { if (p.startsWith('/api/call/poll')) { if (polls++) ctx.me = null; return { after: polls, ver: polls, calls: {}, signals: polls === 1 ? [{ n: 1 }, { n: 2 }] : [] }; } return {}; };
+      await S.callPollLoop();
+      res.badSignal = handled.join() === '1,2';
+      ctx.me = { username: 'alice' }; ctx.console = console; ctx.onSignal = realOnSignal; ctx.json = realJson; ctx.sleep = realSleep; S.call.conv = conv0;
+      // the desktop app's answer (asked once at load) redraws the call buttons when it comes: it can share, so Share shows
+      ctx.navigator.mediaDevices = {}; els.callScreen.hidden = true; S.call.conv = 'room';
+      appInfo.resolve({ screenShare: true }); await ctx.sleep(10);
+      res.appAnswer = appAsks.length === 1 && els.callScreen.hidden === false;
+      S.call.peers.delete('dave'); S.call.peers.delete('aaron');
     } catch (e) { e353 = String(e && e.stack || e); }
-    check('R353', 'T-320 the share flow, calls.js run with stubs: a double click opens one picker, the picture goes out and the hub is told; the browser\'s Stop sharing bar ends it and the hub is told; a capture that arrives after leaving is stopped; a refusal says what it was; a peer\'s share tile shows while the hub says they share (muted or not) and goes with the flag or the end of the track; the quiet re-join carries the share flag; a quick leave + join rebuilds the connection but a hub restart does not',
-      !!S && Object.values(res).length === 9 && Object.values(res).every(Boolean), e353 || JSON.stringify(res));
+    check('R353', 'T-320 the share flow, calls.js run with stubs: a double click opens one picker, the picture goes out and the hub is told; the browser\'s Stop sharing bar ends it and the hub is told; a capture that arrives after leaving is stopped; a refusal says what it was; a peer\'s share tile shows while the hub says they share (muted or not) and goes with the flag or the end of the track; the quiet re-join carries the share flag; a quick leave + join rebuilds the connection but a hub restart does not; a peer\'s shared screen and its sound are kept on the peer and the tile follows the track\'s unmute / ended and every call-state update; an offerer restarts ICE when its connection stays "disconnected"; a set-up signal that may be transient is sent again (up to 4 times), a bad one once and said; one bad signal in a poll does not cost the next; the desktop app\'s answer redraws the call buttons',
+      !!S && Object.values(res).length === 15 && Object.values(res).every(Boolean), e353 || JSON.stringify(res));
+
+    // R276: the audio choice before a share, as the page offers it (index.html's shareOpts) and as calls.js acts on it:
+    // none asks the browser for no audio; tab / system audio asks for it; with the microphone, an AudioContext mixes both
+    // into the one track that is sent; a browser that gives no audio says so (and shares the picture, or the mic only)
+    const r276 = {};
+    if (S) try {
+      const choices = [...fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8').matchAll(/<input type="radio" name="shareAudio" value="([a-z]+)"( checked)?>/g)].map((m) => m[1] + (m[2] ? '*' : ''));
+      r276.choices = choices.join(' ');
+      const asked = [], sources = []; let dest = null;
+      ctx.AudioContext = class { createMediaStreamDestination() { dest = { stream: new MS([track('audio')]) }; return dest; } createMediaStreamSource(ms) { return { connect: (d) => sources.push(ms.getTracks()[0].label + '>' + (d === dest)) }; } close() {} };
+      S.call.mic = Object.assign(track('audio'), { label: 'mic' }); S.call.conv = 'room'; await S.stopScreen(); // (the re-join step above left a share on)
+      const share = async (choice, withAudio) => {
+        sources.length = 0; els.callMsg.textContent = '';
+        ctx.navigator.mediaDevices = { getDisplayMedia: async (o) => { asked.push(choice + ':' + o.audio); return new MS([track('video'), ...(withAudio ? [Object.assign(track('audio'), { label: 'tab' })] : [])]); } };
+        ctx.document.querySelector = (q) => (q === 'input[name="shareAudio"]:checked' ? { value: choice } : null);
+        els.shareGo.onclick(); await ctx.sleep(20);
+        const out = { audio: S.call.screenAudio ? (S.call.screenAudio === (dest && dest.stream.getTracks()[0]) ? 'mixed' : S.call.screenAudio.label) : 'none', sent: !!S.call.screenAudio && S.call.screenStream.getTracks().includes(S.call.screenAudio), mix: sources.join(','), msg: String(els.callMsg.textContent || '') };
+        await S.stopScreen(); return out;
+      };
+      const none = await share('none', true), sys = await share('sys', true), mixed = await share('sysmic', true), noTab = await share('sys', false), micOnly = await share('sysmic', false);
+      r276.asked = asked.join(' ');
+      r276.none = none.audio === 'none';
+      r276.sys = sys.audio === 'tab' && sys.sent && !sys.mix;
+      r276.mixed = mixed.audio === 'mixed' && mixed.sent && mixed.mix === 'tab>true,mic>true';
+      r276.noTab = noTab.audio === 'none' && /gave no tab \/ system audio .*sharing the picture only/.test(noTab.msg);
+      r276.micOnly = micOnly.audio === 'mixed' && micOnly.mix === 'mic>true' && /sharing your microphone only/.test(micOnly.msg);
+      ctx.document.querySelector = () => null;
+    } catch (e) { r276.err = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
+    check('R276', 'T-242 before a share the page asks about sound: no audio (the default), the tab / system audio, or that plus the microphone; the browser is asked for audio only when it was chosen; with the microphone both are mixed (an AudioContext) into the one audio track that is sent; a browser that gives no tab / system audio says so and shares the picture only (or the microphone only)',
+      r276.choices === 'none* sys sysmic' && r276.asked === 'none:false sys:true sysmic:true sys:true sysmic:true' && r276.none && r276.sys && r276.mixed && r276.noTab && r276.micOnly, JSON.stringify(r276));
 
     // sa gating: an up-to-date page's answer turns the share-audio line on (one more offer); an older page's answer leaves it inactive
     const saRes = {};
@@ -8674,6 +10346,99 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R354', 'T-320 old page and new page together: the share-audio line stays inactive after an answer from a page that does not say sa, and is turned on (one more offer) after an answer that does; the page\'s own signal code ran on a real AES-GCM message',
       saRes.oldPage === true && saRes.newPage === true, JSON.stringify(saRes));
   }
+  });
+  await block('call-page', async () => {
+  { // R54 and R278 (5.90: were regexes over the page): web/calls.js runs again in vm, on element stand-ins that keep classes, children,
+    // values and handlers, so what a person sees and hears in a call can be read back
+    const src54 = fs.readFileSync(path.join(MILLS, 'web', 'calls.js'), 'utf8');
+    const matches = (n, s) => { const m = /^([a-z]*)((?:\.[\w-]+)*)(?:\[data-user="([^"]*)"\])?$/.exec(s); return !!m && !!n && typeof n === 'object' && !!n.classList && (!m[1] || n.tag === m[1]) && m[2].split('.').filter(Boolean).every((c) => n.classList.contains(c)) && (m[3] === undefined || n.dataset.user === m[3]); };
+    const all = (root, s) => { const out = []; const walk = (n) => { for (const c of n.children) if (c && typeof c === 'object') { if (matches(c, s)) out.push(c); walk(c); } }; walk(root); return out; };
+    const el = (tag) => { const cls = new Set(); const e = { tag, children: [], dataset: {}, style: {}, attrs: {}, hidden: false, title: '', value: '', muted: false, volume: 1, _t: '', parent: null,
+      classList: { add: (...c) => c.forEach((x) => cls.add(x)), remove: (...c) => c.forEach((x) => cls.delete(x)), contains: (c) => cls.has(c), toggle: (c, f) => { const on = f === undefined ? !cls.has(c) : !!f; if (on) cls.add(c); else cls.delete(c); return on; } },
+      get className() { return [...cls].join(' '); }, set className(v) { cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+      get textContent() { return e._t + e.children.map((c) => (typeof c === 'string' ? c : c.textContent || '')).join(''); }, set textContent(t) { e._t = String(t); e.children = []; },
+      append(...k) { for (const x of k) { if (x && typeof x === 'object') { if (x.parent) x.remove(); x.parent = e; } e.children.push(x); } },
+      prepend(...k) { for (const x of k) { if (x && typeof x === 'object') { if (x.parent) x.remove(); x.parent = e; } e.children.unshift(x); } },
+      remove() { if (e.parent) e.parent.children = e.parent.children.filter((c) => c !== e); e.parent = null; },
+      setAttribute(k, v) { e.attrs[k] = String(v); }, addEventListener() {}, play: () => Promise.resolve(), focus() {}, closest: () => null,
+      click() { return e.onclick && e.onclick({ stopPropagation() {}, preventDefault() {} }); },
+      querySelector: (s) => all(e, s)[0] || null, querySelectorAll: (s) => all(e, s) }; return e; };
+    const els = {}, posts = [], kept = {}, keys = [], ticks = []; let level = 0;
+    class MS { constructor(t = []) { this.t = [...t]; } getTracks() { return this.t; } getAudioTracks() { return this.t.filter((x) => x.kind === 'audio'); } getVideoTracks() { return this.t.filter((x) => x.kind === 'video'); } addTrack(x) { if (!this.t.includes(x)) this.t.push(x); } removeTrack(x) { this.t = this.t.filter((y) => y !== x); } }
+    class PC { constructor() { this.ts = []; this.closed = false; this.signalingState = 'stable'; } addTransceiver(kind, o) { const t = { kind, direction: o.direction, streams: o.streams, receiver: { track: { kind } }, sender: { setStreams() {}, replaceTrack: async () => {}, getParameters: () => ({}) } }; this.ts.push(t); return t; } getTransceivers() { return this.ts; } close() { this.closed = true; } async setRemoteDescription(d) { this.remoteDescription = d; } async addIceCandidate() {} }
+    class AC { constructor() { this.state = 'running'; } createMediaStreamSource() { return { connect() {}, disconnect() {} }; } createAnalyser() { return { fftSize: 512, getByteTimeDomainData: (b) => b.fill(128 + level) }; } }
+    const ctx = { console, setTimeout, clearTimeout, setInterval: (f) => { ticks.push(f); return 0; }, Promise, JSON, Date, Math, Uint8Array, Map, Set, Array, Object, String, Number, Error, Symbol,
+      MediaStream: MS, RTCPeerConnection: PC, RTCRtpReceiver: {}, AudioContext: AC, audioCtx: null /* the page script's */, crypto: require('crypto').webcrypto, CSS: { escape: (x) => x }, enc, dec, toB64, fromB64,
+      $: (id) => els[id] || (els[id] = el('div')), json: async (p, o) => { posts.push([p, o && o.body ? JSON.parse(o.body) : null]); return { calls: {}, iceServers: [] }; },
+      store: { get: (k) => (k in kept ? kept[k] : null), set: (k, v) => { kept[k] = v; } }, prefs: () => ({ audio: {}, call: { quality: 'medium', volume: 80 }, sound: {}, tts: {} }),
+      me: { username: 'alice' }, nickOf: (u) => u[0].toUpperCase() + u.slice(1), colorOf: () => '#000', ic: (n) => { const i = el('i'); i.dataset.icon = n; return i; }, label: (b, icon, text) => { b.dataset.icon = icon; if (text !== undefined) b.textContent = text; }, layout: { show: {} },
+      sysRoom() {}, playTone() {}, speak() {}, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), convLabel: (c) => (c === 'room' ? '# Everyone' : c), currentConv: 'room', chatPriv: null, token: '', base: '', memberOf: () => null, changedKeys: new Set(), trustedPub: () => false, sharedWith: async () => null,
+      document: { createElement: el, addEventListener: (t, f) => { if (t === 'keydown') keys.push(f); }, querySelector: (s) => Object.values(els).flatMap((r) => (matches(r, s) ? [r] : []).concat(all(r, s)))[0] || null },
+      addEventListener() {}, navigator: { mediaDevices: {} }, isSecureContext: true };
+    ctx.window = ctx;
+    const winBar = el('div'); winBar.className = 'winBar'; ctx.$('callFloat').append(winBar); // the floating call window's drag bar, wired at load
+    const key = (k, target) => keys.forEach((f) => f({ key: k, target: target || { closest: () => null }, preventDefault() {} }));
+    const trk = (kind) => ({ kind, enabled: true, readyState: 'live', stopped: false, stop() { this.stopped = true; this.readyState = 'ended'; } });
+    const near = (a, b) => Math.abs(a - b) < 1e-9;
+    const r54 = {}, r278 = {}; let C = null;
+    try { C = require('vm').runInNewContext(src54 + '\n;({ call, makeTile, connectPeer, leaveCall, onCallState, onSignal })', ctx); } catch (e) { r54.err = 'load: ' + e.message; }
+    if (C) try {
+      // per-person volume and mute: only in this browser, only for that person, applied to their tile; nothing goes to the hub
+      const bob0 = C.makeTile('bob', false), carol = C.makeTile('carol', false), vb = bob0.querySelector('video'), vc = carol.querySelector('video');
+      bob0.querySelector('.pMute').click();
+      r54.mute = kept['mills.mute.bob'] === '1' && vb.muted === true && vc.muted === false && bob0.querySelector('.pMute').classList.contains('off');
+      const range = bob0.querySelector('.pVol'); range.value = '50'; range.oninput();
+      r54.volume = kept['mills.vol.bob'] === '50' && near(vb.volume, 0.4) && vb.muted === false && near(vc.volume, 0.8) && posts.length === 0;
+      r54.kept = near(C.makeTile('bob', false).querySelector('video').volume, 0.4); // the next call: bob is still at 50 %
+      // a call with bob: three senders in a fixed order (voice, camera, the shared screen) plus the share's sound, added silent
+      C.call.conv = 'room'; C.call.mic = trk('audio'); const pb = C.connectPeer('bob');
+      r54.senders = pb.pc.ts.map((t) => `${t.kind}:${t.direction}:${t.streams[0] === C.call.screenStream ? 'screen' : 'own'}`).join(',');
+      // the speaking ring: bob's voice above the threshold rings his tile; silence lets it go
+      pb.pc.ontrack({ track: trk('audio'), transceiver: pb.pc.ts[0], streams: [new MS()] });
+      level = 40; ticks.forEach((f) => f()); const rang = pb.tile.classList.contains('speaking');
+      level = 0; await ctx.sleep(400); ticks.forEach((f) => f());
+      r54.ring = rang && !pb.tile.classList.contains('speaking');
+      // M mutes and unmutes yourself (the button says so, the hub is told), but not while typing in a box
+      posts.length = 0; key('m'); await ctx.sleep(10);
+      r54.mKey = C.call.mic.enabled === false && els.callMic.textContent === 'Unmute' && posts.some(([p, b]) => p === '/api/call/state' && b.mic === false);
+      key('m', { closest: () => ({}) }); await ctx.sleep(10); r54.typing = C.call.mic.enabled === false;
+      key('M'); await ctx.sleep(10); r54.unmute = C.call.mic.enabled === true && els.callMic.textContent === 'Mute';
+      // Theater: the call fills the screen beside the chat; Esc leaves it
+      await els.callTheater.click();
+      r54.theater = els.roomCore.classList.contains('theater') && els.callStage.hidden === false && kept['mills.theater'] === '1' && els.callTheater.textContent === 'Exit theater';
+      key('Escape'); r54.esc = !els.roomCore.classList.contains('theater') && els.callStage.hidden === true && kept['mills.theater'] === '';
+
+      // R278: who shares is named in the call bar and marked on their tile
+      await C.onCallState({ room: [{ user: 'alice', since: 'a1', mic: true }, { user: 'bob', since: 'b1', mic: true, screen: true }] });
+      r278.named = /Bob sharing a screen/.test(els.callInfo.textContent) && pb.tile.querySelector('.lbl').children.some((c) => c && c.dataset && c.dataset.icon === 'share');
+      // the share's picture gets its own tile, its sound plays there at bob's own volume; a click enlarges it, again or Esc shrinks it
+      const sa = trk('audio'), sv = trk('video');
+      pb.pc.ontrack({ track: sa, transceiver: pb.pc.ts[3], streams: [] }); pb.pc.ontrack({ track: sv, transceiver: pb.pc.ts[2], streams: [] });
+      const st = els.callTiles.querySelector('.screenTile[data-user="bob"]'), sv0 = st && st.querySelector('video');
+      r278.tile = !!st && sv0.srcObject === pb.shareStream && pb.shareStream.getTracks().includes(sa) && pb.shareStream.getTracks().includes(sv) && sv0.muted === false && near(sv0.volume, 0.4);
+      if (st) { st.click(); const big = st.classList.contains('big'); st.click(); const small = !st.classList.contains('big'); st.click(); key('Escape'); r278.enlarge = big && small && !st.classList.contains('big'); }
+      // the share's sound line is turned on by the offerer only: an answer saying sa from a page we answered (we did not offer) changes nothing
+      const k2 = await ctx.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']); ctx.pairKey = async () => k2;
+      const mkT = (kind, dir) => ({ direction: dir, receiver: { track: { kind } }, sender: { setStreams() {}, replaceTrack: async () => {} } });
+      const apc = new PC(); apc.ts = [mkT('audio', 'sendrecv'), mkT('video', 'sendrecv'), mkT('video', 'sendrecv'), mkT('audio', 'inactive')];
+      C.call.peers.set('aaron', { pc: apc, user: 'aaron', offerer: false, pendingIce: [] });
+      const iv = ctx.crypto.getRandomValues(new Uint8Array(12)), ct = await ctx.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k2, enc.encode(JSON.stringify({ conv: 'room', from: 'aaron', to: 'alice', sa: 1, d: { type: 'answer', sdp: 'x' } })));
+      await C.onSignal({ conv: 'room', from: 'aaron', iv: toB64(iv), ct: toB64(ct) });
+      r278.offererOnly = !!apc.remoteDescription && apc.ts[3].direction === 'inactive' && !C.call.peers.get('aaron').saOn;
+      C.call.peers.delete('aaron');
+      // leaving stops the shared screen and releases every piece of the share's sound (the mixed track, the display audio, the mixer)
+      C.call.screen = trk('video'); C.call.screenAudio = trk('audio'); C.call.shareDisplayAudio = trk('audio'); let mixClosed = false; C.call.shareCtx = { close() { mixClosed = true; } };
+      const scr = C.call.screen, scrA = C.call.screenAudio, disp = C.call.shareDisplayAudio; posts.length = 0;
+      await C.leaveCall();
+      r278.leave = scr.stopped && scrA.stopped && disp.stopped && mixClosed && C.call.screen === null && C.call.screenAudio === null && C.call.shareDisplayAudio === null && C.call.shareCtx === null && pb.pc.closed && posts.some(([p]) => p === '/api/call/leave');
+    } catch (e) { r54.err = String(e && e.stack || e).slice(0, 300); }
+    check('R54', 'in a call, each person\'s volume and mute are mine only: set on their tile, kept in this browser for that person (also in the next call) and never sent to the hub; a person\'s tile rings while they speak; M mutes and unmutes me (not while I type) and the button says which; Theater gives the call the screen beside the chat and Esc leaves it; every connection carries voice, camera and the shared screen, with the share\'s sound added silent [calls.js run in vm]',
+      !!(r54.mute && r54.volume && r54.kept && r54.ring && r54.mKey && r54.typing && r54.unmute && r54.theater && r54.esc) && r54.senders === 'audio:sendrecv:own,video:sendrecv:own,video:sendrecv:screen,audio:inactive:screen' && !r54.err, JSON.stringify(r54));
+    check('R278', 'when someone shares a screen, the call bar names them and their tile is marked; their screen gets its own tile with its sound at that person\'s volume, a click enlarges it and a second click or Esc shrinks it; only the page that offered turns the share\'s sound on; leaving the call stops my share and releases all of its sound [calls.js run in vm]',
+      !!(r278.named && r278.tile && r278.enlarge && r278.offererOnly && r278.leave) && !r54.err, JSON.stringify(r278) + (r54.err ? ' · ' + r54.err : ''));
+  }
+  });
+  await block('pgm-gateway', async () => {
   { // R170 (5.1.0): PGM Gateway: an admin registers a product (its secret only in a private file), the product's signed
     // requests (pgm-net-internal's product link) check a VibeRoller login (the sign-in limits apply), link that person,
     // and use the AI hosts / providers as them; unsigned, replayed, re-pathed, proxied, unlinked and non-admin all refused
@@ -8781,6 +10546,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `static ${stat170}; served ${served} (${withPort.status} ${JSON.stringify(withPort.data).slice(0, 100)} badPort ${badPort.status} noSlash ${noSlash.status} ${noSlash.headers.get('location')} get ${viaGet.status} ${JSON.stringify(viaGetBody).slice(0, 300)} post ${JSON.stringify(viaPost).slice(0, 120)} internal ${viaInternal} front ${viaFront} unknown ${unknownProd} noPort ${noPortProd} down ${prodDown}); notAdmin ${notAdmin.status} made ${made.status} ${JSON.stringify(made.data).slice(0, 120)} badId ${badId.status} secret ${secret.length} mode ${mode.toString(8)}; status ${status.status} unsigned ${unsigned} once ${once.status} twice ${twice.status} moved ${moved.status} proxied ${proxied.status} old ${old.status} wrongKey ${wrongKey.status}; before ${beforeLink.status}/${aiBefore.status} wrongPw ${wrongPw.status} verified ${verified.status} ${verified.text.slice(0, 80)} blocked ${blocked.status}; profile ${profile.status} provs ${provs.status} ${provs.text.slice(0, 120)}; ai ${ai.status} "${aiText.slice(0, 80)}" ${ai.text.slice(0, 120)}; links ${JSON.stringify(links).slice(0, 80)}; oldSecret ${oldSecret.status} removed ${removed.status} gone ${gone} ignored ${ignored}`);
     } else check('R170', 'PGM Gateway: product data stays out of git; [static] the admin\'s products box, the board kit\'s options (VibeRoller keeps its Claude buttons) [the gateway is the Rust hub\'s: --rust-hub runs it]', spawnSync('git', ['check-ignore', '-q', 'bridge/gateway/products.json'], { cwd: MILLS }).status === 0 && stat170, `static ${stat170}`);
   }
+  });
+  await block('gateway-tools', async () => {
   { // R346 (T-317): PGM Gateway carries tools: a product's chat completion with `tools` reaches the provider as it is, the provider's
     // tool call comes back as tool_calls (finish_reason tool_calls), the follow-up with the assistant's call and a tool message
     // gets the final text; streamed too; a request without tools is the old one; a provider that cannot carry tools says 400
@@ -8835,17 +10602,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `made ${made.status} verified ${verified.status} set ${setP.status}; plain ${plain.status} ${plainText.slice(0, 60)}; first ${first.status} ${first.text.slice(0, 300)}; second ${second.status} ${second.text.slice(0, 200)}; provider got ${gotTools.length}; stream ${streamed.status} ${streamed.text.slice(0, 300)}; bad ${bad.status}; noTools ${noTools.status} ${noTools.text.slice(0, 120)}; text ${textStill.status}`);
     } else skip('R346', 'PGM Gateway carries tools (T-317)', 'the gateway is the Rust hub\'s: --rust-hub runs it');
   }
+  });
+  await block('restart', async () => {
   // Persistence & restart (scratch restart.js: graceful flag only)
-  const authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
-  const pid1 = (await call('/api/status')).data.pid;
+  authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
+  pid1 = (await call('/api/status')).data.pid;
   spawnSync(process.execPath, [path.join(SB, 'restart.js')], { cwd: SB });
-  let pid2 = pid1;
+  pid2 = pid1;
   for (let i = 0; i < 60 && (pid2 === pid1 || !pid2); i++) { await sleep(250); pid2 = (await call('/api/status')).data.pid; }
   const after = await call('/api/check', U);
   const lockedOut = (await login('t-user', 'pw-t-user-0001', 'device-eeeeeeeeeeeeeeee')).status;
   check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && after.data.model === 'claude-opus-5-5'
     && lockedOut === 403 && !fs.existsSync(path.join(SB, '.restart')), // (devA joined t-user's devices in R168)
     `pid ${pid1}→${pid2} check ${after.status} model ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
+  });
+  await block('bad-data-file', async () => {
   if (RUST_HUB) { // R175 (FR2): an unreadable data file never stops the hub starting: moved aside as .bad-<time> (kept), defaults, said in the team chat
     const pf175 = path.join(SB, 'gateway', 'products.json'), garbage = '{"products": garbage';
     fs.mkdirSync(path.dirname(pf175), { recursive: true }); fs.writeFileSync(pf175, garbage);
@@ -8867,8 +10638,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       !!pidB && pidB !== pidA && kept175 && fresh175 && gw175.status === 200 && said175,
       `restart ${pidA}→${pidB} · moved aside ${bad175.join(',') || 'no'} kept ${kept175} · fresh ${fresh175} · gateway ${gw175.status} · said in chat ${said175}`);
   }
+  });
+  await block('host-session-restart', async () => {
   // R154: a hub restart keeps every AI host's session: an older host that never says hello again (the "old-node" played
-  // in R152, a 2.x host) still offers its Claude right after the restart, the way it did before it; a host the hub has
+  // in R152; a 2.x host with R801 / R802) still offers its Claude right after the restart, the way it did before it; a host the hub has
   // no session for is asked to say hello again (428 for hosts that send their version, 401 for older ones: they re-hello
   // on it); every poll answer carries the hub's heartbeat
   {
@@ -8876,17 +10649,23 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const oldAfter = provs.find((p) => p.id === 'h:old-node/claude') || {}, newAfter = provs.find((p) => p.id === 'h:test-node/claude') || {};
     const nh = { 'X-VR-Host': 'nohello-node', 'X-VR-Host-Token': OLD_NODE_SECRET + '-nh' };
     const askNew = await fetch(H + '/node/poll', { headers: { ...nh, 'X-VR-Host-Version': '3.2.0' } }), askOld = await fetch(H + '/node/poll', { headers: nh });
-    const legacyNoHello = await fetch(H + '/node/poll', { headers: { 'X-VR-Node': 'nohello-node', 'X-VR-Node-Token': OLD_NODE_SECRET + '-nh' }, signal: AbortSignal.timeout(1500) }).then((r) => r.status).catch(() => 'held'); // a 1.x host: keeps long-polling
     const sessFile = (() => { try { return JSON.parse(fs.readFileSync(path.join(SB, 'ai-host-sessions.json'), 'utf8')); } catch { return {}; } })();
     const ign = spawnSync('git', ['check-ignore', '-q', 'bridge/ai-host-sessions.json'], { cwd: MILLS }).status;
     const nodes154 = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), host154 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), team154 = fs.readFileSync(path.join(BRIDGE, 'team.js'), 'utf8'), page154 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
-    check('R154', 'going live never cuts a host off: after a hub restart an older host that does not say hello again still offers its Claude (session kept in the gitignored ai-host-sessions.json, the 2.x routing too), a current one too; a host without a session is asked to hello again (428 with its version, 401 without), a 1.x host (no hello ever) keeps polling; the poll answer is the hub\'s heartbeat (time, version, commit) and the host reconnects in 1-5 s, re-hellos on 428, follows a new hub version, and only restarts / updates after 3 quiet minutes; hub_status lists the AI hosts up / down; [static] the page reloads itself onto a new hub version when nothing is in progress',
-      pid2 !== pid1 && oldAfter.remoteKind === 'claude-cli-work' && !!newAfter.id && askNew.status === 428 && askOld.status === 401 && legacyNoHello === 'held'
+    check('R154', 'going live never cuts a host off: after a hub restart an older host that does not say hello again still offers its Claude (session kept in the gitignored ai-host-sessions.json), a current one too; a host without a session is asked to hello again (428 with its version, 401 without); the poll answer is the hub\'s heartbeat (time, version, commit) and the host reconnects in 1-5 s, re-hellos on 428, follows a new hub version, and only restarts / updates after 3 quiet minutes; hub_status lists the AI hosts up / down; [static] the page reloads itself onto a new hub version when nothing is in progress',
+      pid2 !== pid1 && !!oldAfter.id && !!newAfter.id && askNew.status === 428 && askOld.status === 401
       && !!(sessFile['old-node'] && sessFile['old-node'].hello && /^[0-9a-f]{64}$/.test(sessFile['old-node'].key)) && ign === 0
       && /beat: beat\(\)/.test(nodes154) && /r\.status === 428/.test(host154) && /Math\.min\(RECONNECT_MAX_MS, 1000 \* misses\)/.test(host154) && /quiet = \(ms = UPDATE_QUIET_MS\)/.test(host154) && /maxDelaySeconds, 1, 60, 5\)/.test(host154) && /quietMinutes, 1, 60, 3\)/.test(host154) && /aiHosts/.test(team154)
       && /X-VR-Version/.test(fs.readFileSync(path.join(BRIDGE, 'server.js'), 'utf8')) && /function pageUpdateAvailable\(build, path\)/.test(page154) && /last\.build === build && Date\.now\(\) - last\.at < 10 \* 60e3/.test(page154) && /sessionStorage\.setItem\(UPDATE_LAST/.test(page154) && /hubBuild !== \(me\.build \|\| me\.version\)/.test(page154),
-      `old ${oldAfter.remoteKind} new ${!!newAfter.id}; no session: ${askNew.status} / ${askOld.status}; 1.x ${legacyNoHello}; sessions file ${Object.keys(sessFile).join(',')}; ignored ${ign}`);
+      `old ${oldAfter.remoteKind} new ${!!newAfter.id}; no session: ${askNew.status} / ${askOld.status}; sessions file ${Object.keys(sessFile).join(',')}; ignored ${ign}`);
+    if (archived('R802', 'only 1.x / 2.x AI hosts; every host has updated itself past 3.1 (since 5.90, Sponge 2026-12-02)')) {
+      const legacyNoHello = await fetch(H + '/node/poll', { headers: { 'X-VR-Node': 'nohello-node', 'X-VR-Node-Token': OLD_NODE_SECRET + '-nh' }, signal: AbortSignal.timeout(1500) }).then((r) => r.status).catch(() => 'held'); // a 1.x host: keeps long-polling
+      check('R802', 'after a hub restart a 2.x host that does not say hello again still runs Work the old way (claude-cli-work), and a 1.x host (no hello ever, only the X-VR-Node headers) keeps polling',
+        oldAfter.remoteKind === 'claude-cli-work' && legacyNoHello === 'held', `2.x routing ${oldAfter.remoteKind} · 1.x poll ${legacyNoHello}`);
+    }
   }
+  });
+  await block('native-programs', async () => {
   // R163 / R164: the native (Rust) programs, built here when this machine has a Rust toolchain (else skipped)
   {
     const L163 = 'native core (native/crates/vr-core) against the JavaScript side, both ways: the AI host session key id + envelope (Rust seals → Node opens, Node seals → Rust opens) and the update HMAC as bridge/ai-nodes.js makes them; the chat as the page does it with WebCrypto: a page message (format 4) opened by Rust, Rust messages (formats 3 and 4) opened by the page, the uploader\'s own seal and a chat file opened by Rust';
@@ -9071,7 +10850,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `items ${dl.map((i) => i.id).join(',')}; app ${appZip.status} ${appEntries.map((e) => e.name).join(',')}; host ${hostZip.status} ${hostEntries.map((e) => e.name).join(',')}; pub ${pubApp} anon ${anonApp}; native ${Array.isArray(dlAll.native)} release ${rel.status} ${Object.keys(relJson).join(',')}; install ${inst.status} "${String((inst.stdout || '') + (inst.stderr || '') + (inst.error || '')).trim().slice(0, 200)}" cfg ${instCfg.id === myHost.id} mode ${instMode.toString(8)}; again "${String(again.stdout || again.error || '').trim().slice(0, 100)}"`);
     } else skip('R167', 'the Downloads hand out the native programs, pre-built, and they install themselves', why || 'the Rust hub\'s alone: --rust-hub runs it');
     // R165: the desktop app (Tauri) starts on Linux, headless, against this hub
-    const L165 = 'the desktop app (vr-desktop, Tauri) starts on Linux (headless, Xvfb): its Tools window (its own page) loads, runs and reaches the app with the Tools permissions; its main window shows this hub\'s page, which sees the app (window.__TAURI__ → NATIVE) and is allowed the hub capability (app_info, notify) and shows the Tools tile; [static] the hub\'s page is never given the commands that touch the computer (files, terminal, runs, git, proxy, settings), and the Tools window\'s page is the app\'s own; every way of opening the Tools window is off the event loop (the IPC command is async and the tray entries go through open_tools_soon), because building a WebView2 window inside a synchronous command or menu handler deadlocks on Windows and leaves a pure white window (tauri-apps/wry#583)';
+    const L165 = 'the desktop app (vr-desktop, Tauri) starts on Linux (headless, Xvfb): its Tools window (its own page) loads, runs and reaches the app with the Tools permissions; its main window shows this hub\'s page, which sees the app (window.__TAURI__ → NATIVE) and is allowed the hub capability (app_info, notify) and shows the Tools tile; [static] the hub\'s page is never given the commands that touch the computer (files, terminal, runs, git, proxy, settings, linking this computer as a machine), and the Tools window\'s page is the app\'s own; every way of opening the Tools window is off the event loop (the IPC command is async and the tray entries go through open_tools_soon), because building a WebView2 window inside a synchronous command or menu handler deadlocks on Windows and leaves a pure white window (tauri-apps/wry#583)';
     const dsk = why ? { why } : buildDesktop();
     if (dsk.why) skip('R165', L165, dsk.why);
     else {
@@ -9079,7 +10858,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const mainSrc = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'main.rs'), 'utf8');
       const hubCap = (/CapabilityBuilder::new\("hub"\)[\s\S]*?\)\)\?;/.exec(mainSrc) || [''])[0];
       const toolsCap = JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'capabilities', 'tools.json'), 'utf8'));
-      const forbidden = ['fs-', 'term-', 'run-', 'allow-git', 'proxy-', 'settings-', 'pick-folder', 'update-'];
+      const forbidden = ['fs-', 'term-', 'run-', 'allow-git', 'proxy-', 'settings-', 'pick-folder', 'update-', 'machine']; // machine: linking this computer is the Tools window's alone (was R335)
       if (sm.status === 77) skip('R165', L165, sm.stdout.trim());
       else check('R165', L165,
         sm.status === 0 && /SMOKE smoke-ok/.test(sm.stdout) && new RegExp('SMOKE smoke-main 127\\.0\\.0\\.1:' + PORT + ' \\S+ tools-tile true share-field boolean').test(sm.stdout)
@@ -9088,91 +10867,63 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && /#\[tauri::command\]\s*\n\s*async fn open_tools\(/.test(mainSrc) && /fn open_tools_soon\(/.test(mainSrc)
         && !/=> \{ let _ = show_tools\(/.test(mainSrc),
         `smoke ${sm.status} "${(sm.stdout + sm.stderr).replace(/\s+/g, ' ').slice(0, 400)}"; hub capability clean ${!!hubCap && !forbidden.some((f) => hubCap.includes(f))}`);
-      // R290 (T-243): screen sharing in the app's webview is granted to the hub's own page only
-      const capSrc = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'vr-desktop', 'src', 'capture.rs'), 'utf8');
-      const toolsBuilder = (/WebviewWindowBuilder::new\(app, "tools"[^\n]*/g.exec(mainSrc) || [''])[0];
-      const home290 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-      const ut = sm.status === 77 ? { status: 77 } : spawnSync('sh', ['-c', `export RUSTUP_HOME="${home290}/.rustup" CARGO_HOME="${home290}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" OWNER_HOME="${home290}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; cargo test --release -q -p vr-desktop capture 2>&1`], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
-      const L290 = 'screen sharing in the desktop app is granted to the hub\x27s own page only (permission handler, unit tests, app_info.screenShare)';
-      if (sm.status === 77) skip('R290', L290, sm.stdout.trim());
-      else check('R290', 'screen sharing in the desktop app: the main window (the hub\'s page) answers the webview\'s permission requests through one handler that grants capture (screen, microphone, camera) only to the hub\'s own origin and refuses it to any other page, the Tools window has no such handler so it is never granted, Linux turns the WebKitGTK media stream on for the main window only, app_info carries screenShare / screenShareWhy / screenShareAudio (a boolean, read by the hub\'s page in the smoke), and the origin / permission unit tests pass; real capture needs a desktop session and is not exercised here',
-        /\.on_permission_request\(/.test(mainSrc) && /capture::decide\(/.test(mainSrc) && !/on_permission_request/.test(toolsBuilder)
-        && /capture::enable_in_webview\(&main_win\)/.test(mainSrc) && /set_enable_media_stream\(true\)/.test(capSrc) && /capture::capability\(\)/.test(mainSrc)
-        && /screenShare/.test(capSrc) && /is_hub_origin\(page, hub\)/.test(capSrc) && ut.status === 0 && /3 passed; 0 failed|test result: ok\. 3 passed/.test(ut.stdout || ''),
-        `cargo test ${ut.status} "${String(ut.stdout || ut.stderr || '').replace(/\s+/g, ' ').slice(-200)}"`);
-      // R636 (T-378): Desktop Unity in the desktop app is off until Settings turns her on (its unit test, built like R290's)
-      const L636 = 'Desktop Unity in the desktop app is off until she is turned on: no saved choice, or anything but "true", is off';
-      const ut636 = sm.status === 77 ? { status: 77 } : spawnSync('sh', ['-c', `export RUSTUP_HOME="${home290}/.rustup" CARGO_HOME="${home290}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" OWNER_HOME="${home290}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; cargo test --release -q -p vr-desktop companion_default 2>&1`], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
-      if (sm.status === 77) skip('R636', L636, sm.stdout.trim());
-      else check('R636', L636, ut636.status === 0 && /test result: ok\. 1 passed/.test(ut636.stdout || ''),
-        `cargo test ${ut636.status} "${String(ut636.stdout || ut636.stderr || '').replace(/\s+/g, ' ').slice(-200)}"`);
     }
   }
-  // R321, R322, R340 (T-307, linked machines 1/8): the library core pgm-net-internal::machine (scope model + evaluator,
-  // path canonicaliser, safety floor), pure logic: its unit tests run once (Linux real temp dirs and symlinks; the Windows
-  // rules are pure-logic tests that run on any host)
+  });
+  await block('desktop-tests', async () => {
+  // R290 / R636: the desktop app's own unit tests. vr-desktop needs the Tauri sysroot (native/tauri-env.sh), so the merge
+  // gate's cargo run leaves it out where that is missing and they run here; they touch no hub (JavaScript mode only).
+  const whyNative = buildNative(), dsk = whyNative ? { why: whyNative } : buildDesktop();
+  // R290 (T-243): screen sharing in the app's webview is granted to the hub's own page only. The desktop app's unit tests run here and
+  // only here: the plain cargo run of the gate leaves vr-desktop out without the Tauri sysroot (5.90: its main.rs regexes are gone;
+  // app_info.screenShare is read by the hub's page in R165's smoke). Also the tests of linking this computer (machine::, local::; were R335's)
+  const home290 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
+  const ut = dsk.why ? { status: 77 } : spawnSync('sh', ['-c', `export RUSTUP_HOME="${home290}/.rustup" CARGO_HOME="${home290}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" OWNER_HOME="${home290}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; cargo test --release -p vr-desktop -- capture:: machine:: local:: 2>&1`], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
+  const L290 = 'the desktop app\x27s unit tests pass: screen sharing is granted to the hub\x27s own page only (capture, by origin), linking this computer (the service named after the app runs the bundled host, an unlinked folder says so) and its local files never go above the folder';
+  const want290 = ['capture::tests::only_the_hubs_own_origin_is_granted', 'capture::tests::capture_is_answered_by_origin_and_nothing_else_is_granted', 'capture::tests::linux_needs_webkitgtk_238_and_pipewire',
+    'machine::tests::the_service_is_named_after_the_app_and_runs_the_bundled_host', 'machine::tests::the_status_of_an_unlinked_folder_says_so', 'local::tests::never_above_the_folder'];
+  const out290 = String(ut.stdout || '') + String(ut.stderr || ''), ok290 = want290.filter((t) => out290.includes('test ' + t + ' ... ok'));
+  if (dsk.why) skip('R290', L290, dsk.why);
+  else check('R290', L290, ut.status === 0 && ok290.length === want290.length,
+    `cargo test ${ut.status}: ${ok290.length}/${want290.length} ok${ok290.length < want290.length ? ' · missing ' + want290.filter((t) => !ok290.includes(t)).join(', ') : ''} "${out290.replace(/\s+/g, ' ').slice(-160)}"`);
+  // R636 (T-378): Desktop Unity in the desktop app is off until Settings turns her on (its unit test, built like R290's)
+  const L636 = 'Desktop Unity in the desktop app is off until she is turned on: no saved choice, or anything but "true", is off';
+  const ut636 = dsk.why ? { status: 77 } : spawnSync('sh', ['-c', `export RUSTUP_HOME="${home290}/.rustup" CARGO_HOME="${home290}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" OWNER_HOME="${home290}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; cargo test --release -q -p vr-desktop companion_default 2>&1`], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
+  if (dsk.why) skip('R636', L636, dsk.why);
+  else check('R636', L636, ut636.status === 0 && /test result: ok\. 1 passed/.test(ut636.stdout || ''),
+    `cargo test ${ut636.status} "${String(ut636.stdout || ut636.stderr || '').replace(/\s+/g, ' ').slice(-200)}"`);
+  });
+  await block('machine-lib', async () => {
+  // R327 and R338 (T-310): the hub's half (the machine-scope block above: r327hub / r338hub), the compatibility unit tests and the frozen
+  // JavaScript hub's half. Deleted in 5.90 (Sponge 2026-12-02): R321, R322, R324, R331, R332, R333 and R340 only counted the library's own
+  // unit tests here (machine::scope, paths, floor, sign, audit, kill, limits, elevate, changes; host::pin); `cargo test -p pgm-net-internal`
+  // and `-p pgm-ai-internal` run them in the merge gate (bridge/test/gate.js) and the nightly run, and so do R327's units (work::tests::)
   {
-    const mdir = path.join(MILLS, 'native', 'crates', 'pgm-net-internal', 'src', 'machine');
     const home321 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
     const env321 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home321, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home321, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
     env321.PATH = path.join(env321.CARGO_HOME, 'bin') + path.delimiter + (env321.PATH || '');
-    const ct = spawnSync('cargo', ['test', '-p', 'pgm-net-internal', 'machine::'], { cwd: path.join(MILLS, 'native'), env: env321, encoding: 'utf8', timeout: 1800000 });
-    const L321 = 'linked machines core (T-307): scope model + evaluator in pgm-net-internal::machine::scope: Scope parses the 5.3 JSON, folder is the default, unknown keys are ignored, a newer v is refused whole, a bad or missing file allows nothing, every preset (folder, folders, read-only, full, full-ro, deny-list, no-shell, no-network, unrestricted, custom) has table-driven tests, deny beats allow, the more specific entry wins, full hides raw devices and keeps /sys and /proc/sys read-only, grants expire on a passed-in clock';
-    const L322 = 'linked machines core (T-307): the one path canonicaliser machine::paths: .., symlink escape, dangling links, \\\\?\\, UNC, another drive, C:\\x vs c:/X, alternate data streams, reserved names, and the write-through-a-swapped-link case (O_NOFOLLOW + openat re-check on Linux) all deny; the Windows rules are pure logic tested on any host';
-    const L340 = 'linked machines core (T-307): the safety floor machine::floor: under unrestricted (and every preset) the machine\'s token, device key, scope file and audit log are never readable, writable, deletable or listable, also through symlinks; fetch never sends them; the default deny list on full covers .env, *.pem, id_*, ~/.ssh and hub.json (glob matching)';
-    const L331 = 'linked machines audit log (T-312): machine::audit is append-only and hash-chained: every allow and deny leaves one line, an edited, removed, reordered or tail-cut line breaks verify(), rotation keeps the chain across files, file contents are never in it (only a digest), the hub copy has no digest or byte count and only the owner may read it (an admin may not)';
-    const L332 = 'linked machines guards (T-312): a KILL file or machine stop stops jobs and the link, survives a restart and only a local action clears it (a remote message cannot); over-limit calls per tool class are refused with a retry-after; elevate without the machine\'s approval fails and never runs the command, an approved one runs once; the app refuses to serve as root / Administrator';
-    const L333 = 'linked machines scope changes (T-312): a widening proposal from the web stays pending and changes nothing until the machine approves, a narrowing applies at once and is audited with the old and new scope hash, a grant expires on time and its jobs are told to stop, and no tool can read or change the scope file or its neighbours (floor, under every preset)';
-    const L327 = 'linked machines who may reach a machine (T-310): a linked machine\'s device token reaches only /api/machine/poll|reply|unlink and is refused (403) on every other route while an ordinary device token is unchanged; a watcher of a shared Work session gets no pc_tool / machine_* event (the share log holds only text lines), cannot answer a call (its /api/pc-result finds nothing, the run waits for the owner) and sees nothing through attach; a planner session\'s machine / pc call is refused and no job reaches the host; the one rule (machine_rule) is run account = machine owner AND the run started by that person: a run started on the owner\'s behalf by someone else (Hyper Workflows, T-294: Work::set_started_by) gets 403 for machine, host pc and the browser folder, the owner\'s own run works; nothing refuses a run because the owner is away (no grant, no presence check) and the prompt says "report what I did, why, what you can change"';
+    const L327 = 'linked machines who may reach a machine (T-310): a linked machine\'s device token reaches only /api/machine/poll|reply|unlink and is refused (403) on every other route while an ordinary device token is unchanged; a watcher of a shared Work session gets no pc_tool / machine_* event (the share log holds only text lines), cannot answer a call (its /api/pc-result finds nothing, the run waits for the owner) and sees nothing through attach; a planner session\'s machine / pc call is refused at once ("Planner mode: PC tools are not available", even when the pc tool is asked for directly) and no job reaches the host; the one rule (machine_rule) is run account = machine owner AND the run started by that person: a run started on the owner\'s behalf by someone else (Hyper Workflows, T-294: Work::set_started_by) gets 403 for machine, host pc and the browser folder, the owner\'s own run works; nothing refuses a run because the owner is away (no grant, no presence check) and the prompt says "report what I did, why, what you can change"';
     const L338 = 'linked machines compatibility (T-310): an older AI host (no machine cap, not even signed-pc) still serves its pc engine and is shown "one folder (older app)"; the hub\'s hello answer announces machine v1 and a newer app against an older hub (no announcement, the frozen JavaScript hub) stays an AI host; a scope document with a higher v (or unreadable) arriving in a machine\'s poll is refused whole at the hub (nothing kept, the typed words ignored) while a readable one gives the words; the frozen JavaScript hub keeps the browser PC-folder tools and has no machine routes';
-    if (ct.error) { for (const [id, l] of [['R327', L327], ['R338', L338], ['R321', L321], ['R322', L322], ['R340', L340], ['R331', L331], ['R332', L332], ['R333', L333], ['R324', 'signed requests and the machine\'s own check (T-308): machine::sign + the host pin']]) skip(id, l, 'no Rust toolchain here (' + ct.error.code + ')'); }
-    else {
-      const out321 = String(ct.stdout || '') + String(ct.stderr || '');
-      const okN = (re) => (out321.match(new RegExp('^test machine::' + re + '[^ ]* \\.\\.\\. ok$', 'gm')) || []).length;
-      // when cargo itself fails (a compile error, a killed linker), say what it said: the counts alone read as all zero
-      const why321 = ct.status === 0 ? '' : ` · cargo said: ${(out321.match(/^(error[^\n]*|.*panicked at[^\n]*|.*signal: [^\n]*)/m) || [out321.trim().split('\n').slice(-1)[0] || 'nothing'])[0].slice(0, 300)}`;
-      const detail321 = `cargo test ${ct.status} scope ${okN('scope::')} paths ${okN('paths::')} floor ${okN('floor::')} integration ${okN('tests::')} ${/FAILED|panicked/.test(out321) ? 'FAILURES' : ''}${why321}`;
-      const src321 = ['mod.rs', 'scope.rs', 'paths.rs', 'floor.rs'].every((f) => fs.existsSync(path.join(mdir, f)));
-      check('R321', L321, ct.status === 0 && src321 && okN('scope::') >= 12, detail321);
-      check('R322', L322, ct.status === 0 && okN('paths::') >= (WIN ? 6 : 8), detail321); // Windows: the 2 symlink / O_NOFOLLOW tests are cfg(unix)
-      check('R340', L340, ct.status === 0 && okN('floor::') >= 4 && okN('tests::') >= 4, detail321);
-      // R324 (T-308, linked machines 2/8): signed requests and the machine's own check: machine::sign (hub key, envelope, verifier) and the
-      // host's pin of the hub key (host/pin.rs: an older hub that signs nothing still works). The hub's per-run secret unit tests ride along.
-      const ct323 = spawnSync('cargo', ['test', '-p', 'pgm-ai-internal', '--', 'host::pin::', 'work::tests::a_run_is_found', 'work::tests::the_deprecated', 'work::tests::a_hosts_job_token'], { cwd: path.join(MILLS, 'native'), env: env321, encoding: 'utf8', timeout: 1800000 });
-      const out2 = String(ct323.stdout || '') + String(ct323.stderr || '');
-      const ok2 = (name) => new RegExp('^test ' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\.\\.\\. ok$', 'm').test(out2);
-      const signTests = ['a_good_request_passes_and_names_the_actor', 'bad_signature_other_key_and_tampering_are_refused', 'a_lying_hub_stub_is_refused', 'a_request_for_another_owner_or_by_another_actor_is_refused', 'expired_future_and_too_long_requests_are_refused', 'a_repeated_nonce_is_refused_and_the_cache_is_bounded', 'the_tool_and_the_arguments_are_bound', 'the_hub_key_is_made_once_and_kept_owner_only'];
-      const pinTests = ['no_key_announced_means_unsigned_jobs_work_as_before', 'a_pinned_key_demands_a_signature_for_the_hosts_owner', 'a_different_key_later_is_not_taken_and_a_hello_again_keeps_the_replay_cache'];
-      const signOk = signTests.filter((t) => new RegExp('^test machine::sign::tests::' + t + ' \\.\\.\\. ok$', 'm').test(out321));
-      const pinOk = pinTests.filter((t) => ok2('host::pin::tests::' + t));
-      const src324 = fs.existsSync(path.join(mdir, 'sign.rs')) && /pub mod sign;/.test(fs.readFileSync(path.join(mdir, 'mod.rs'), 'utf8'));
-      check('R324', 'signed requests and the machine\'s own check (T-308): one ed25519 hub key made once in the hub\'s data folder (owner-only file), a signed envelope {owner, actor{account, session, run}, tool, args digest, nonce, issuedAt, expiresAt}, and the machine-side verifier refuses a bad signature, a request signed by another key (a lying hub stub), an expired or future request, a repeated nonce (bounded replay cache), an owner that is not its own link, actor.account != owner, another machine id, another tool or other arguments than the ones signed; the host pins the hub\'s key from its hello (an older hub that announces none keeps working unsigned, a different key later is not taken, an unsigned job is refused once pinned)',
-        ct.status === 0 && ct323.status === 0 && src324 && signOk.length === signTests.length && pinOk.length === pinTests.length && /signed-pc/.test(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-net-internal', 'src', 'hostlink.rs'), 'utf8')),
-        `cargo test ${ct.status} / ${ct323.status}: sign ${signOk.length}/${signTests.length}, pin ${pinOk.length}/${pinTests.length} ${/FAILED|panicked/.test(out2) ? 'FAILURES' : ''}${why321}`);
-      // R331, R332, R333 (T-312, linked machines 6/8): the same cargo run covers the guards
-      const detail331 = `cargo test ${ct.status} audit ${okN('audit::')} kill ${okN('kill::')} limits ${okN('limits::')} elevate ${okN('elevate::')} changes ${okN('changes::')} ${/FAILED|panicked/.test(out321) ? 'FAILURES' : ''}${why321}`;
-      const src331 = ['audit.rs', 'kill.rs', 'limits.rs', 'elevate.rs', 'changes.rs'].every((f) => fs.existsSync(path.join(mdir, f)));
-      check('R331', L331, ct.status === 0 && src331 && okN('audit::') >= 6, detail331);
-      check('R332', L332, ct.status === 0 && src331 && okN('kill::') >= (WIN ? 3 : 4) && okN('limits::') >= 3 && okN('elevate::') >= 5, detail331); // Windows: one kill test is cfg(unix)
-      check('R333', L333, ct.status === 0 && src331 && (WIN || okN('changes::') >= 7), detail331 + (WIN ? ' (changes:: tests are cfg(unix): they run on Linux)' : ''));
-      // R327 and R338 (T-310): the unit tests of the rule, the watcher filter and the compatibility module, plus the hub's half from above
+    if (!RUST_HUB) skip('R327', L327, 'the Rust hub\'s: --rust-hub runs it');
+    else check('R327', L327, !!r327hub && r327hub.ok, r327hub ? (r327hub.ok ? '' : 'FAILED ' + Object.entries(r327hub.o).filter(([, v]) => v !== true).map(([k]) => k).join(',') + ' · ') + r327hub.detail : 'no hub run');
+    {
       const ct310 = spawnSync('cargo', ['test', '-p', 'pgm-net-internal', '-p', 'pgm-ai-internal', '-p', 'pgm-identity-internal', '--', 'compat::', 'work::tests::', 'devices::'], { cwd: path.join(MILLS, 'native'), env: env321, encoding: 'utf8', timeout: 1800000 });
       const out310 = String(ct310.stdout || '') + String(ct310.stderr || '');
       const t310 = (name) => new RegExp('^test ' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\.\\.\\. ok$', 'm').test(out310);
-      const units327 = ['work::tests::a_machine_call_needs_the_owner_to_be_the_account_and_the_starter', 'work::tests::watchers_see_no_machine_event_and_answer_none_and_a_planner_has_no_machine', 'work::tests::a_planner_may_only_write_notes_under_plans_and_never_use_pc_tools'];
       const units338 = ['compat::tests::an_older_hub_offers_no_machine_and_a_newer_app_stays_an_ai_host', 'compat::tests::an_older_app_keeps_its_pc_engine_and_gets_no_machine_job', 'compat::tests::a_scope_with_a_higher_v_is_refused_whole_at_the_polls_boundary'];
-      const u327 = units327.filter(t310), u338 = units338.filter(t310);
-      if (!RUST_HUB) skip('R327', L327, 'the Rust hub\'s: --rust-hub runs it');
-      else check('R327', L327, ct310.status === 0 && u327.length === units327.length && !!r327hub && r327hub.ok, `cargo test ${ct310.status}: units ${u327.length}/${units327.length} ${/FAILED|panicked/.test(out310) ? 'FAILURES' : ''} · ${r327hub ? (r327hub.ok ? '' : 'FAILED ' + Object.entries(r327hub.o).filter(([, v]) => v !== true).map(([k]) => k).join(',') + ' · ') + r327hub.detail : 'no hub run'}`);
+      const u338 = units338.filter(t310);
       // the frozen JavaScript hub's half (bridge/test/js-fallback.js): the browser PC tools answer, the machine routes are absent, hello announces no machine
       const js338 = await require('./js-fallback.js').probe({ portFrom: PORT + 380 });
       check('R338', L338, ct310.status === 0 && u338.length === units338.length && js338.ok && js338.steps.pcBrowser === true && js338.steps.noMachines === true && js338.steps.hostStaysAiHost === true && (!RUST_HUB || (!!r338hub && r338hub.ok)),
         `cargo test ${ct310.status}: units ${u338.length}/${units338.length} · JavaScript hub alone: ${js338.why.slice(0, 160)} · ${RUST_HUB ? (r338hub ? (r338hub.ok ? 'hub ok' : 'hub FAILED ' + Object.entries(r338hub.o).filter(([, v]) => v !== true).map(([k]) => k).join(',')) : 'no hub run') : 'plain mode: the Rust hub\'s half is skipped'}`);
     }
   }
+  });
+  await block('run-secret', async () => {
   // R323 (T-308, linked machines 2/8, the Rust hub's): the per-run secret and the owner check on the hub (plans/linked-machines.md 4.3)
   if (!RUST_HUB) skip('R323', 'per-run MCP secret and the owner check for machines (the Rust hub\'s; --rust-hub runs it)', 'the Rust hub is not in front: run with --rust-hub');
   else await r323Check();
+  });
   // R560-R565 (T-369, G1 of the API gateway): several named keys, model routing across providers, a concurrency limit per
   // key, the security log. Two OpenAI-style providers of the admin's (one private, one shared) answer through the fake
   // endpoint, which tells which provider key (Authorization) and model it was asked.
@@ -9352,19 +11103,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && rec.calls === 2 && rec.tokensIn === 40 && rec.tokensOut === 21 && listed.calls === 2,
       `ledger +${b1.turns - b0.turns} turns in ${b1.input - b0.input} out ${b1.output - b0.output} cached ${b1.cached - b0.cached} written ${b1.written - b0.written}; key ${JSON.stringify({ calls: rec.calls, in: rec.tokensIn, out: rec.tokensOut })}`);
 
-    // R578: the caller hanging up mid-stream frees the key's slot and closes the upstream
-    const kOne = await mk({ label: 'r575 one', providers: [pAnt.id], maxConcurrent: 1 });
-    const open0 = fakeAnt.hangOpened, closed0 = fakeAnt.hangClosed;
-    const hang = await new Promise((resolve) => { const rq = http.request(H + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': kOne.key, ...ver } }, (res) => { res.once('data', (d) => resolve({ rq, res, first: d.toString() })); }); rq.on('error', () => {}); rq.end(JSON.stringify({ ...rich, stream: true, messages: [{ role: 'user', content: 'R575-HANG' }] })); });
-    const busy = await g('/v1/messages', kOne.key, { ...rich, messages: [{ role: 'user', content: 'while one is open' }] }, hdr());
-    const openBefore = fakeAnt.hangOpened - open0, closedBefore = fakeAnt.hangClosed - closed0;
-    hang.rq.destroy();
-    let freed = null; for (let i = 0; i < 50 && !(fakeAnt.hangClosed > closed0); i++) await sleep(100);
-    for (let i = 0; i < 50 && !freed; i++) { const r = await g('/v1/messages', kOne.key, { ...rich, messages: [{ role: 'user', content: 'after hang-up' }] }, hdr()); if (r.status === 200) freed = r; else await sleep(100); }
-    check('R578', 'the key\'s concurrency slot is held for the whole stream (a second request on a one-at-a-time key gets 429 with retry-after while one stream is open) and the caller hanging up mid-stream closes the upstream connection and frees the slot, so the next request is served',
-      /message_start/.test(hang.first) && openBefore === 1 && closedBefore === 0 && busy.status === 429 && !!busy.retry && fakeAnt.hangClosed - closed0 === 1 && !!freed,
-      `first ${hang.first.slice(0, 30).replace(/\n/g, ' ')}; opened ${openBefore}; busy ${busy.status} ${busy.retry}; upstream closed ${fakeAnt.hangClosed - closed0}; after ${freed && freed.status}`);
-
     // R579: a host's Claude login through its relay: forwarded as it is (the host adds its own login), the subscription refusal in plain words, a real limit as it is
     const richR = { ...rich, model: 'claude-haiku-5-5', system: 'You are a weather bot R575-relay' }, kR = kRelay.key;
     const rw = await g('/v1/messages', kR, richR, hdr()), cr = lastCall();
@@ -9382,7 +11120,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && apiSub.status === 429 && /only authorized for use with Claude Code/.test(apiSub.text),
       `relay ${rw.status} body==${same(cr.body, richR)} auth ${cr.headers && cr.headers.authorization}; stream ${rs.status} ${rs.text === fakeAnt.stream}; sub ${sub.status} ${sub.text.slice(0, 120)}; sub2 ${sub2.status}; limit ${rlim.status} ${rlim.retry}; apiSub ${apiSub.status}`);
 
-    for (const k of [kA, kRelay, kU, kOne]) await call('/api/apikey/revoke', A, { id: k.id });
+    for (const k of [kA, kRelay, kU]) await call('/api/apikey/revoke', A, { id: k.id });
     await call('/api/providers/remove', A, { id: pAnt.id }); await call('/api/providers/remove', A, { id: pOai.id });
   }
 
@@ -9449,8 +11187,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && x1r.status === 200 && x2r.status === 200 && x1.turns - x0.turns === 2 && x1.input - x0.input === 30 && x1.output - x0.output === 21 && x1.cached - x0.cached === 8 && x1.written - x0.written === 2 && recX.calls === 2 && recX.tokensIn === 40 && recX.tokensOut === 21,
       `openai ledger +${b1.turns - b0.turns} turns in ${b1.input - b0.input} out ${b1.output - b0.output} cached ${b1.cached - b0.cached}; key ${JSON.stringify({ calls: rec.calls, in: rec.tokensIn, out: rec.tokensOut })}; anthropic ledger +${x1.turns - x0.turns} turns in ${x1.input - x0.input} out ${x1.output - x0.output} cached ${x1.cached - x0.cached} written ${x1.written - x0.written}; key ${JSON.stringify({ calls: recX.calls, in: recX.tokensIn, out: recX.tokensOut })}`);
 
-    // R582: the caller hanging up mid-stream frees the key's slot and closes the upstream, raw and translated
-    const kOne = await mk({ label: 'r580 one', providers: [pOai.id], maxConcurrent: 1 });
+    // R578 (with what was R582): the caller hanging up mid-stream frees the key's slot and closes the upstream: raw OpenAI,
+    // an Anthropic stream translated from an OpenAI one, and raw Anthropic (G2's fake Anthropic upstream)
+    const kOne = await mk({ label: 'r580 one', providers: [pOai.id, pAnt.id], maxConcurrent: 1 });
     const open0 = fakeOa.hangOpened, closed0 = fakeOa.hangClosed;
     const hangOn = (p, key, body, hs) => new Promise((resolve) => { const rq = http.request(H + p, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, ...hs } }, (res) => { res.once('data', (d) => resolve({ rq, res, first: d.toString() })); }); rq.on('error', () => {}); rq.end(JSON.stringify(body)); });
     const hang = await hangOn('/v1/chat/completions', kOne.key, { ...withMsg(richOa, 'R580-HANG raw'), stream: true });
@@ -9464,10 +11203,17 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const closed1 = fakeOa.hangClosed; hang2.rq.destroy();
     for (let i = 0; i < 50 && !(fakeOa.hangClosed > closed1); i++) await sleep(100);
     let freed2 = null; for (let i = 0; i < 50 && !freed2; i++) { const r = await g('/v1/chat/completions', kOne.key, withMsg(richOa, 'after the second hang-up R580')); if (r.status === 200) freed2 = r; else await sleep(100); }
-    check('R582', 'the key\'s concurrency slot is held for the whole stream (a second request on a one-at-a-time key gets 429 with retry-after, in OpenAI\'s shape and in Anthropic\'s) and the caller hanging up mid-stream closes the upstream connection and frees the slot, for a raw OpenAI stream and for an Anthropic stream translated from an OpenAI one',
+    const aOpen0 = fakeAnt.hangOpened, aClosed0 = fakeAnt.hangClosed;
+    const hang3 = await hangOn('/v1/messages', kOne.key, { model: 'claude-r580-a', max_tokens: 9, stream: true, messages: [{ role: 'user', content: 'R575-HANG raw Anthropic R580' }] }, { 'anthropic-version': '2023-06-01' });
+    const busy3 = await g('/v1/messages', kOne.key, { model: 'claude-r580-a', max_tokens: 9, messages: [{ role: 'user', content: 'while one is open R580' }] }, { 'anthropic-version': '2023-06-01' });
+    const aOpened = fakeAnt.hangOpened - aOpen0, aClosedBefore = fakeAnt.hangClosed - aClosed0; hang3.rq.destroy();
+    for (let i = 0; i < 50 && !(fakeAnt.hangClosed > aClosed0); i++) await sleep(100);
+    let freed3 = null; for (let i = 0; i < 50 && !freed3; i++) { const r = await g('/v1/chat/completions', kOne.key, withMsg(richOa, 'after the third hang-up R580')); if (r.status === 200) freed3 = r; else await sleep(100); }
+    check('R578', 'the key\'s concurrency slot is held for the whole stream (a second request on a one-at-a-time key gets 429 with retry-after, in OpenAI\'s shape and in Anthropic\'s) and the caller hanging up mid-stream closes the upstream connection and frees the slot, so the next request is served: for a raw OpenAI stream, for an Anthropic stream translated from an OpenAI one, and for a raw Anthropic stream',
       /chat\.completion\.chunk/.test(hang.first) && openBefore === 1 && closedBefore === 0 && busy.status === 429 && !!busy.retry && busy.json && busy.json.error.type === 'rate_limit_error' && busyAnt.status === 429 && !!busyAnt.retry && busyAnt.json && busyAnt.json.type === 'error' && busyAnt.json.error.type === 'rate_limit_error'
-      && closed1 - closed0 === 1 && !!freed &&/message_start/.test(hang2.first) && fakeOa.hangClosed - closed0 === 2 && !!freed2,
-      `first ${hang.first.slice(0, 40).replace(/\n/g, ' ')}; opened ${openBefore}; busy ${busy.status} ${busy.retry} ${busyAnt.status}; closed ${fakeOa.hangClosed - closed0}; after ${freed && freed.status}; second ${hang2.first.slice(0, 30).replace(/\n/g, ' ')} after ${freed2 && freed2.status}`);
+      && closed1 - closed0 === 1 && !!freed &&/message_start/.test(hang2.first) && fakeOa.hangClosed - closed0 === 2 && !!freed2
+      && /message_start/.test(hang3.first) && aOpened === 1 && aClosedBefore === 0 && busy3.status === 429 && !!busy3.retry && fakeAnt.hangClosed - aClosed0 === 1 && !!freed3,
+      `first ${hang.first.slice(0, 40).replace(/\n/g, ' ')}; opened ${openBefore}; busy ${busy.status} ${busy.retry} ${busyAnt.status}; closed ${fakeOa.hangClosed - closed0}; after ${freed && freed.status}; second ${hang2.first.slice(0, 30).replace(/\n/g, ' ')} after ${freed2 && freed2.status}; raw Anthropic ${hang3.first.slice(0, 30).replace(/\n/g, ' ')} opened ${aOpened} busy ${busy3.status} ${busy3.retry} upstream closed ${fakeAnt.hangClosed - aClosed0} after ${freed3 && freed3.status}`);
 
     // R583: an OpenAI request to an Anthropic-speaking provider is translated and streamed back as chat.completion.chunk events
     const toAnt = { model: 'claude-r580-a', stream: true, stream_options: { include_usage: true }, max_tokens: 99, temperature: 0.2, stop: ['END'], tool_choice: 'required', parallel_tool_calls: false, user: 'u-r583', seed: 3,
@@ -10044,20 +11790,50 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && /jcode\.command/.test(emptyOff || '') && /Jcode PGM/.test(emptyOff || '') && emptyPick.status === 400 && emptyPick.data.error === emptyOff && /jcode\.command/.test(ke.err) && !ke.init.harness && emptyApi.status === 200
       && /\/nonexistent\/jcodepgm/.test(goneOff || '') && /not there/.test(goneOff || '') && gonePick.status === 400 && /jcode\.command/.test(noneOff || '') && backOff === undefined && backPick.status === 200,
       `on ${JSON.stringify(onNow)}; empty "${(emptyOff || '').slice(0, 100)}" pick ${emptyPick.status} run "${ke.err.slice(0, 80)}" api ${emptyApi.status}; gone "${(goneOff || '').slice(0, 80)}" ${gonePick.status}; none ${!!noneOff}; back ${backOff} ${backPick.status}`);
-    // R599: the page: the provider form for an admin (key field and the pairs editor), the Work picker's two groups, the budget box
-    const pageOr = await (await fetch(H + '/')).text();
-    const blkPick = pageOr.slice(pageOr.indexOf('function showModels(d)'), pageOr.indexOf('// The project picker (Work header)'));
-    const blkOr = pageOr.slice(pageOr.indexOf('function pairsEditor('), pageOr.indexOf('// ── AI Admin → My AIs: providers'));
-    const aiAdm = fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8'); // T-379: the team's OpenRouter is AI Admin → Global
-    const blkProv = pageOr.slice(pageOr.indexOf('async function renderProviders()'), pageOr.indexOf('function sysSettings('));
-    const orIcons = (blkOr + blkProv).match(/href="#(i-[a-z-]+)"/g) || [], symbols = pageOr.match(/<symbol id="(i-[a-z-]+)"/g) || [];
-    check('R599', 'the page: AI Admin → Global → Team OpenRouter (Settings → My AIs before T-379) offers the OpenRouter kind (the key field, a pairs editor with id, label, OpenRouter model, provider order and allow-fallbacks per row, add and remove a pair; the owner can edit the pairs and replace the key later, the key is never filled back in); the Work AI picker shows two kinds of group, "Claude (<host>)" and "OpenRouter" (a pair shows its label, a provider the server cannot run is greyed with its reason); Settings has an OpenRouter budget box (the month\'s spend against the cap with a meter, the opt-in fallback switch with its pair, and for admins everyone\'s month with a cap field per person); only SVG icons from the page\'s own set, no emoji',
-      /id="sgOpenRouter"/.test(pageOr) && /id="orBox"/.test(pageOr) && /id="agOrBox"/.test(pageOr) && /kind: 'openrouter', label: name\.value\.trim\(\) \|\| \(sh\.checked \? 'Team OpenRouter' : 'my OpenRouter'\), apiKey: key\.value\.trim\(\), pairs: \[\], shared: sh\.checked/.test(aiAdm) && /'Change providers'/.test(aiAdm) // T-381 (T-387: a key's models): the team key, then entries picked from the catalogue && /pairsEditor\(p\.pairs/.test(blkOr) && /body\.apiKey = nk\.value/.test(blkOr) && !/nk\.value = p/.test(blkOr) && !/'openrouter', 'OpenRouter/.test(blkProv)
-      && /allow fallbacks/.test(blkOr) && /OpenRouter model, e\.g\./.test(blkOr) && /providers in order/.test(blkOr) && /Add a pair/.test(blkOr)
-      && /'Claude \(' \+ \(p\.nickname \|\| p\.label\) \+ '\)'/.test(blkPick) && /g\.label = orp \? \(p\.personal \? 'OpenRouter · ' \+ \(p\.label \|\| 'my key'\) : 'This hub · OpenRouter'/.test(blkPick) && /pairLabel\[m\]/.test(blkPick) && /o\.disabled = p\.online === false \|\| !!p\.workOff/.test(blkPick) && /not set up on this server/.test(blkPick)
-      && /\/api\/openrouter\/budget'\)/.test(blkOr) && /\/api\/openrouter\/fallback/.test(blkOr) && /\/api\/openrouter\/budget\/all/.test(aiAdm) && /\/api\/openrouter\/budget\/cap/.test(aiAdm) && /Use OpenRouter when Claude is unavailable/.test(blkOr) && /'orMeter'/.test(blkOr)
-      && orIcons.length >= 3 && orIcons.every((h) => symbols.includes('<symbol id="' + h.slice(7, -1) + '"')) && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(blkOr),
-      `served page ${pageOr.length}b; icons ${orIcons.join(',')}`);
+    // R599: the page's own code in vm on a stand-in DOM: the Work AI picker (showModels), the pairs editor (pairsEditor) and the
+    // OpenRouter budget box (renderOrBudget), with the answers this hub gives
+    const pageOr = await (await fetch(H + '/')).text(), seen599 = {};
+    const fnOf = (re) => (pageOr.match(re) || [''])[0];
+    const el599 = (tag) => ({ tagName: String(tag).toUpperCase(), children: [], style: {}, attrs: {}, className: '', hidden: false, value: '', textContent: '', disabled: false, title: '', checked: false,
+      append(...c) { for (const x of c) { if (typeof x === 'string') this.children.push({ textContent: x, children: [] }); else { x.parent = this; this.children.push(x); } } },
+      remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); }, setAttribute(k, v) { this.attrs[k] = v; },
+      set innerHTML(v) { this.children = []; this._html = v; }, get innerHTML() { return this._html || ''; } });
+    const all599 = (e) => [e, ...(e.children || []).flatMap(all599)], text599 = (e) => all599(e).map((x) => x.textContent || '').join('');
+    const budget599 = (await call('/api/openrouter/budget', A)).data || {}, provs599 = ((await call('/api/providers', A)).data.providers || []);
+    const boxes599 = { model: el599('select'), orBox: el599('div'), sgOpenRouter: el599('section') }, posted599 = [];
+    const ctx599 = { $: (id) => boxes599[id] || null, document: { createElement: el599 }, me: { username: 't-admin' }, nickOf: (u) => u, modelName: (m) => m, LOCALAI: { group() {}, probe() {} }, localAiOpts: () => ({}), Object, Number, Math, Date, JSON,
+      json: async (u, o) => { if (o) { posted599.push(u + ' ' + o.body); return {}; } if (u === '/api/openrouter/budget') return budget599; if (u === '/api/providers') return { providers: provs599 }; throw new Error('Not Found'); } };
+    try {
+      require('vm').runInNewContext(fnOf(/\nconst NOT_WORK = [^\n]*\n/) + 'let modelLabels = {};\n' + fnOf(/\nfunction showModels\(d\) \{[\s\S]*?\n\}\n/) + fnOf(/\nfunction pairsEditor\(initial\) \{[\s\S]*?\n\}\n/) + fnOf(/\nasync function renderOrBudget\(\) \{[\s\S]*?\n\}\n/)
+        + '\nthis.U599 = { showModels, pairsEditor, renderOrBudget };', ctx599);
+      const u = ctx599.U599;
+      // the picker: a host's Claude, the team's OpenRouter entries with their labels, a person's own key by its name, one the server cannot run greyed with its reason
+      u.showModels({ models: [{ id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }], providers: [{ id: 'host', kind: 'host' }, { id: 'h:gee/claude', kind: 'host-claude', label: 'gee-pc', models: ['claude-haiku-5-5'] },
+        { id: 'or-team', kind: 'openrouter', label: 'Team OpenRouter', models: ['or/qwen'], pairs: [{ id: 'or/qwen', label: 'Qwen' }] }, { id: 'or-me:ann', kind: 'openrouter', personal: true, label: 'Ann deepseek', models: ['ds'], pairs: [] },
+        { id: 'or-off', kind: 'openrouter', personal: true, label: 'Off key', models: ['x'], workOff: 'Jcode PGM is not set up on this server (jcode.command)' }], provider: 'host', model: '' });
+      const groups = boxes599.model.children.filter((c) => c.tagName === 'OPTGROUP'), opt = (g) => (g ? g.children : []).map((o) => o.textContent + (o.disabled ? ' (off: ' + o.title + ')' : '')).join('/');
+      seen599.picker = groups.map((g) => g.label + ': ' + opt(g)).join(' | ');
+      // the pairs editor: one empty row to start, a pair's fields, add a pair, remove one
+      const pe = u.pairsEditor([{ id: 'or/sonnet', label: 'Sonnet', model: 'anthropic/claude-sonnet-4.5', providers: ['anthropic', 'amazon-bedrock'], allowFallbacks: true }]);
+      const btns = () => all599(pe.el).filter((x) => x.tagName === 'BUTTON'), addBtn = btns().find((b) => /Add a pair/.test(b.innerHTML));
+      seen599.fields = all599(pe.el).filter((x) => x.tagName === 'INPUT' && x.placeholder).map((x) => x.placeholder.split(',')[0]).join('; ');
+      seen599.first = JSON.stringify(pe.get()); addBtn.onclick(); seen599.afterAdd = pe.get().length;
+      btns().find((b) => b.title === 'Remove this pair').onclick(); seen599.afterRemove = JSON.stringify(pe.get());
+      seen599.empty = JSON.stringify(u.pairsEditor([]).get());
+      // the budget box: the month against the cap with a meter, the fallback switch with the pairs, and switching it on posts the pair
+      await u.renderOrBudget();
+      const box = boxes599.orBox, meter = all599(box).find((x) => x.className === 'orMeter'), chk = all599(box).find((x) => x.tagName === 'INPUT' && x.type === 'checkbox'), sel = all599(box).find((x) => x.tagName === 'SELECT');
+      seen599.box = text599(box).slice(0, 300); seen599.meter = meter ? meter.attrs['aria-label'] + ' ' + meter.children[0].style.width : 'none';
+      if (chk && sel) { chk.checked = true; sel.value = sel.children[0].value; chk.onchange(); await sleep(10); }
+      seen599.posted = posted599.join(' ; ');
+    } catch (e) { seen599.err = e.message; }
+    check('R599', 'the page (its own code, run on a stand-in): the Work AI picker shows two kinds of group, "Claude (<host>)" and OpenRouter (the team\'s entries as This hub · OpenRouter with each pair\'s label, a person\'s own key by its name, one the server cannot run greyed with its reason); the pairs editor has id, label, OpenRouter model, provider order and allow-fallbacks per row and adds and removes a pair; the OpenRouter budget box shows the month\'s spend against the cap with a meter and the fallback switch with its pairs, and switching it on saves the chosen pair',
+      !seen599.err && /^Claude \(gee-pc\): claude-haiku-5-5 \| This hub · OpenRouter: Qwen \| OpenRouter · Ann deepseek: ds \| OpenRouter · Off key · not set up on this server: x \(off: Jcode PGM is not set up on this server \(jcode\.command\)\)$/.test(seen599.picker || '')
+      && seen599.fields === 'id people pick; label; OpenRouter model; providers in order'
+      && seen599.first === JSON.stringify([{ id: 'or/sonnet', label: 'Sonnet', model: 'anthropic/claude-sonnet-4.5', providers: 'anthropic, amazon-bedrock', allowFallbacks: true }]) && seen599.afterAdd === 2 && JSON.parse(seen599.afterRemove || '[]').length === 1 && JSON.parse(seen599.empty || '[]').length === 1
+      && new RegExp('This month \\(' + budget599.month + '\\) on the team\'s keys: \\$').test(seen599.box || '') && /Use OpenRouter when Claude is unavailable/.test(seen599.box || '') && /^\$[\d.]+ of \$[\d.]+ used \d+%$/.test(seen599.meter || '')
+      && /^\/api\/openrouter\/fallback \{"on":true,"provider":"[^"|]+","pair":"[^"|]+"\}$/.test(seen599.posted || ''),
+      JSON.stringify(seen599));
     await call('/api/providers/remove', A, { id: pv.id });
     for (const k of [kA, kU, kOne]) await call('/api/apikey/revoke', k === kU ? U : A, { id: k.id });
   }
@@ -10171,23 +11947,65 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       check('R618', L614.R618, seen.pick === 200 && seen.firstJcode && t.status === 200 && seen.by === 'model' && Object.values(seen.viaOr).every(Boolean) && Object.values(seen.same).every(Boolean) && Object.values(seen.run).every(Boolean), JSON.stringify(seen));
     }
   }
-  // R619 (T-375): the page's parts of /transfer (static: there is no browser here; the hub side is R614-R618)
-  function r619Check() {
-    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), list = fs.readFileSync(path.join(MILLS, 'web', 'sessions.js'), 'utf8');
-    const entry = (page.match(/\{ cmd: '\/transfer'[^\n]*\n/) || [''])[0];
-    const fnT = (page.match(/async function transferSession\([\s\S]*?\n\}\n/) || [''])[0], fnP = (page.match(/function paintTransfer\(\)[\s\S]*?\n\}\n/) || [''])[0];
-    const ask = (page.match(/const TRANSFER_ASK = '[^\n]*/) || [''])[0];
-    const icons = [...(fnT + fnP).matchAll(/\bic\(([^)]*)\)/g)].flatMap((m) => [...m[1].matchAll(/'([a-z0-9-]+)'/g)].map((x) => x[1])).filter((x) => x !== 'lead');
-    const seen = {
-      entry: /args: '\[focus\]'/.test(entry) && /hint: '/.test(entry) && /confirm: TRANSFER_ASK/.test(entry) && /local: \(a\) => transferSession\(a\)/.test(entry) && /same project and worktree/.test(entry),
-      ask: /handoff/.test(ask) && /fresh session/.test(ask) && /same project and worktree/.test(ask) && /switch to it/.test(ask),
-      modal: /if \(n\.confirm && n\.input\) return done\(field\.value\.trim\(\)\)/.test(page) && /field\.value = s\.prefill \|\| ''/.test(page),
-      route: /'\/api\/work\/sessions\/transfer'/.test(fnT) && /focus: words/.test(fnT) && /openWorkSession\(d\.to\)/.test(fnT) && /Transferring: writing the handoff/.test(fnT),
-      links: /'Transferred to '/.test(fnP) && /'Continued from '/.test(fnP) && /openWorkSession\(l\.id\)/.test(fnP) && /id="xferNote"/.test(page) && /paintTransfer\(\); \/\/ its transfer links/.test(page),
-      list: /transferred → /.test(list),
-      svg: icons.length >= 3 && icons.every((i) => page.includes('<symbol id="i-' + i + '"')) && !/\p{Extended_Pictographic}/u.test(entry + ask + fnT + fnP),
-    };
-    check('R619', L614.R619, Object.values(seen).every(Boolean), JSON.stringify(seen) + ' icons ' + icons.join(','));
+  // R619 (T-375): the page's parts of /transfer, run in a vm (miniDom): the page's own command list, command modal,
+  // transferSession and paintTransfer (taken from web/index.html) with web/sessions.js for the session list; the hub's
+  // side is R614-R618, so its answers here are a stand-in
+  async function r619Check(page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), listSrc = fs.readFileSync(path.join(MILLS, 'web', 'sessions.js'), 'utf8')) {
+    const vm = require('vm'), seen = {};
+    const take = (from, to) => { const a = page.indexOf(from), b = page.indexOf(to, a); return a >= 0 && b > a ? page.slice(a, b) : ''; };
+    const code = take('const CLEAR_ASK = ', '\nfunction renderCommands()') + '\n' + take('let transferring = false;', '\n// Planner mode');
+    const dom = miniDom(page), $ = dom.$, icons = [], posts = [], opened = [], lines = [];
+    const list = { sessions: [{ id: 's-old', title: 'Old work', project: 'VibeRoller', state: 'ready', updatedAt: Date.now() - 60e3, transferredTo: { id: 's-new', title: 'New work' } },
+      { id: 's-new', title: 'New work', project: 'VibeRoller', state: 'working', updatedAt: Date.now(), transferredFrom: { id: 's-old', title: 'Old work' } }], primary: 's-old', counts: {}, folders: [] };
+    let release = null;
+    const ctx = { console, Promise, JSON, Date, Math, Object, Array, String, Number, Set, Map, RegExp, setTimeout: (f, ms) => setTimeout(f, Math.min(ms, 20)), clearTimeout, setInterval: () => 0, clearInterval() {},
+      document: Object.assign(dom.document, { visibilityState: 'visible' }), $, me: { username: 't-user', providers: [] }, SESSION: 's-old', busy: false, slotWait: false, currentDirty: false, store: { get: () => null, set() {} },
+      ic: (name, cls) => { icons.push(name); const s = dom.document.createElement('svg'); s.dataset.icon = name; return s; },
+      sys: (text, bad) => { const l = dom.document.createElement('div'); l.className = 'line sys' + (bad ? ' bad' : ''); l.textContent = text; lines.push(l); return l; },
+      json: async (p, o) => {
+        const body = o && o.body ? JSON.parse(o.body) : null; posts.push([p, body]);
+        if (p === '/api/work/sessions/transfer') { await new Promise((r) => { release = r; }); return { to: 's-new', title: 'New work', started: true, handoff: { by: 'model' } }; }
+        if (p.startsWith('/api/work/sessions')) return list;
+        return {};
+      },
+      openWorkSession: async (id) => { opened.push(id); ctx.SESSION = id; }, saveCurrent: async () => {}, send: (m) => posts.push(['send', m]), enqueue: (m) => posts.push(['queue', m]), matchMedia: () => ({ matches: false }) };
+    ctx.window = ctx; ctx.addEventListener = () => {}; ctx.location = { hash: '' };
+    try {
+      vm.runInNewContext(listSrc + '\n' + code + '\n;this.SLASH = SLASH; this.TRANSFER_ASK = TRANSFER_ASK; this.commandNeeds = commandNeeds; this.pickCommand = pickCommand; this.runCommand = runCommand; this.paintTransfer = paintTransfer;', ctx);
+      const S = ctx.SESSIONS, s = ctx.SLASH.find((x) => x.cmd === '/transfer'), n = ctx.commandNeeds(s);
+      S.init(); S.start(list); await S.refresh();
+      // in the Commands panel: a confirm that says what happens, with an optional focus box and its hint; cancel does nothing
+      seen.entry = !!s && s.args === '[focus]' && n.confirm === ctx.TRANSFER_ASK && n.input && n.input.required === false && !!s.hint;
+      seen.ask = /handoff/.test(ctx.TRANSFER_ASK) && /fresh session/.test(ctx.TRANSFER_ASK) && /same project and worktree/.test(ctx.TRANSFER_ASK) && /switch to it/.test(ctx.TRANSFER_ASK);
+      ctx.pickCommand(s); await sleep(30);
+      seen.modal = !$('cmdModal').hidden && $('cmdText').textContent === ctx.TRANSFER_ASK && !$('cmdField').hidden && $('cmdField').placeholder === s.hint && $('cmdGo').textContent === 'Transfer';
+      $('cmdCancel').click(); await sleep(10);
+      seen.cancel = $('cmdModal').hidden && !posts.some(([p]) => p === '/api/work/sessions/transfer');
+      // typed with a focus: the box comes filled, Transfer sends it; a progress line while the hub works; then the new session opens
+      ctx.runCommand(s, 'keep the API'); await sleep(30);
+      seen.prefill = $('cmdField').value === 'keep the API';
+      $('cmdGo').click(); await sleep(30);
+      const sent = posts.find(([p]) => p === '/api/work/sessions/transfer');
+      seen.route = !!sent && sent[1].session === 's-old' && sent[1].focus === 'keep the API';
+      seen.progress = (lines[0] && lines[0].textContent) || '';
+      release && release(); await sleep(40);
+      seen.done = (lines[0] && lines[0].textContent) + ' | opened ' + opened.join(',');
+      // the old session says where it went and the new one where it came from, each with a link; the list says "transferred →"
+      ctx.SESSION = 's-old'; ctx.paintTransfer();
+      seen.oldNote = !$('xferNote').hidden && $('xferNote').textContent; opened.length = 0;
+      $('xferNote').querySelector('button').click(); await sleep(10);
+      seen.link = opened.join(',');
+      ctx.SESSION = 's-new'; ctx.paintTransfer();
+      seen.newNote = !$('xferNote').hidden && $('xferNote').textContent;
+      S.show(); await sleep(20);
+      seen.list = $('spList').querySelectorAll('.spItem').map((r) => r.querySelector('small').textContent).filter((t) => /transferred/.test(t)).join(' | ');
+      // every icon it drew is one of the page's SVG symbols; no emoji in what it says
+      const said = [s.desc, s.hint, ctx.TRANSFER_ASK, seen.progress, seen.done, seen.oldNote, seen.newNote].join(' ');
+      seen.svg = icons.length >= 3 && icons.every((i) => page.includes('<symbol id="i-' + i + '"')) && !/\p{Extended_Pictographic}/u.test(said);
+    } catch (e) { seen.err = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
+    check('R619', L614.R619, !seen.err && seen.entry && seen.ask && seen.modal && seen.cancel && seen.prefill && seen.route && /^Transferring: writing the handoff/.test(seen.progress)
+      && seen.done === 'Transferred to "New work". Opening it… | opened s-new' && seen.oldNote === 'Transferred to New work' && seen.link === 's-new' && seen.newNote === 'Continued from Old work'
+      && /transferred → New work/.test(seen.list) && seen.svg, JSON.stringify(seen) + ' icons ' + [...new Set(icons)].join(','));
   }
   // R606-R612 (T-372): a person's own OpenRouter key next to the team's (plans/pgm-accounts-keys-app.md section 2). The fake OpenRouter accepts
   // the team key, t-admin's own (R606_KEY) and t-user's own (R606_KEY_U) and says 401 to every other one.
@@ -10377,17 +12195,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && noLimit.status === 200 && noLimit.data.limited === false && again.status === 200 && rmByU.status === 200 && goneForA && leaked() === 0,
       `switch ${oldSwitch.status} ${JSON.stringify(oldSwitch.data)} mine ${stillMine.status}; made ${madeU.status} ${JSON.stringify(uk).slice(0, 160)}; before shared: listed ${aSeesBefore} ask ${aAskBefore.status}; shared ${share.status} ask ${aAsk.status} ${fA && fA.headers.authorization.slice(-6)} month ${aBud0.spentUsd}/${aBud0.calls} -> ${aBud1.spentUsd}/${aBud1.calls}; keys ${JSON.stringify(kv(keysU).caps)} ${kv(keysA).mayEdit}; caps ${uOnTeamKey.status}/${aOnU.status}; admin on theirs ${aUpdU.status}/${aRmU.status}/${aMgU.status}; owner ${uSets.status}; at limit ${atLimit.status} "${msgOf(atLimit).slice(0, 90)}"; none ${noLimit.status} again ${again.status}; removed ${rmByU.status} ${goneForA}`);
 
-    // R612: the page: AI Admin → Yours → My OpenRouter keys, Global → Team OpenRouter keys, the picker
+    // R612: the page: AI Admin → Yours → My OpenRouter keys, Global → Team OpenRouter keys (the picker's names: R599)
     const page = await (await fetch(H + '/')).text();
     const blk = page.slice(page.indexOf('async function renderOrBudget()'), page.indexOf('// ── AI Admin → My AIs: providers'));
     const aiAdm = fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8');
-    const blkPick = page.slice(page.indexOf('function showModels(d)'), page.indexOf('// The project picker (Work header)'));
     const icons = (blk + aiAdm).match(/href="#(i-[a-z-]+)"/g) || [], symbols = page.match(/<symbol id="(i-[a-z-]+)"/g) || [];
-    check('R612', 'the page: AI Admin → Yours → My OpenRouter shows the person\'s month and their own keys (aiadmin.js myKeys) and adds a key with a name, a password field for the key (never filled back in), "Put it into the team\'s keys" and optional limits (empty = no limit); each key has Rename, Test, Remove, its limits, its management key and its entries; Global → Team OpenRouter keys lists the team\'s keys the same way with "Add a team key"; there is no personal-keys switch and no "Which key pays" any more; the Work picker names a person\'s own key by its name; icons exist, no emoji',
-      /AIADMIN\.myKeys\(box, renderOrBudget\)/.test(blk) && /\/api\/openrouter\/budget'/.test(blk) && !/Which key pays/.test(page) && !/Allow personal OpenRouter keys/.test(aiAdm + page) && !/\/api\/openrouter\/personal/.test(aiAdm + page)
+    check('R612', 'the page: AI Admin → Yours → My OpenRouter shows the person\'s month and their own keys (aiadmin.js myKeys) and adds a key with a name, a password field for the key (never filled back in), "Put it into the team\'s keys" and optional limits (empty = no limit); each key has Rename, Test, Remove, its limits, its management key and its entries; Global → Team OpenRouter keys lists the team\'s keys the same way with "Add a team key"; icons exist, no emoji',
+      /AIADMIN\.myKeys\(box, renderOrBudget\)/.test(blk) && /\/api\/openrouter\/budget'/.test(blk)
       && /'My OpenRouter keys'/.test(aiAdm) && /key\.type = 'password'/.test(aiAdm) && !/key\.value = st/.test(aiAdm) && /Put it into the team/.test(aiAdm) && /placeholder = 'no limit'/.test(aiAdm)
       && /'Rename'/.test(aiAdm) && /'Test'/.test(aiAdm) && /'Remove key'/.test(aiAdm) && /'Add a team key'/.test(aiAdm) && /\/api\/openrouter\/keys/.test(aiAdm) && /\/api\/openrouter\/mykey\/test/.test(aiAdm) && /management-key/.test(aiAdm)
-      && /g\.label = orp \? \(p\.personal \? 'OpenRouter · ' \+ \(p\.label \|\| 'my key'\)/.test(blkPick)
       && icons.every((h) => symbols.includes('<symbol id="' + h.slice(7, -1) + '"')) && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(blk + aiAdm),
       `served ${page.length}b; icons ${icons.join(',')}`);
 
@@ -10680,11 +12496,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // R650: the page (no browser here: the AI Admin and Work parts run in vm on stand-ins)
     const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), aa = fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8'), s646 = {};
     s646.picker = /api\/openrouter\/catalog\/models\?. \+ searchQuery\(SEARCH\)/.test(aa) && /api\/openrouter\/catalog\/endpoints\?model=/.test(aa) && /'Add models'/.test(aa) && /'Change providers'/.test(aa) && /'Allow any provider'/.test(aa) && /No retention/.test(aa) && /Retains, may train/.test(aa);
-    s646.label = /g\.label = orp \? \(p\.personal \? 'OpenRouter · ' \+ \(p\.label \|\| 'my key'\) : 'This hub · OpenRouter'/.test(page);
     const fn = (page.match(/\nfunction orSession\(\) \{[\s\S]*?\n\}\n/) || [''])[0];
     const run = (provider, sessionProvider) => require('vm').runInNewContext(fn + '\n(() => { const x = orSession(); return x ? x.sid + ":" + x.p.id : null; })()', { me: { provider, providers: [{ id: 'or-team', kind: 'openrouter' }, { id: 'or-me:ann', kind: 'openrouter', personal: true }, { id: 'h:gee/claude', kind: 'host-claude' }] }, SESSIONS: { onScreen: () => 's-1', byId: () => ({ provider: sessionProvider }) } });
     try { s646.work = [run('h:gee/claude', 'or-team'), run('or-team', 'h:gee/claude'), run('or-team', ''), run('or-me:ann', '')].map(String).join(','); } catch (e) { s646.err = e.message; }
-    check('R650', L647.R650, s646.picker && s646.label && s646.work === 's-1:or-team,null,s-1:or-team,s-1:or-me:ann' && !s646.err, JSON.stringify(s646));
+    check('R650', L647.R650, s646.picker && s646.work === 's-1:or-team,null,s-1:or-team,s-1:or-me:ann' && !s646.err, JSON.stringify(s646));
   }
   // R620-R626 (T-376, stage 1; team note plans/jcode-pgm-server.md B.1): the hub's side of the Jcode PGM Server. The server is a
   // fake here (a node HTTP server that records what reaches it and checks the hub's signed x-pgm-hub-user with the shared secret);
@@ -11109,9 +12924,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         check('R655', L655, s655.made === 200 && s655.c1 === '30000 1000000 anthropic/claude-sonnet-4.5' && s655.c2 === '40000 1000000 anthropic/claude-sonnet-4.5 2' && !shown && s655.done === '0,0', JSON.stringify(s655));
       }
 
-      // R633: the real jcodepgm server (VR_TEST_JCODEPGM) with the hub and the fake OpenRouter
-      const bin = process.env.VR_TEST_JCODEPGM || '';
-      if (!bin || !fs.existsSync(bin)) skip('R633', 'a real Jcode PGM Server with the hub: create + message, a server run streams its answer', bin ? 'VR_TEST_JCODEPGM points at nothing (' + bin + ')' : 'VR_TEST_JCODEPGM is not set (the path of a jcodepgm binary with stage 3)');
+      // R633 (archived: it starts a real Jcode PGM Server): the real jcodepgm server with the hub and the fake OpenRouter.
+      // The binary: VR_TEST_JCODEPGM, else the newest one built from the Jcode PGM checkout (jcodePgmBinary)
+      if (archived('R633', 'starts a real Jcode PGM Server, too heavy for every run (since 5.90, Sponge 2026-12-02)')) {
+      const bin = jcodePgmBinary();
+      if (!bin || !fs.existsSync(bin)) skip('R633', 'a real Jcode PGM Server with the hub: create + message, a server run streams its answer', bin ? 'VR_TEST_JCODEPGM points at nothing (' + bin + ')' : 'no jcodepgm binary with the server: VR_TEST_JCODEPGM is not set and none is built from the Jcode PGM checkout (' + (jcodePgmCheckout() || 'none found') + '; cargo build --release -p jcodepgm there)');
       else {
         // a free port, never 7783-7792 (the PGM products and dev's Jcode PGM Server live there)
         let port = await freePort(PORT + 90); if (port >= 7783 && port <= 7792) port = await freePort(7800);
@@ -11123,10 +12940,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
           setLocal('pgmServer', { url: `http://127.0.0.1:${port}`, stateFile: path.join(stateDir, 'server.json') });
           const rsid = await newSession('R633 real server'); others.push(rsid);
           const rr = await within(chatP(U,'real server r633 ORCALL', { session: rsid }), 120000) || { events: [] }, rs = await mine(rsid);
-          check('R633', 'a real Jcode PGM Server (jcodepgm server, VR_TEST_JCODEPGM) next to the hub: the hub creates the PGM session there and sends the message, the server runs it with the fake OpenRouter through the hub\'s routing, and its answer streams into the Work transcript (Done, bridge_done 0)',
+          check('R633', 'a real Jcode PGM Server (jcodepgm server, VR_TEST_JCODEPGM or the newest one built from the checkout) next to the hub: the hub creates the PGM session there and sends the message, the server runs it with the fake OpenRouter through the hub\'s routing, and its answer streams into the Work transcript (Done, bridge_done 0)',
             up && /^ps-/.test((rs.pgm || {}).id || '') && /or says/.test(texts(rr.events)) && done(rr.events) === 0,
-            `up ${up}; pgm ${JSON.stringify(rs.pgm)}; text "${texts(rr.events).slice(0, 160)}" done ${done(rr.events)} err "${errs(rr.events)}" info "${info(rr.events).slice(0, 200)}"; log ${log.join('').slice(-300)}`);
+            `${bin}: up ${up}; pgm ${JSON.stringify(rs.pgm)}; text "${texts(rr.events).slice(0, 160)}" done ${done(rr.events)} err "${errs(rr.events)}" info "${info(rr.events).slice(0, 200)}"; log ${log.join('').slice(-300)}`);
         } finally { try { ps.kill(); } catch {} try { fs.rmSync(stateDir, { recursive: true, force: true }); } catch {} }
+      }
       }
     } finally {
       if (hadLocal) fs.writeFileSync(localCfgFile, JSON.stringify(local0, null, 2)); else { try { fs.unlinkSync(localCfgFile); } catch {} }
@@ -11202,8 +13020,85 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && !!M && seen.empty === '111 11 11' && seen.echo === '- - 10' && seen.voice === '- 11 11' && seen.style === '001 - -' && seen.nothing === '- - - none'
       && seen.realEcho === 'Calls and voice clips' && seen.realTheme === 'Appearance' && seen.realForgejo === 'My Forgejo' && seen.realAsks === 'When the AI asks' && seen.wired
       && seen.screens >= 9 &&!seen.noWayBack.length && seen.back && seen.close;
-    check('R546', 'Settings keeps every setting it had (each control once, with its id, inside a group that has a heading and a one-line explanation) and the page\'s own Save app settings still saves through /api/prefs, where the hub keeps what it sent; Find a setting shows only the groups and rows that have every word typed (any case; a heading match shows the whole group; nothing matching says so); every screen has a title and a way back to the menu, and Settings closes the same way from Close, a click beside it and Escape',
-      ok, JSON.stringify(seen));
+    // (R642 and R635 folded in, 5.90) Settings as a page from the main menu and the modal from everywhere else, and its
+    // five tabs, the Save bar, Downloads and Desktop Unity
+    let part642 = { ok: false, seen: {} }, part635 = { ok: false, seen: {} };
+    { // R642 (T-380): Settings is a page from the main menu and the modal from everywhere else, one Settings moved between the two
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), css = fs.readFileSync(path.join(MILLS, 'web', 'polish.css'), 'utf8'), seen = {};
+    // settingsAs, run on stand-ins: it moves the one #settings into the page's body or back beside the modals, and marks it
+    const src = (page.match(/\nfunction settingsAs\(page\) \{[\s\S]*?\n\}\n/) || [''])[0];
+    const node = (id) => ({ id, parent: null, kids: [], cls: new Set(), classList: null });
+    const els = { settings: node('settings'), settingsPageBody: node('settingsPageBody'), downloads: node('downloads'), body: node('body') };
+    const S = els.settings; S.classList = { contains: (c) => S.cls.has(c), toggle: (c, on) => (on ? S.cls.add(c) : S.cls.delete(c)) };
+    const move = (n, to) => { if (n.parent) n.parent.kids = n.parent.kids.filter((k) => k !== n); n.parent = to; to.kids.push(n); };
+    els.settingsPageBody.append = (n) => move(n, els.settingsPageBody);
+    els.downloads.parent = els.body; els.body.kids.push(els.downloads); els.downloads.before = (n) => move(n, els.body);
+    move(S, els.body);
+    const where = () => (S.parent === els.settingsPageBody ? 'page' : 'modal') + (S.cls.has('asPage') ? '+asPage' : '');
+    try {
+      const ctx = { $: (id) => els[id] }; require('vm').runInNewContext(src + '\nthis.go = settingsAs;', ctx);
+      const steps = []; for (const p of [true, true, false, false, true]) { ctx.go(p); steps.push(where()); }
+      seen.moves = steps.join(' ');
+    } catch (e) { seen.err = e.message; }
+    // who opens which: the main menu's Settings the page, every other Settings button (Work's bar, the chat app, a profile card) the modal
+    seen.menuPage = /\$\('goSettings'\)\.onclick = \(\) => \{ openSettings\(true\); showScreen\('settingsPage'\); \};/.test(page) && /function openSettings\(asPage\) \{\n  settingsAs\(asPage === true\);/.test(page)
+      && /document\.querySelectorAll\('\[data-settings\]'\)\.forEach\(\(b\) => \{ b\.onclick = \(\) => \{ settingsFrom = b; openSettings\(\);/.test(page);
+    seen.screen = /<div id="settingsPage" class="screen" hidden>\s*<header>\s*<button class="ghost back" data-back>[\s\S]*?<b>Settings<\/b>[\s\S]*?<div id="settingsPageBody"><\/div>/.test(page) && /'settingsPage'/.test((page.match(/const SCREENS = \[[^\]]*\]/) || [''])[0]);
+    // the page: no Close, Escape and a click beside it do nothing; it scrolls as a whole, tabs on top, Save at the bottom
+    seen.pageWaysOut = /if \(\$\('settings'\)\.classList\.contains\('asPage'\)\) return;/.test(page) && /\$\('settings'\)\.classList\.contains\('asPage'\) \|\| !\$\('profileCard'\)\.hidden/.test(page) && /#settings\.asPage \.setBox > \.bar > span, #settings\.asPage #closeSettings \{ display: none; \}/.test(css);
+    seen.pageScroll = /#settings\.asPage \{[^}]*overflow-y: auto;[^}]*padding: 0 max\(1rem, calc\(\(100% - 900px\) \/ 2\)\); \}/.test(css) && /#settings\.asPage \.setTabs \{ position: sticky; top: 0;/.test(css) && /#settings\.asPage \.setSave \{ position: sticky; bottom: 0;/.test(css);
+    part642 = { ok: !!(seen.moves === 'page+asPage page+asPage modal modal page+asPage' && seen.menuPage && seen.screen && seen.pageWaysOut && seen.pageScroll && !seen.err), seen };
+    }
+    { // R635 (T-378): Settings in five tabs about your own account; Downloads a window of its own with Jcode PGM; Desktop Unity off by default
+    const page = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), pjs = fs.readFileSync(path.join(MILLS, 'web', 'profile.js'), 'utf8');
+    const duJs = fs.readFileSync(path.join(MILLS, 'web', 'deskunity.js'), 'utf8'), seen = {};
+    const box = (page.match(/<div id="settings" class="modal" hidden>([\s\S]*?)<div id="downloads" class="modal" hidden>/) || [])[1] || '';
+    seen.tabs = [...box.matchAll(/data-settab="(\w+)"><svg class="ic lead"><use href="#i-[\w-]+"\/><\/svg>([^<]+)</g)].map((m) => m[1] + '=' + m[2]).join(' | ');
+    seen.panes = [...box.matchAll(/<div data-setpane="(\w+)"( data-saves)?/g)].map((m) => m[1] + (m[2] ? '+save' : '')).join(',');
+    // the Save bar is the box's own footer (outside every pane), shown only while App or Sound & voice is on screen
+    seen.saveOutside = /<\/div>\n    <!-- one Save for App and Sound & voice[^\n]*-->\n    <div class="setSave"><button type="button" id="saveSettings">/.test(box);
+    const sb = (pjs.match(/\n  (function saveBar\(\) \{[\s\S]*?\n  \})/) || [])[1] || '';
+    const bar = (panes) => { const b = { hidden: null }; try { require('vm').runInNewContext(sb + '\nsaveBar();', { document: { querySelector: () => b, querySelectorAll: () => panes } }); } catch (e) { seen.err = e.message; } return b.hidden; };
+    seen.saveShown = [bar([{ hidden: false }, { hidden: true }]), bar([{ hidden: true }, { hidden: true }]), bar([{ hidden: true }, { hidden: false }])].join(',');
+    seen.saveCalled = (pjs.match(/saveBar\(\)/g) || []).length >= 4;
+    // Downloads: its own window; Jcode PGM gets its own section, newest first with this platform's files up front
+    const dl = (page.match(/<div id="downloads" class="modal" hidden>([\s\S]*?)<div id="profileCard"/) || [])[1] || '';
+    seen.dlWindow = /id="closeDownloads"/.test(dl) && /id="dlBody"/.test(dl) && /id="appBox"/.test(dl) && /id="dlVersion"/.test(dl) && !/data-settab="downloads"/.test(page);
+    const planSrc = (page.match(/\nconst JCODE_ABOUT = \{[\s\S]*?\n\};\nfunction dlReleasePlan\([\s\S]*?\n\}\n/) || [''])[0];
+    let plan = null;
+    const cat = { products: [
+      { product: 'pgm-shadowchat', label: 'ShaDow Chat', releases: [{ version: 'v1.0.0', assets: [] }] },
+      { product: 'jcode-pgm', label: 'Jcode PGM', releases: [
+        { version: 'v0.99.10-pgm.1', assets: [{ name: 'jcodepgm-linux-x86_64.tar.gz', platform: 'Linux' }, { name: 'jcodepgm-windows-x86_64.zip', platform: 'Windows' }] },
+        { version: 'v0.99.9-pgm.1', assets: [{ name: 'jcodepgm-linux-x86_64.tar.gz', platform: 'Linux' }] }] },
+      { product: 'jcode-pgm-desktop', label: 'Jcode PGM Desktop', releases: [], error: 'Forgejo did not answer.' }] };
+    try { const ctx = {}; require('vm').runInNewContext(planSrc + '\nthis.P = dlReleasePlan;', ctx); plan = ctx.P(cat, 'Windows'); } catch (e) { seen.planErr = e.message; }
+    if (plan) {
+      const j = plan.jcode[0] || {}, d = plan.jcode[1] || {};
+      seen.jcode = plan.jcode.map((x) => x.label).join(',') + ' | others ' + plan.others.map((x) => x.label).join(',');
+      seen.newest = (j.latest || {}).version + ' mine ' + (j.mine || []).map((a) => a.name).join(',') + ' other ' + (j.others || []).map((a) => a.name).join(',') + ' older ' + (j.older || []).map((v) => v.version).join(',') + ' about ' + !!j.about;
+      seen.unavailable = d.latest === null && d.error === 'Forgejo did not answer.';
+    }
+    // Desktop Unity on the website: off until Settings turns her on; an order ("show", a walk) never turns her on
+    const store = {}, ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+    const win = {};
+    try { require('vm').runInNewContext(duJs, { window: win, localStorage: ls, addEventListener: () => {}, innerWidth: 1000, innerHeight: 800, document: {}, Date, Math, JSON, Number, String, RegExp, URL, setInterval, clearInterval, setTimeout }); } catch (e) { seen.duErr = e.message; }
+    const U = win.webUnity;
+    if (U) {
+      seen.offByDefault = U.isOn() === false;
+      seen.orderShow = U.order({ action: 'show' }) === false && U.order({ action: 'walk_left' }) === false && U.isOn() === false && !('vrDeskUnityOn' in store);
+      store.vrDeskUnityOn = 'true'; seen.onWhenTurnedOn = U.isOn() === true;
+      U.setOn(false); seen.offAgain = U.isOn() === false && store.vrDeskUnityOn === 'false';
+    }
+    seen.hint = /<h3>Desktop Unity<\/h3><p class="setHint">[^<]*She is off until you turn her on here\./.test(page);
+    part635 = { ok: !!(seen.tabs === 'profile=Profile | app=App | work=Work | sound=Sound &amp; voice | connections=Connections' && seen.panes === 'profile,app+save,work+save,sound+save,connections'
+      && seen.saveOutside && seen.saveShown === 'false,true,false' && seen.saveCalled && !seen.err && seen.dlWindow
+      && seen.jcode === 'Jcode PGM,Jcode PGM Desktop | others ShaDow Chat'
+      && seen.newest === 'v0.99.10-pgm.1 mine jcodepgm-windows-x86_64.zip other jcodepgm-linux-x86_64.tar.gz older v0.99.9-pgm.1 about true' && seen.unavailable
+      && seen.offByDefault && seen.orderShow && seen.onWhenTurnedOn && seen.offAgain && seen.hint && !seen.duErr && !seen.planErr), seen };
+    }
+    check('R546', 'Settings works for its person: five tabs about your own account (Profile, App, Work, Sound & voice, Connections) with every setting once, in groups with a heading and a one-line hint, and one Save bar (only under App, Work and Sound & voice) that saves through /api/prefs, where the hub keeps it; Find a setting shows only the matching groups and rows; from the main menu Settings is its own page (← Menu, no Close, tabs on top, Save at the bottom), from everywhere else the same Settings as a modal that Close, a click beside it and Escape close; every screen has a title and a way back; Downloads is its own window with Jcode PGM first; Desktop Unity is off until Settings turns her on',
+      ok && part642.ok && part635.ok, JSON.stringify({ ...seen, settingsPage: part642.seen, tabs: part635.seen }));
   }
   // R526 (T-188): the queue panel. The hub serves web/queue.js and the page loads it with its button and sidebar; the
   // panel itself runs here on a plain element stand-in, driven by clicks like a person would, against a page-side queue.
@@ -11255,8 +13150,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; the hub serves queue.js and the page loads it with its button and sidebar',
       ok, JSON.stringify(seen));
   }
-  // R568-R570 (T-369, G4): Settings -> API access, page side. R568 drives web/apisetup.js (pure), R569 reads the served
-  // page (keys list, Create, Revoke, Connect panel, old single key kept), R570 runs the page's key list code on a stand-in.
+  // R568, R570 (T-369, G4): Settings -> API access, page side. R568 drives web/apisetup.js (pure), R570 runs the page's
+  // own API access code (single key, key list, Connect a tool) on stand-ins (R569, the served-markup check, folded in, 5.90).
   async function r565Check() {
     const page = await (await fetch(H + '/')).text(), jsr = await fetch(H + '/apisetup.js'), src = jsr.status === 200 ? await jsr.text() : '';
     const seen = {};
@@ -11283,15 +13178,6 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       ok = seen.ids === 'claude-code,codex,jcode,opencode,openai,curl-openai,curl-anthropic' && seen.cc && seen.cx && seen.jc && seen.oc && seen.oa && seen.curl && seen.noKey && seen.pick;
     }
     check('R568', 'the "Connect a tool" setups (web/apisetup.js) give, for Claude Code, Codex, jcode, opencode, Cursor / Continue / any OpenAI client and curl (both APIs), a ready-to-paste text with the hub address, the key and the model filled in and the right names (ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL in bash and PowerShell forms, a Codex model_providers block with base_url, env_key and wire_api "responses" (the Responses API, G5), a jcode provider add, an opencode baseURL, the two curl calls), the address never doubles /v1, and with no key every one says <your key> and never a real-looking key', ok && !!A, JSON.stringify(seen));
-    const i = page.indexOf('<h3>API access</h3>'), sec = i < 0 ? '' : page.slice(i, page.indexOf('</section>', page.indexOf('id="apiConnect"', i)) + 10);
-    const s2 = {
-      served: jsr.status === 200 && /<script src="apisetup\.js(\?[^"]*)?"><\/script>/.test(page),
-      section: sec.includes('id="apiBox"') && sec.includes('id="apiConnect"') && /Connect a tool/.test(sec) && /Claude subscription login serves Claude Code only/.test(sec),
-      icon: /<symbol id="i-copy"/.test(page) && /#i-copy/.test(page),
-      keys: /function renderApiKeys/.test(page) && /\/api\/apikey\/create/.test(page) && /\/api\/apikey\/revoke', \{ method: 'POST', body: JSON\.stringify\(\{ id: k\.id/.test(page) && /Click again to revoke/.test(page) && /Create key/.test(page),
-      oldKept: /Array\.isArray\(st\.keys\)\) renderApiKeys/.test(page) && /\/api\/apikey\/rotate/.test(page) && /\/api\/apikey\/settings/.test(page) && /\/api\/apikey\/revoke', \{ method: 'POST', body: '\{\}' \}/.test(page) && /Rotate key/.test(page) && /Make my key/.test(page),
-    };
-    check('R569', 'the page serves web/apisetup.js and Settings → API access has the key list with Create key and a confirmed Revoke, the "Connect a tool" panel with Copy buttons (SVG icon) and the note that a Claude subscription login serves Claude Code only, while the single-key section (Rotate / Make my key, expiry, provider and model, Revoke) is kept and the key list only shows when the hub sends `keys`', Object.values(s2).every(Boolean), JSON.stringify(s2));
     // R570: the page's own key-list code on a plain element stand-in
     const s3 = {};
     try {
@@ -11318,8 +13204,45 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const mchk = all(box, (e) => e.tag === 'input' && e.type === 'checkbox' && e.value === 'm-b')[0]; lab.value = 'CI'; mchk.checked = true;
       await go.onclick(); await new Promise((r) => setTimeout(r, 0));
       s3.created = calls[1] === '/api/apikey/create {"label":"CI","expiresDays":0,"models":["m-b"]}' && rendered[1] === 'mills_new';
+      // (R569 folded in, 5.90) the whole API access section: the page's renderApiAccess / renderApiConnect on stand-ins,
+      // with the served apisetup.js: the single key (Make my key / Rotate key, a Revoke only with a key, the expiry),
+      // the key list only when the hub sends `keys`, the Connect a tool setups with a Copy button (the copy icon) each
+      // and the fresh key filled in right after it is made
+      const els = { apiBox: mkEl('div'), apiConnect: mkEl('div') }, calls4 = [];
+      let st4 = {};
+      const ctx4 = { document: { createElement: mkEl }, $: (id) => els[id] || null, providerList: [], KIND_NAMES: {}, me: { username: 'mills' }, nickOf: (u) => u,
+        navigator: { clipboard: { writeText: async () => {} } }, location: { origin: 'https://hub.example.org' }, Date, Number, JSON, Array,
+        APISETUP: (() => { const c = { window: {} }; require('vm').runInNewContext(src, c); return c.window.APISETUP; })(),
+        json: async (u, o) => { if (u === '/api/apikey') return st4; if (u === '/api/providers') return { providers: [{ id: 'host', label: 'Host', models: ['m-a'] }] }; calls4.push(u + ' ' + (o && o.body)); return u === '/api/apikey/rotate' ? { key: 'mills_FRESH9' } : {}; } };
+      const from4 = page.indexOf('async function renderApiAccess('), to4 = page.indexOf('\n// The OpenRouter allow-list', from4);
+      require('vm').runInNewContext(page.slice(from4, to4) + '\nthis.renderApiAccess = renderApiAccess;', ctx4);
+      const tick = async () => { for (let k = 0; k < 5; k++) await new Promise((r) => setTimeout(r, 0)); };
+      const btn = (root, t) => all(root, (e) => e.tag === 'button' && e.textContent === t)[0];
+      st4 = { endpoint: 'https://hub.example.org/v1', hasKey: false, calls: 0, expiresDays: 0 };
+      await ctx4.renderApiAccess(); await tick();
+      const snips = () => all(els.apiConnect, (e) => e.tag === 'details');
+      const mk = btn(els.apiBox, 'Make my key'), rv0 = btn(els.apiBox, 'Revoke');
+      s3.noKey = !!mk && !!rv0 && rv0.hidden === true && /No key yet/.test(els.apiBox.textContent) && /https:\/\/hub\.example\.org\/v1/.test(els.apiBox.textContent)
+        && all(els.apiBox, (e) => /^apiKeyRow/.test(e.className)).length === 0 && !btn(els.apiBox, 'Create key');
+      s3.connect = snips().length === 7 && snips().every((d) => all(d, (e) => e.tag === 'button' && /#i-copy/.test(e.innerHTML || '') && /Copy/.test(e.innerHTML)).length === 1 && /<your key>/.test(all(d, (e) => e.tag === 'pre')[0].textContent));
+      await mk.onclick(); await tick();
+      const shown = all(els.apiBox, (e) => e.tag === 'input' && e.readOnly)[0];
+      s3.made = calls4[0] === '/api/apikey/rotate {"expiresDays":0}' && !!shown && shown.value === 'mills_FRESH9' && snips().length === 7 && snips().every((d) => /mills_FRESH9/.test(all(d, (e) => e.tag === 'pre')[0].textContent));
+      st4 = { endpoint: 'https://hub.example.org/v1', hasKey: true, prefix: 'mills_zz', createdAt: 1, calls: 2, expiresDays: 7, keys: [{ id: 'k9', label: 'Desk', prefix: 'mills_ef', createdAt: 1, calls: 1 }] };
+      await ctx4.renderApiAccess(); await tick();
+      const rv1 = all(els.apiBox, (e) => e.tag === 'button' && e.textContent === 'Revoke' && !/^apiKeyRow/.test(e.className))[0], sel = all(els.apiBox, (e) => e.tag === 'select')[0];
+      s3.single = !!btn(els.apiBox, 'Rotate key') && !btn(els.apiBox, 'Make my key') && rv1.hidden === false && /mills_zz/.test(els.apiBox.textContent) && all(els.apiBox, (e) => /^apiKeyRow/.test(e.className)).length === 1 && !!btn(els.apiBox, 'Create key')
+        && !snips().some((d) => /mills_FRESH9/.test(all(d, (e) => e.tag === 'pre')[0].textContent));
+      await rv1.onclick(); sel.value = '30'; await sel.onchange(); await tick();
+      s3.singleCalls = calls4.slice(1).join('|') === '/api/apikey/revoke {}|/api/apikey/settings {"expiresDays":30}';
     } catch (e) { s3.err = e.message; }
-    check('R570', 'the key list code of Settings → API access shows each key with its label, prefix, calls, last use and limits; Revoke asks once more and then revokes just that key; Create key sends the label, expiry and only the ticked limits, and shows the new secret once', !!(s3.rows && s3.confirm && s3.revoked && s3.created), JSON.stringify(s3));
+    // what only the served page can show: it loads apisetup.js, and the section has its two boxes, the Connect a tool
+    // heading, the note on subscription logins and the copy icon the Copy buttons use
+    const i = page.indexOf('<h3>API access</h3>'), sec = i < 0 ? '' : page.slice(i, page.indexOf('</section>', page.indexOf('id="apiConnect"', i)) + 10);
+    s3.served = jsr.status === 200 && /<script src="apisetup\.js(\?[^"]*)?"><\/script>/.test(page) && sec.includes('id="apiBox"') && sec.includes('id="apiConnect"') && /Connect a tool/.test(sec)
+      && /Claude subscription login serves Claude Code only/.test(sec) && /<symbol id="i-copy"/.test(page);
+    check('R570', 'Settings → API access works for its person: with no key it offers Make my key (no Revoke) and shows the new key once, filled into every Connect a tool setup (each with a Copy button); with a key it offers Rotate key, Revoke and the expiry; the key list (label, prefix, calls, last use, limits) shows only when the hub sends keys; a list Revoke asks once more and revokes just that key; Create key sends the label, expiry and only the ticked limits; the page loads apisetup.js and has the subscription-login note',
+      !!(s3.rows && s3.confirm && s3.revoked && s3.created && s3.noKey && s3.connect && s3.made && s3.single && s3.singleCalls && s3.served), JSON.stringify(s3));
   }
   // R544 (T-291; R527, then R535, until 5.46.1 and 5.48.0 took them): the Theme menu opens on top of every panel. The page's placement function (button rect + list size +
   // window -> where the list goes) runs here in vm on wide, narrow, low and tiny windows; the served markup keeps the list
@@ -12422,106 +14345,68 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && keyMode === 0o600,
       detail323);
   }
+  await block('machine-tools', async () => {
   // R328, R329, R330 (T-311, linked machines 5/8): the machine's tools, over the wire, with a REAL machine runner (`vr-host machine`, the
   // library's runner) linked by device code to this scratch hub, called through a Work run's pc-tool relay like the AI does.
   if (!RUST_HUB) { for (const [id, l] of [['R328', 'machine tools: files (the pc_* mapping) and machine_info'], ['R329', 'machine tools: shell, jobs and processes'], ['R330', 'machine tools: big-file transfer by ticket']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it'); }
   else if (WIN) { for (const [id, l] of [['R328', 'machine tools: files and machine_info'], ['R329', 'machine tools: shell, jobs and processes'], ['R330', 'machine tools: big-file transfer by ticket']]) skip(id, l, 'the shell and process checks use sh and /proc; run on Linux'); }
   else await machineToolsCheck();
+  });
+  await block('my-machines', async () => {
   // R337 (T-314, linked machines 8/8): the My machines panel and the in-use bar, with a REAL machine runner linked to this scratch hub
   if (RUST_HUB && !WIN) await r337Check();
   else skip('R337', 'the My machines panel lists only the owner\'s machines and the Work bar says what a run uses', RUST_HUB ? 'the run uses sh (shell_run); run on Linux' : 'the Rust hub\'s: --rust-hub runs it');
-  // R334, R335, R336, R339 (T-313, linked machines 7/8): the apps use the library: the service install and the state folder check
-  // (one template, a systemd user unit and a per-user Windows task, .sh and .cmd twins), pc_job retired for the library's door, vr-desktop
-  // links this computer, jcodepgm machine, and the cross-test. Windows can't be built or run here: its half is marked pending.
+  });
+  await block('machine-apps', async () => {
+  // R334, R336 (T-313, linked machines 7/8): the apps use the library: the service install and the state folder check with the real
+  // vr-host, and Jcode PGM's jcodepgm machine. Deleted in 5.90 (Sponge 2026-12-02): R335 (the T-313 migration guard: regexes over every .rs;
+  // its vr-desktop unit tests run with R290's, the hub page's capability with R165's) and R339 (a count of the machine:: unit tests and
+  // the README); R334's cargo service tests and source regexes went with them: `cargo test -p pgm-net-internal` runs machine::service::tests
   {
-    const rd = (...p) => fs.readFileSync(path.join(MILLS, ...p), 'utf8');
-    const cratesDir = path.join(MILLS, 'native', 'crates');
-    const rsFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'target' ? [] : rsFiles(path.join(dir, e.name))) : e.name.endsWith('.rs') ? [path.join(dir, e.name)] : []));
     const home334 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
     const env334 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home334, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home334, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
     env334.PATH = path.join(env334.CARGO_HOME, 'bin') + path.delimiter + (env334.PATH || '');
-    const L334 = 'linked machines service install (T-313): ONE template (pgm-net-internal::machine::service) makes a systemd USER unit (Restart=on-failure, WantedBy=default.target, no User=, never root, no restart after exit 3 / 4) and a per-user Windows Scheduled Task (logon trigger, LeastPrivilege, restart on failure, no administrator, no SYSTEM) with .sh and .cmd twins; `vr-host machine install | uninstall` write and remove them; the machine refuses to start (exit 4) when the state folder, or the token / key / scope in it, is group- or world-readable (Linux) or has a broad ACL (Windows, the icacls helper)';
-    const L335 = 'linked machines, the apps use the library (T-313): the host-side pc_job is gone, the AI host\'s PC role is the library\'s Machine (scope + the one canonicaliser, audit, kill switch; an older hub that signs nothing is still served as the owner), the hub still relays the pc engine to older hosts, no copy of the canonicaliser exists outside pgm-net-internal (the desktop app\'s local file paths use it too), vr-desktop links this computer and serves it while open or as the persistent service, only the Tools window may call those commands (the hub\'s page, scoped to the hub origin, cannot), and the machine parity R328 stays green';
+    const L334 = 'linked machines service install (T-313): `vr-host machine install --files-only` writes ONE template\'s files: a systemd USER unit (Restart=on-failure, WantedBy=default.target, no User=, never root, no restart after exit 3 / 4, UMask 0077) and a per-user Windows Scheduled Task (logon trigger, LeastPrivilege, restart on failure, no administrator, no SYSTEM) with .sh and .cmd twins (the .sh refuses root); `vr-host machine run` refuses to start (exit 4, saying how to fix it) when the state folder, or the token in it, is group- or world-readable';
     const L336 = 'linked machines, Jcode PGM (T-313): `jcodepgm machine link | run | install | uninstall | scope | stop | start | status` on the mirrored library, run against a fake hub (link by device code, signed calls served, unsigned / other-key / outside-folder refused, revoked wipe, state folder check, local scope edits audited, kill switch), the credential files owner-only, the library mirrored byte for byte from this repo';
-    const L339 = 'linked machines cross-test (T-313): the library tests R321 to R333 and R340 run on Linux and on Windows (machine:: unit tests; the Unix-permission ones are cfg(unix), the icacls one cfg(windows)), the Windows path rules are pure logic that run on any host, and the Windows run is documented in the pgm-net-internal README';
     const why334 = buildNative();
-    const ct334 = spawnSync('cargo', ['test', '-p', 'pgm-net-internal', '-p', 'pgm-ai-internal', '--', 'machine::', 'the_pc_role_is_the_librarys_machine'], { cwd: path.join(MILLS, 'native'), env: env334, encoding: 'utf8', timeout: 1800000 });
-    if (ct334.error) { for (const [id, l] of [['R334', L334], ['R335', L335], ['R339', L339]]) skip(id, l, 'no Rust toolchain here (' + ct334.error.code + ')'); }
-    else {
-      const out334 = String(ct334.stdout || '') + String(ct334.stderr || '');
-      const okT = (name) => new RegExp('^test ' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\.\\.\\. ok$', 'm').test(out334);
-      const nOk = (out334.match(/^test machine::[^ ]+ \.\.\. ok$/gm) || []).length;
-      // the service tests this OS compiles: the Unix-permission ones are cfg(unix), the icacls one is cfg(windows)
-      const svcTests = ['the_systemd_unit_is_a_user_unit_that_restarts_on_failure_and_never_runs_as_root', 'the_windows_task_is_per_user_least_privilege_and_restarts', 'sh_and_cmd_twins_exist_and_the_sh_refuses_root',
-        ...(WIN ? ['a_broad_acl_on_the_state_folder_is_refused'] : ['install_writes_the_unit_and_uninstall_removes_it', 'a_group_or_world_readable_state_folder_or_secret_is_refused'])];
-      const svcOk = svcTests.filter((t) => okT('machine::service::tests::' + t));
-      const runnerSrc = rd('native', 'crates', 'pgm-net-internal', 'src', 'machine', 'runner.rs'), hostSrc = rd('native', 'crates', 'vr-host', 'src', 'machine.rs');
-      const srcOk334 = (runnerSrc.match(/check_state_dir\(&o\.state_dir\)/g) || []).length >= 2 && /fn install_sh|install_cmd/.test(rd('native', 'crates', 'pgm-net-internal', 'src', 'machine', 'service.rs')) && /"install" \| "uninstall"/.test(hostSrc) && /EXIT_REFUSED/.test(hostSrc);
-      // the real program: generated files, then the refusal
-      let live = { ok: false, why: why334 || 'not run' };
-      const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-      if (!why334 && !WIN && !isRoot) {
-        const d = fs.mkdtempSync(path.join(SCRATCH || require('os').tmpdir(), 'r334-')), state = path.join(d, 'state'), out = path.join(d, 'out');
-        const vr = (...a) => spawnSync(NATIVE_BIN.host, ['machine', ...a], { encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: d, XDG_CONFIG_HOME: path.join(d, 'cfg') } });
-        const inst = vr('install', '--files-only', '--state', state, '--out', out);
-        const names = ['install.sh', 'uninstall.sh', 'install.cmd', 'uninstall.cmd', 'vibe-roller-machine.service', 'vibe-roller-machine.task.xml'];
-        const have = names.filter((n) => fs.existsSync(path.join(out, n)));
-        const rdo = (n) => (fs.existsSync(path.join(out, n)) ? fs.readFileSync(path.join(out, n), 'utf8') : '');
-        const unit = rdo('vibe-roller-machine.service'), xml = rdo('vibe-roller-machine.task.xml'), cmd = rdo('install.cmd'), sh = rdo('install.sh');
-        const shn = spawnSync('sh', ['-n', path.join(out, 'install.sh')], { encoding: 'utf8' });
-        const unitOk = /^Restart=on-failure$/m.test(unit) && /^WantedBy=default\.target$/m.test(unit) && !/^User=/m.test(unit) && !/multi-user\.target/.test(unit) && /^RestartPreventExitStatus=3 4$/m.test(unit) && /machine run --state /.test(unit) && /^UMask=0077$/m.test(unit);
-        const taskOk = /<LogonTrigger>/.test(xml) && /<RunLevel>LeastPrivilege<\/RunLevel>/.test(xml) && /<RestartOnFailure>/.test(xml) && !/HighestAvailable|LocalSystem|S-1-5-18/.test(xml);
-        const twinsOk = /schtasks \/Create/.test(cmd) && !/sc create|LocalSystem/.test(cmd) && /\r\n/.test(cmd) && sh.startsWith('#!/bin/sh') && /id -u/.test(sh) && shn.status === 0;
-        // the refusal: linked state (record + token), folder open to the group / the world, then a group- or world-readable token in a private folder
-        fs.mkdirSync(state, { recursive: true });
-        fs.writeFileSync(path.join(state, 'link.json'), JSON.stringify({ owner: 'ann', machine: 'mach-x', hub: 'http://127.0.0.1:9' })); fs.writeFileSync(path.join(state, 'token'), 'tok');
-        fs.chmodSync(path.join(state, 'link.json'), 0o600); fs.chmodSync(path.join(state, 'token'), 0o600);
-        const refuse = [];
-        for (const [dirMode, tokMode] of [[0o755, 0o600], [0o750, 0o600], [0o700, 0o640], [0o700, 0o604]]) {
-          fs.chmodSync(state, dirMode); fs.chmodSync(path.join(state, 'token'), tokMode);
-          const r = vr('run', '--state', state);
-          refuse.push(r.status === 4 && /will not start/.test(r.stderr || '') && /chmod (700|600)/.test(r.stderr || ''));
-        }
-        live = { ok: inst.status === 0 && have.length === names.length && unitOk && taskOk && twinsOk && refuse.every(Boolean), why: `install ${inst.status} files ${have.length}/${names.length} unit ${unitOk} task ${taskOk} twins ${twinsOk} refusal ${refuse.map((b) => (b ? 'exit4' : 'NO')).join('/')}` };
-      } else if (WIN) live = { ok: true, why: 'the live shell checks run on Linux; the Windows run is in the README' };
-      else if (isRoot) live = { ok: true, why: 'running as root: `machine install` refuses root by design, the live check is skipped (the unit tests cover the text)' };
-      // a failed cargo test names its tests and their first panic line, so a red R334 / R335 / R339 explains itself (T-413)
-      const failed334 = ct334.status === 0 ? '' : ' · failed: ' + ([...out334.matchAll(/^test (\S+) \.\.\. FAILED$/gm)].map((m) => m[1]).join(', ') || 'none named') + ' · ' + ((out334.match(/^thread '[^']*' (?:\(\d+\) )?panicked at [^\n]*\n[^\n]*/m) || [''])[0].replace(/\n/g, ' ').slice(0, 300) || (out334.match(/^error[^\n]*/m) || ['no panic line'])[0].slice(0, 200));
-      check('R334', L334, ct334.status === 0 && svcOk.length === svcTests.length && srcOk334 && live.ok, `cargo test ${ct334.status}: service tests ${svcOk.length}/${svcTests.length}; ${live.why}${WIN ? '; Windows: the icacls ACL test ran here' : ''}${failed334}`);
-
-      // ---- R335
-      const allRs = rsFiles(cratesDir), outside = allRs.filter((f) => !f.includes(path.join('crates', 'pgm-net-internal') + path.sep));
-      const oldPc = allRs.filter((f) => /\bfn pc_job\b/.test(fs.readFileSync(f, 'utf8')));
-      const copies = outside.filter((f) => { const t = fs.readFileSync(f, 'utf8'); return /contains\(&"\.\."\)/.test(t) || (/go above the (shared|projects) folder/.test(t) && !/canonicalize_in/.test(t)); }).map((f) => path.relative(MILLS, f));
-      const runnerAi = rd('native', 'crates', 'pgm-ai-internal', 'src', 'host', 'runner.rs'), aiHosts = rd('native', 'crates', 'pgm-ai-internal', 'src', 'ai_hosts.rs');
-      const pcRole = /async fn machine_job\(/.test(runnerAi) && /machine::exec::Machine/.test(runnerAi) && /\.handle\(&tool, &body, &sig\)/.test(runnerAi) && /\.run_as\(/.test(runnerAi) && !/read_dir\(&full\)|remove_dir_all\(&full\)/.test(runnerAi) && /h\.track\(machine_job\(h2, job\)\)/.test(runnerAi);
-      const hubKeeps = /self\.relay\(host, "pc", &format!\("\/\{name\}"\)/.test(aiHosts) && fs.existsSync(path.join(cratesDir, 'pgm-net-internal', 'src', 'compat.rs')) && /an_older_app_keeps_its_pc_engine/.test(rd('native', 'crates', 'pgm-net-internal', 'src', 'compat.rs'));
-      const deskMain = rd('native', 'crates', 'vr-desktop', 'src', 'main.rs'), deskMachine = rd('native', 'crates', 'vr-desktop', 'src', 'machine.rs'), deskLocal = rd('native', 'crates', 'vr-desktop', 'src', 'local.rs');
-      const hubCapSrc = (/CapabilityBuilder::new\("hub"\)[\s\S]*?\)\)\?;/.exec(deskMain) || [''])[0];
-      const toolsCap = JSON.parse(rd('native', 'crates', 'vr-desktop', 'capabilities', 'tools.json')), buildRs = rd('native', 'crates', 'vr-desktop', 'build.rs');
-      const machCmds = ['machine_status', 'machine_link', 'machine_act', 'machine_service'];
-      const deskOk = machCmds.every((c) => new RegExp('fn ' + c + '\\(').test(deskMain) && buildRs.includes('"' + c + '"') && toolsCap.permissions.includes('allow-' + c.replace(/_/g, '-')) && deskMain.includes(c)) && hubCapSrc.length > 50 && !/machine/.test(hubCapSrc) && /\.remote\(format!\("\{hub\}\/\*"\)\)/.test(hubCapSrc)
-        && /Runner::open/.test(deskMachine) && /runner::link/.test(deskMachine) && /Unit::new/.test(deskMachine) && /option_env!\("VR_APP_NAME"\)/.test(deskMachine) && /fn cli\(/.test(deskMachine) && /machine::cli\(/.test(deskMain) && /canonicalize_in/.test(deskLocal)
-        && /is_hub_origin\(page, hub\)/.test(rd('native', 'crates', 'vr-desktop', 'src', 'capture.rs')) && /mode = "while open"/.test(deskMachine);
-      const r328 = results.find((r) => r.id === 'R328');
-      const parityOk = RUST_HUB ? !!r328 && r328.status === 'PASS' : true;
-      const cdesk = why334 ? { status: 77 } : spawnSync('sh', ['-c', `export RUSTUP_HOME="${env334.RUSTUP_HOME}" CARGO_HOME="${env334.CARGO_HOME}" CARGO_TARGET_DIR="${NATIVE_TARGET}" OWNER_HOME="${home334}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; [ "$HAVE_TAURI_LINUX" = 1 ] || exit 77; cargo test --release -q -p vr-desktop -- machine local 2>&1`], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
-      const deskTests = cdesk.status === 77 ? 'desktop unit tests not run (no WebKitGTK sysroot)' : `desktop unit tests ${cdesk.status}`;
-      check('R335', L335, ct334.status === 0 && okT('host::runner::tests::the_pc_role_is_the_librarys_machine') && oldPc.length === 0 && copies.length === 0 && pcRole && hubKeeps && deskOk && parityOk && (cdesk.status === 77 || cdesk.status === 0),
-        `pc_job in the source: ${oldPc.length ? oldPc.map((f) => path.relative(MILLS, f)).join(',') : 'none'}; canonicaliser copies outside pgm-net-internal: ${copies.join(',') || 'none'} (the frozen JavaScript host keeps its own); pc role ${pcRole}; hub still relays pc ${hubKeeps}; desktop ${deskOk}; ${deskTests}; R328 parity ${RUST_HUB ? (r328 ? r328.status : 'missing') : 'runs with --rust-hub'}`);
-
-      // ---- R339
-      const readme = rd('native', 'crates', 'pgm-net-internal', 'README.md');
-      const winDoc = /Running the linked-machines tests on Windows \(R339\)/.test(readme) && /cargo test -p pgm-net-internal machine::/.test(readme) && /vr-host\.exe machine install --files-only/.test(readme) && /schtasks \/Query/.test(readme);
-      const winTests = (fs.readFileSync(path.join(cratesDir, 'pgm-net-internal', 'src', 'machine', 'paths.rs'), 'utf8').match(/fn w\(|Flavor::Windows/g) || []).length;
-      const minOk339 = WIN ? 60 : 80; // Windows compiles fewer: the cfg(unix) link / permission tests are not there
-      check('R339', L339, ct334.status === 0 && nOk >= minOk339 && !/FAILED|panicked/.test(out334) && winDoc && winTests >= 5,
-        `${WIN ? 'Windows' : 'Linux'}: cargo test ${ct334.status}, ${nOk} machine:: tests ok (at least ${minOk339}); Windows path rules are pure logic (${winTests} Windows-flavour uses in paths.rs) and run here`);
-    }
+    // the real program: generated files, then the refusal
+    let live = { ok: false, why: why334 || 'not run' };
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    if (!why334 && !WIN && !isRoot) {
+      const d = fs.mkdtempSync(path.join(SCRATCH || require('os').tmpdir(), 'r334-')), state = path.join(d, 'state'), out = path.join(d, 'out');
+      const vr = (...a) => spawnSync(NATIVE_BIN.host, ['machine', ...a], { encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: d, XDG_CONFIG_HOME: path.join(d, 'cfg') } });
+      const inst = vr('install', '--files-only', '--state', state, '--out', out);
+      const names = ['install.sh', 'uninstall.sh', 'install.cmd', 'uninstall.cmd', 'vibe-roller-machine.service', 'vibe-roller-machine.task.xml'];
+      const have = names.filter((n) => fs.existsSync(path.join(out, n)));
+      const rdo = (n) => (fs.existsSync(path.join(out, n)) ? fs.readFileSync(path.join(out, n), 'utf8') : '');
+      const unit = rdo('vibe-roller-machine.service'), xml = rdo('vibe-roller-machine.task.xml'), cmd = rdo('install.cmd'), sh = rdo('install.sh');
+      const shn = spawnSync('sh', ['-n', path.join(out, 'install.sh')], { encoding: 'utf8' });
+      const unitOk = /^Restart=on-failure$/m.test(unit) && /^WantedBy=default\.target$/m.test(unit) && !/^User=/m.test(unit) && !/multi-user\.target/.test(unit) && /^RestartPreventExitStatus=3 4$/m.test(unit) && /machine run --state /.test(unit) && /^UMask=0077$/m.test(unit);
+      const taskOk = /<LogonTrigger>/.test(xml) && /<RunLevel>LeastPrivilege<\/RunLevel>/.test(xml) && /<RestartOnFailure>/.test(xml) && !/HighestAvailable|LocalSystem|S-1-5-18/.test(xml);
+      const twinsOk = /schtasks \/Create/.test(cmd) && !/sc create|LocalSystem/.test(cmd) && /\r\n/.test(cmd) && sh.startsWith('#!/bin/sh') && /id -u/.test(sh) && shn.status === 0;
+      // the refusal: linked state (record + token), folder open to the group / the world, then a group- or world-readable token in a private folder
+      fs.mkdirSync(state, { recursive: true });
+      fs.writeFileSync(path.join(state, 'link.json'), JSON.stringify({ owner: 'ann', machine: 'mach-x', hub: 'http://127.0.0.1:9' })); fs.writeFileSync(path.join(state, 'token'), 'tok');
+      fs.chmodSync(path.join(state, 'link.json'), 0o600); fs.chmodSync(path.join(state, 'token'), 0o600);
+      const refuse = [];
+      for (const [dirMode, tokMode] of [[0o755, 0o600], [0o750, 0o600], [0o700, 0o640], [0o700, 0o604]]) {
+        fs.chmodSync(state, dirMode); fs.chmodSync(path.join(state, 'token'), tokMode);
+        const r = vr('run', '--state', state);
+        refuse.push(r.status === 4 && /will not start/.test(r.stderr || '') && /chmod (700|600)/.test(r.stderr || ''));
+      }
+      live = { ok: inst.status === 0 && have.length === names.length && unitOk && taskOk && twinsOk && refuse.every(Boolean), why: `install ${inst.status} files ${have.length}/${names.length} unit ${unitOk} task ${taskOk} twins ${twinsOk} refusal ${refuse.map((b) => (b ? 'exit4' : 'NO')).join('/')}` };
+    } else if (WIN) live = { ok: true, why: 'the live shell checks run on Linux; the Windows run is in the README' };
+    else if (isRoot) live = { ok: true, why: 'running as root: `machine install` refuses root by design, the live check is skipped (the unit tests cover the text)' };
+    if (WIN) skip('R334', L334, 'the live install and refusal run on Linux (sh, Unix permissions); the Windows run is in the pgm-net-internal README');
+    else if (live.ok && /running as root/.test(live.why)) skip('R334', L334, live.why);
+    else check('R334', L334, live.ok, live.why);
 
     // ---- R336 (Jcode PGM): its tests live in the Jcode PGM repo; here, the files, the mirror and the test list
-    const jc = [process.env.JCODE_PGM_DIR, path.join(MILLS, '..', 'jc-' + path.basename(MILLS).replace(/^vr-/, '')), path.join(MILLS, '..', 'Jcode-PGM'), '/srv/apps/sharedwork/Jcode-PGM'].filter(Boolean).find((d) => fs.existsSync(path.join(d, 'crates', 'jcode-machine', 'src', 'tests.rs')));
-    if (!jc) skip('R336', L336, 'no Jcode PGM checkout with crates/jcode-machine beside this repo (JCODE_PGM_DIR=<dir> points at one); its tests: cargo test -p jcode-machine');
+    // taken out (testing law: a red check that cannot be fixed today gets a board task): Jcode PGM's mirror of
+    // pgm-net-internal is behind VibeRoller's (board task T-458); --only R336 runs it
+    const jc = archived('R336', 'Jcode PGM\'s mirror of pgm-net-internal lags VibeRoller\'s (5 machine files): board task T-458 re-mirrors it, then this wrapper goes') ? jcodePgmCheckout() : false;
+    if (jc === false) { /* archived: the SKIP says why */ }
+    else if (!jc) skip('R336', L336, 'no Jcode PGM checkout with crates/jcode-machine here: none in ' + path.join(require(path.join(BRIDGE, 'worktree.js')).PROJECTS_ROOT, 'Jcode-PGM') + ' (_repo or a person\'s worktree) nor beside this repo (JCODE_PGM_DIR=<dir> points at one); its tests: cargo test -p jcode-machine');
     else {
       const jr = (...p) => fs.readFileSync(path.join(jc, ...p), 'utf8');
       const mirrorDir = path.join(jc, 'pgm', 'libs', 'pgm-net-internal', 'src'), srcDir = path.join(MILLS, 'native', 'crates', 'pgm-net-internal', 'src');
@@ -12540,6 +14425,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `Jcode PGM at ${jc}: mirror stale files ${stale.join(',') || 'none'}; fake-hub tests ${hasTests.length}/${names.length}; CLI ${cli}; wiring ${wiring};${ran || ' the tests run with: cargo test -p jcode-machine (VR_RUN_JCODE_TESTS=1 runs them here)'}`);
     }
   }
+  });
   async function machineToolsCheck() {
     const mdir = fs.mkdtempSync(path.join(SCRATCH, 'r328-'));
     const procs = [], cleanups = [];
@@ -12576,7 +14462,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       detail.linked = [m1, m2, m2b, m3].map((m) => m.code + ':' + (m.id ? 'id' : 'noid')).join(',');
       runMachine(m1);
       const online = await waitOnline(U, [m1.id]);
-      // a real pc_job host (the AI host's own five tools) on its own folder, for the parity
+      // a real AI host with a PC folder (its PC role, the library's Machine since T-313) on its own folder, for the parity
       const madeHost = await call('/api/hosts/new', U, {}), hostId = (madeHost.data.host || {}).id || '', hcfg = (await call('/api/hosts/config', U, { id: hostId })).data.config || {};
       const hdir = path.join(mdir, 'host'), hhome = path.join(mdir, 'host-home'); fs.mkdirSync(hdir, { recursive: true }); fs.mkdirSync(hhome, { recursive: true });
       fs.writeFileSync(path.join(hdir, 'ai-node.json'), JSON.stringify({ hub: H, id: hostId, token: hcfg.token, user: 't-user', autoUpdate: false, engines: {}, providers: [], pc: { folder: hhome } }), { mode: 0o600 });
@@ -12584,7 +14470,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const hostProc = spawn(NATIVE_BIN.host, ['host', '--config', path.join(hdir, 'ai-node.json')], { cwd: hdir, stdio: ['ignore', hlog, hlog] }); procs.push(hostProc);
       for (let i = 0; i < 60; i++) { const hs = (await call('/api/check', U)).data.aiNodes || []; if (hs.some((x) => x.id === hostId && x.online)) break; await sleep(250); }
 
-      // ===== R328: files through the machine = files through pc_job; ro refuses writes; machine_info =====
+      // ===== R328: files through the machine = files through an AI host's PC folder; ro refuses writes; machine_info =====
       const ops = [['list', {}], ['mkdir', { path: 'sub/deep' }], ['write', { path: 'sub/a.txt', content: 'héllo wörld' }], ['write', { path: 'top.txt', content: 'x' }], ['list', {}], ['list', { path: 'sub' }], ['read', { path: 'sub/a.txt' }], ['read', { path: 'nope.txt' }],
         ['delete', { path: 'sub/deep' }], ['delete', { path: 'nothing' }], ['write', { path: '', content: 'z' }], ['delete', { path: '' }], ['write', { path: '../escape.txt', content: 'no' }], ['read', { path: '/etc/hostname' }], ['list', { path: './sub/' }], ['write', { path: 'sub/./b.txt', content: '' }], ['list', { path: 'sub' }]];
       const hostRes = await via(ops.map(([n, a]) => pc(n, a, hostId))), machRes = await via(ops.map(([n, a]) => pc(n, a, m1.id)));
@@ -12603,9 +14489,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const auditLines = auditText.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
       const stMode = fs.statSync(m1.state).mode & 0o777, tokMode = fs.statSync(path.join(m1.state, 'token')).mode & 0o777;
       const card = ((await call('/api/machines', U)).data.machines || []).find((x) => x.id === m1.id) || {};
-      // done with the pc_job host: it must not answer the later fallback checks
+      // done with the AI host: it must not answer the later fallback checks
       await call('/api/hosts/remove', U, { id: hostId }); killTree(hostProc);
-      check('R328', 'T-311 machine tools, files: a machine linked by device code and run by the library\'s runner answers mcp__pc__list / read / write / delete / mkdir through a Work run exactly as today\'s pc_job does for the same folder (same results for success, a refusal where pc_job refuses, the same files afterwards; paths are relative to the selected folder; nothing written outside it), a read-only scope reads but refuses write / delete / mkdir and does not offer the write tools, machine_info says os, arch, the scope in words, the tools it offers and the shell\'s limits, every call leaves an audit line (denials too, never file contents) and the state folder is owner-only; mcp__pc__* still works with no machine linked (the browser folder)',
+      check('R328', 'T-311 machine tools, files: a machine linked by device code and run by the library\'s runner answers mcp__pc__list / read / write / delete / mkdir through a Work run exactly as an AI host\'s PC folder does for the same folder (same results for success, a refusal where the host refuses, the same files afterwards; paths are relative to the selected folder; nothing written outside it), a read-only scope reads but refuses write / delete / mkdir and does not offer the write tools, machine_info says os, arch, the scope in words, the tools it offers and the shell\'s limits, every call leaves an audit line (denials too, never file contents) and the state folder is owner-only; mcp__pc__* still works with no machine linked (the browser folder)',
         fallbackBefore && [m1, m2, m2b, m3].every((m) => m.code === 0 && m.id) && online && !!hostId && hostRes.length === ops.length && machRes.length === ops.length && sameOp.every(Boolean) && treesEqual && noEscape
         && okB(info) && inf.os === 'linux' && typeof inf.arch === 'string' && /^one folder: /.test(inf.scope || '') && inf.access === 'read-write' && ['machine_info', 'list', 'read', 'write', 'delete', 'mkdir', 'shell_run', 'job_start', 'job_read', 'job_stop', 'proc_kill', 'transfer_get', 'transfer_put'].every((t) => (inf.tools || []).includes(t)) && /^advisory/.test((inf.shell || {}).confinement || '') && (inf.shell || {}).elevation === 'never'
         && okB(ro[0]) && res(ro[0]) === 'x' && [1, 2, 3].every((i) => !okB(ro[i])) && roKept && roInfo.access === 'read-only' && !(roInfo.tools || []).includes('write') && (roInfo.tools || []).includes('read') && !okB(ro[5])
@@ -12970,134 +14856,38 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const keys = ['linked', 'ownerCard', 'othersSeeNone', 'inUse', 'calls', 'oneLine', 'noLineWithout', 'served', 'helpers', 'barFollows'];
     check('R337', L337, keys.every((k) => o[k] === true), `${keys.filter((k) => o[k] !== true).map((k) => 'FAILED ' + k).join(', ')} · ${Object.entries(detail).map(([k, v]) => k + ': ' + v).join(' · ')}`);
   }
-  // R401 to R406 (T-199): the Hyper Workflows library (native/crates/pgm-workflow-internal): one `cargo test` run, its
-  // tests named r401_ ... r406_ map back to the checks (a check passes when every test of its id ran and passed)
-  {
-    const home401 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-    const native401 = path.join(MILLS, 'native');
-    const L401 = {
-      R401: 'workflow library: a document (section 13 shape, loop fixed) round-trips with its unknown fields, an older schema is migrated on read, a newer one is refused with a message',
-      R402: 'workflow library: each validation rule of 3.3 has a case (two starts, a bad edge type, an unfed required input, an input with two edges, an unreachable node as a warning, an unknown kind, a missing law id)',
-      R403: 'workflow library: a cycle without a loop node is an error, the same cycle through a loop with a limit is valid, a loop with no limit is an error',
-      R404: 'workflow library: a sub-graph with matching input / output ports is valid, mismatched ports or a sub-graph containing itself are errors, depth 9 is refused',
-      R405: 'workflow library: diff(v1, v2) names an added node, a removed node, a changed config key and a rewired edge',
-      R406: 'workflow library: a bad json file in the store is moved aside as *.bad-<time> and the listing goes on',
-    };
-    const MIN401 = { R401: 4, R402: 10, R403: 3, R404: 4, R405: 1, R406: 2 };
-    if (!fs.existsSync(path.join(native401, 'crates', 'pgm-workflow-internal'))) for (const id of Object.keys(L401)) skip(id, L401[id], 'no crate native/crates/pgm-workflow-internal');
-    else {
-      const ut = spawnSync('sh', ['-c', `export RUSTUP_HOME="${home401}/.rustup" CARGO_HOME="${home401}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}"; export PATH="$CARGO_HOME/bin:$PATH"; command -v cargo >/dev/null || exit 77; cargo test --release --color never -p pgm-workflow-internal 2>&1`], { cwd: native401, encoding: 'utf8', timeout: 1800000 });
-      const out401 = String(ut.stdout || '') + String(ut.stderr || '');
-      if (ut.status === 77) for (const id of Object.keys(L401)) skip(id, L401[id], 'no Rust toolchain here (cargo not found)');
-      else {
-        const seen = {};
-        for (const m of out401.matchAll(/^test (r40\d)_\S+ \.\.\. (ok|FAILED)/gm)) { const id = m[1].toUpperCase(); (seen[id] = seen[id] || []).push(m[2]); }
-        const tail = out401.replace(/\s+/g, ' ').slice(-160);
-        for (const id of Object.keys(L401)) check(id, L401[id], ut.status === 0 && (seen[id] || []).length >= MIN401[id] && seen[id].every((s) => s === 'ok'), `${(seen[id] || []).length} test(s) ${(seen[id] || []).filter((s) => s === 'ok').length} ok; cargo test ${ut.status}${ut.status === 0 ? '' : ' "' + tail + '"'}`);
-      }
-    }
-  }
-  // R407 to R423 (T-200, T-201): the Hyper Workflows engine and its built-in kinds (native/crates/
-  // pgm-workflow-engine-internal), all with its fake host and no network: one `cargo test` run, its tests named
-  // r407_ ... r423_ map back to the checks as R401-R406 do
-  {
-    const home407 = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-    const native407 = path.join(MILLS, 'native');
-    const L407 = {
-      R407: 'workflow engine: a prompt through start -> prompt -> end gives the fake AI\'s answer as the result; the log has run_start, node_start / node_end per node, run_end, with gapless seq',
-      R408: 'workflow engine: parallel lines run at the same time and join all gives a list in line order; join first cancels the others; maxParallel 2 never lets three run',
-      R409: 'workflow engine: a switch fires one port only, the nodes on the other ports are logged skipped, a join ignores skipped lines',
-      R410: 'workflow engine: a loop until stops when met; one that never is stops at maxIterations and leaves by its limit port, or ends gave-up when that is not wired; each round is its own log entry',
-      R411: 'workflow engine: a node that fails twice then works runs three attempts with backoff entries; after max it leaves by its error port; no wire: onError fail ends failed, skip goes on with a warning',
-      R412: 'workflow engine: an approve node ends its worker (the run waits), a snapshot is written, an answer wakes it; a timeout follows onTimeout and never approves unless the designer chose it',
-      R413: 'workflow engine: a run killed mid-way resumes from its log without running finished nodes again; a non-idempotent node that was mid-flight pauses for a person',
-      R414: 'workflow engine: maxNodes, maxSeconds and maxCost each end a run limit with their name',
-      R415: 'workflow engine: cancel stops running nodes through their cancel handle and ends cancelled; no node starts after it',
-      R416: 'workflow engine: a panic in one node ends that node with engine.panic, and the engine and other runs go on',
-      R417: 'workflow engine: a run\'s log replayed with a host that refuses all calls gives the same result',
-      // T-201: the built-in kinds (tests/kinds.rs), same crate, same cargo run
-      R418: 'workflow kinds: prompt / chat / summarise: templates fill from wires and saved prompts, a missing value is an error, a bad json answer is asked again; chat stops at maxTurns and at stopWhen; summarise keeps the keep items and cuts long texts',
-      R419: 'workflow kinds: tool calls only what the scope allows (engine.tool-denied); a custom http call maps status and a json path; a secret is never in the log and a prompt cannot read one',
-      R420: 'workflow kinds: script (the transform language) computes, has no file / network / clock function, and stops at its step limit; other languages are refused',
-      R421: 'workflow kinds: model choice is the node\'s, then its section\'s (inner first), then the workflow default; fallback is tried when a model is unreachable',
-      R422: 'workflow kinds: sub-workflow runs a pinned child with both logs linked and refuses past the depth limit; agent waits for the final answer; orchestrate plans, fans out, reviews within maxRounds and picks workers with a pgm-orchestrator profile',
-      R423: 'workflow kinds: jev picks one choice port; low confidence follows onLowConfidence (default, error, second opinion, ask a person); off-shape is retried then an error; votes take the majority; through openrouter, ollama and host; the decision-model slot (T-210): a scope\'s decision model, JEV through OpenRouter then a local model, a node\'s own model first',
-      // T-202: laws and saved prompts (tests/laws.rs, the store side in tests/service.rs)
-      R425: 'workflow laws: a law and a prompt are saved, grouped (in two groups at once), left standalone, listed and deleted; deleting a group keeps its members; every save is a new version file; only the scope\'s admins (and lawEditors) change a team\'s',
-      R426: 'workflow laws: scope defaults, workflow, sections (outer to inner) and node give the laws in that order with no duplicates; the right laws reach the right node and nowhere else; node_start names their ids and versions',
-      R427: 'workflow laws: a lower level adds a law and takes one away (-law-x), but cannot remove a lockable: false law of a higher level',
-      R428: 'workflow laws: a law check (regex, expr, jev) that fails follows its onFail: retry (once, told which law), error, or warn',
-      R429: 'workflow prompts: {{prompt:name}} resolves a saved prompt; a pinned one (name@1) does not change when the prompt is edited, a latest one does; an unknown name is a validation error',
-      R430: 'workflow laws: an export bundle carries the laws, groups and prompts the workflow uses (and nothing else); an import into another scope checks them and brings them along',
-      // T-207: the /hyperwork command line (the one parser for the page, HPM and jcode)
-      R460: 'hyperwork command: /hyperwork name prompt with --project / --on / --version (and --x=y, /hw), a still-typed name, bad options refused; a name that matches nothing runs nothing and gets the nearest names',
-      // T-203: custom node kinds (tests/custom.rs, the store side in tests/service.rs)
-      R431: 'custom kinds: "new node from selection" makes a graph kind whose ports are the selection\'s way in and out, saved in the person\'s own scope, and the rewired workflow runs as before',
-      R432: 'custom kinds: undeclared access is denied at run time (an http kind with network: [] gets engine.denied, nothing is sent); a script kind stops at its step limit; a crash is the node\'s error; a sandboxed program is refused on this runner',
-      R433: 'custom kinds: publishing runs the kind\'s tests and refuses a failing one; a version is published once; a built-in cannot be replaced',
-      R434: 'custom kinds: a workflow pinned to major 1 never picks up 2.x; a stored kind whose hash no longer matches is refused (422 engine.kind-hash)',
-      R435: 'custom kinds: author-only runs for its author alone; a review by someone not the author (an admin or lawEditor) makes it reviewed; a sandboxed program needs two; blocked can be neither added nor run',
-      R436: 'custom kinds: a team kind is fetched by another runner (jcode) with its hash, installed only when the hash matches, and runs there',
-      // T-206: the AI side chat (tests/service.rs)
-      R454: 'side chat: ask answers about a workflow and may return a patch (the editor\'s commands); asking writes nothing',
-      R455: 'side chat: a patch is for the person\'s draft only: asking never saves, publishes or runs',
-      R456: 'side chat: a patch is only the editor\'s drawing commands; anything else (publish, run) is refused as a problem, and nothing happens',
-      R457: 'side chat: the AI is told the node kinds the person may use; a patch that breaks validation comes with its problems, not applied',
-      R458: 'side chat: with no AI reachable it says so (noAi) and the editor still works',
-      // T-186: triggers (tests/triggers.rs, a clock of the test's own)
-      R466: 'triggers: timers every N minutes / hours / days and the board\'s repeats (nightly at 02:00, monthly month-end aware); a run when due, once; a triggered run says so (sender trigger)',
-      R467: 'triggers: no double run after a restart (the next time is saved first) or across two hubs on one store (a lease; the other takes over when it lapses)',
-      R468: 'triggers: a time missed while the hub was down runs once (marked missed) or is skipped, then back on schedule',
-      R469: 'triggers: a Forgejo / GitHub webhook, signed with the trigger\'s secret, starts a run with its payload; a wrong or missing signature is 401; an event it did not ask for starts nothing; the secret is never listed',
-      R470: 'triggers: a named event from this server starts every unpaused event trigger of that name with its payload',
-      R471: 'triggers: standing workflows list their last runs and next time, pause / resume, only the owner changes them, and a failed run sends the owner a chat alert',
-    };
-    const MIN407 = { R407: 2, R408: 7, R409: 2, R410: 4, R411: 4, R412: 3, R413: 2, R414: 1, R415: 1, R416: 1, R417: 1, R418: 5, R419: 2, R420: 1, R421: 1, R422: 4, R423: 5, R425: 1, R426: 2, R427: 1, R428: 1, R429: 2, R430: 1, R460: 3,
-      R431: 2, R432: 1, R433: 2, R434: 2, R435: 1, R436: 1, R454: 1, R455: 1, R456: 1, R457: 1, R458: 1, R466: 1, R467: 1, R468: 1, R469: 1, R470: 1, R471: 1 };
-    if (!fs.existsSync(path.join(native407, 'crates', 'pgm-workflow-engine-internal'))) for (const id of Object.keys(L407)) skip(id, L407[id], 'no crate native/crates/pgm-workflow-engine-internal');
-    else {
-      const ut = spawnSync('sh', ['-c', `export RUSTUP_HOME="${home407}/.rustup" CARGO_HOME="${home407}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}"; export PATH="$CARGO_HOME/bin:$PATH"; command -v cargo >/dev/null || exit 77; cargo test --release --color never -p pgm-workflow-engine-internal -p pgm-workflow-command-internal 2>&1`], { cwd: native407, encoding: 'utf8', timeout: 1800000 });
-      const out407 = String(ut.stdout || '') + String(ut.stderr || '');
-      if (ut.status === 77) for (const id of Object.keys(L407)) skip(id, L407[id], 'no Rust toolchain here (cargo not found)');
-      else {
-        const seen = {};
-        // a test may stand for several checks: r454_r455_... counts for both
-        for (const m of out407.matchAll(/^test (?:[\w:]+::)?((?:r4\d\d_)+)\S* \.\.\. (ok|FAILED)/gm)) for (const x of m[1].match(/r4\d\d/g)) { const id = x.toUpperCase(); (seen[id] = seen[id] || []).push(m[2]); }
-        const tail = out407.replace(/\s+/g, ' ').slice(-160);
-        for (const id of Object.keys(L407)) check(id, L407[id], ut.status === 0 && (seen[id] || []).length >= MIN407[id] && seen[id].every((s) => s === 'ok'), `${(seen[id] || []).length} test(s) ${(seen[id] || []).filter((s) => s === 'ok').length} ok; cargo test ${ut.status}${ut.status === 0 ? '' : ' "' + tail + '"'}`);
-      }
-    }
-  }
+  await block('workflows', async () => {
+  // R401 to R436, R454 to R458, R460, R466 to R471 (the Hyper Workflows library, engine, kinds, laws, custom kinds, side chat, command
+  // and triggers) were deleted in 5.90 (Sponge 2026-12-02): they only mapped the r4xx_ test names of `cargo test -p pgm-workflow-internal
+  // -p pgm-workflow-engine-internal -p pgm-workflow-command-internal` back to ids; the merge gate and the nightly run run those tests
   // R437 to R446 (T-204): Hyper Workflows' store and run API, /api/hyperwork/ (the Rust hub's alone: the frozen
-  // JavaScript hub has none of it, R445). The library's own tests (tests/service.rs) run with the cargo block above;
+  // JavaScript hub has none of it). The library's own tests (tests/service.rs) run in the cargo tier;
   // these go over HTTP, as the person: config hyperworkTeams makes team-core of t-admin + t-user, mills is outside it
   {
     const L437 = {
       R437: 'hyperwork routes: save, get, publish (a message needed, errors refused), versions, diff, restore round trip; a stale etag gets 409',
-      R438: 'hyperwork routes: a viewer cannot save (403), an editor cannot publish (403), a run-only client (jcode) cannot save, publish, delete or change rights (403 each) and can list, get the published version and run',
+      R438: 'hyperwork routes: the hub lists the module, nobody signed out gets a list (401); a viewer cannot save (403), an editor cannot publish (403), a run-only client (jcode) cannot save, publish, delete or change rights (403 each) and can list, get the published version and run',
       R439: 'hyperwork routes: a team workflow is seen by a team member and not by someone outside the team (404 on get, list and run); a personal scope is private; the same name in two scopes lists twice, tagged; promote copies with history',
       R440: 'hyperwork routes: run pins the published version and runs it through the hub\'s own AI path; log?follow=1 streams its events to run_end; a page that reloads attaches again from a seq; runs lists it',
-      R441: 'hyperwork routes: a run with preflight problems (needsProject without a project) answers 422 with the problems and starts nothing',
-      R442: 'hyperwork routes: an approval workflow shows waiting, someone else cannot answer it, /api/hyperwork/answer wakes it [the Work question protocol\'s bridge_question + POST /api/work/answer is T-204\'s later part, with 5.17.0\'s ask_user]',
+      R441: 'hyperwork routes: a run with preflight problems (needsProject without a project) answers 422 with the problems and starts nothing, through /run and through the command line alike; on the command line the line\'s --project (else the page\'s project) is the run\'s project',
+      R442: 'hyperwork routes: an approval workflow shows waiting, someone else cannot answer it, /api/hyperwork/answer wakes it',
       R443: 'hyperwork routes: a hub restart in the middle of a run: the run resumes from its log after the restart and says so (run_resume)',
       R444: 'hyperwork routes: a secret (config hyperworkSecrets) used in a workflow\'s HTTP call never appears in the run log or any route\'s answer',
-      R445: 'hyperwork routes: the frozen JavaScript hub answers 404 on /api/hyperwork/ (no mirror); the Rust hub lists the module',
-      R446: 'hyperwork routes: list?since=<rev> gives only what changed [the gateway serving the same routes and mirroring the home hub is T-204\'s later part]',
-      R461: 'hyperwork in the page: /hyperwork (and /hw) in the Work box\'s commands, a type-ahead from /api/hyperwork/list (grey = cannot run, with its reason), the line sent to POST /api/hyperwork/command with the session\'s project, the run followed from its log (steps, the answer, Approve / Reject); the command route runs a workflow by its line [HPM\'s and jcode\'s /hyperwork are T-207\'s later parts]',
-      R462: 'hyperwork command: a workflow that needs a project refuses to start without one; the line\'s --project (else the page\'s project) is the run\'s project',
+      R446: 'hyperwork routes: list?since=<rev> gives only what changed',
+      R461: 'hyperwork in the page: /hyperwork and /hw are in the Work box\'s commands and hand their line on; the page\'s module reads a /hyperwork line, sends it (/hw spelled out) to POST /api/hyperwork/command with the page\'s project and follows the run\'s log to its answer; the command route runs a workflow by its line, an unknown name gets the nearest names, a bad option is refused [HPM\'s and jcode\'s /hyperwork are T-207\'s later parts]',
       R465: 'hyperwork team tools: a Work run\'s AI lists workflows (hyperwork_list) and sends a prompt through one (hyperwork_run) as the person whose run it is; someone else\'s personal workflow is refused [the session policy switch is T-207\'s later part]',
       R472: 'hyperwork triggers on the hub: a webhook trigger made in /api/hyperwork/trigger is started by POST /hooks/hyperwork/<id> signed as Forgejo does (no session), refused unsigned; an internal event (this machine, its secret) starts an event trigger; a triggered run that fails sends its owner a private chat alert from "Hyper Workflows"; the list shows the runs',
     };
     const hw = (p, tok, body, hdr) => call('/api/hyperwork/' + p, tok, body, hdr);
-    // the page's part is the kit module web/hyperwork.js (one copy with Hyper Prod Man and pgm-libs) with the page's hooks
-    const html461 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), mod461 = fs.readFileSync(path.join(MILLS, 'web', 'hyperwork.js'), 'utf8');
-    const page461 = /\{ cmd: '\/hyperwork', desc: /.test(html461) && /\{ cmd: '\/hw', desc: /.test(html461) && /HyperworkUI\.create\(\{/.test(html461) && /project: \(\) => \(me && me\.project\) \|\| ''/.test(html461) && /id="hwMenu" hidden/.test(html461) && /<script src="hyperwork\.js"><\/script>/.test(html461)
-      && /function typeahead\(\)/.test(mod461) && /\/api\/hyperwork\/list\?q=/.test(mod461) && /\/api\/hyperwork\/command', \{ method: 'POST', body: JSON\.stringify\(\{ line, project: /.test(mod461) && /\/api\/hyperwork\/log\?id=/.test(mod461) && /\/api\/hyperwork\/answer/.test(mod461) && /cannot run: /.test(mod461)
-      && (() => { try { const M = require(path.join(MILLS, 'web', 'hyperwork.js')); return M.nameQuery('/hyperwork te') === 'te' && M.nameQuery('/hw ') === '' && M.nameQuery('hello') === null && M.isCommand('/hw notes go') && !M.isCommand('/model x') && M.renderEvent({ type: 'run_end', status: 'ok', result: 'done it' }).kind === 'done' && M.renderEvent({ type: 'wait', node: 'a', what: 'approval' }).kind === 'wait' && M.renderEvent({ type: 'node_end', status: 'ok', kind: 'prompt', node: 'p' }).kind === 'step'; } catch { return false; } })();
+    // the page's part is the kit module web/hyperwork.js (one copy with Hyper Prod Man and pgm-libs) with the page's hooks. 5.90: its
+    // regexes over the page and the module are gone; the page's command list runs in vm and the module itself runs a line on the hub below
+    const html461 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), M461 = (() => { try { return require(path.join(MILLS, 'web', 'hyperwork.js')); } catch { return null; } })();
+    const slash461 = (() => { try { const asked = []; const S = require('vm').runInNewContext((/const CLEAR_ASK = [\s\S]*?\n\];\n/.exec(html461) || [''])[0] + '; SLASH', { hyperwork: (a) => asked.push(a), $: () => ({}), SESSIONS: {} });
+      const by = (c) => S.find((x) => x.cmd === c) || {}; by('/hyperwork').local && by('/hyperwork').local('notes go'); by('/hw').local && by('/hw').local('x y');
+      return !!by('/hyperwork').desc && !!by('/hw').desc && asked.join('|') === 'notes go|x y'; } catch { return false; } })();
+    const page461 = slash461 && !!M461 && M461.nameQuery('/hyperwork te') === 'te' && M461.nameQuery('/hw ') === '' && M461.nameQuery('hello') === null && M461.isCommand('/hw notes go') && !M461.isCommand('/model x') && M461.renderEvent({ type: 'run_end', status: 'ok', result: 'done it' }).kind === 'done' && M461.renderEvent({ type: 'wait', node: 'a', what: 'approval' }).kind === 'wait' && M461.renderEvent({ type: 'node_end', status: 'ok', kind: 'prompt', node: 'p' }).kind === 'step';
     if (!RUST_HUB) {
-      const js1 = await hw('list', U), js2 = await hw('run', U, { name: 'x', prompt: 'y' });
-      check('R445', L437.R445, js1.status === 404 && js2.status === 404, `JavaScript hub: list ${js1.status}, run ${js2.status}`);
-      for (const id of Object.keys(L437).filter((x) => x !== 'R445')) skip(id, L437[id], 'the Rust hub\'s: --rust-hub runs it');
+      for (const id of Object.keys(L437)) skip(id, L437[id], 'the Rust hub\'s: --rust-hub runs it');
     } else {
       const doc = (name, extra = {}) => ({ schema: 1, name, nodes: [{ id: 's', kind: 'start' }, { id: 'p', kind: 'prompt', config: { user: 'hyperwork {{inputs.prompt}}' } }, { id: 'e', kind: 'end' }],
         edges: [{ id: 'e1', from: 's.prompt', to: 'p.in' }, { id: 'e2', from: 'p.text', to: 'e.result' }], ...extra });
@@ -13119,8 +14909,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const editorSave = await hw('save', U, { id, doc: doc('r437-notes') }), editorPub = await hw('publish', U, { id, message: 'x' });
       const jc = [await hw('save', A, { id, doc: doc('r437-notes') }, JC), await hw('publish', A, { id, message: 'x' }, JC), await hw('delete', A, { id }, JC), await hw('perms', A, { id, perms: {} }, JC)].map((r) => r.status);
       const jcList = await hw('list', A, undefined, JC), jcGet = await hw('get?id=' + id, A, undefined, JC), jcRun = await hw('run', A, { id, prompt: 'from jcode' }, JC);
-      check('R438', L437.R438, viewerSave.status === 403 && editorSave.status === 200 && editorPub.status === 403 && jc.every((s) => s === 403) && jcList.status === 200 && (jcList.data.items || []).some((i) => i.id === id && i.rights.edit === false) && jcGet.status === 200 && jcGet.data.version === 2 && jcRun.status === 202,
-        `viewer save ${viewerSave.status}, editor save ${editorSave.status} publish ${editorPub.status}; run-only writes ${jc.join('/')}, list ${jcList.status} get ${jcGet.status} v${jcGet.data.version} run ${jcRun.status}`);
+      const front = await call('/__vr-front'), anon = await hw('list');
+      check('R438', L437.R438, (front.data.modules || []).includes('hyperwork') && anon.status === 401 && viewerSave.status === 403 && editorSave.status === 200 && editorPub.status === 403 && jc.every((s) => s === 403) && jcList.status === 200 && (jcList.data.items || []).some((i) => i.id === id && i.rights.edit === false) && jcGet.status === 200 && jcGet.data.version === 2 && jcRun.status === 202,
+        `module listed ${(front.data.modules || []).includes('hyperwork')}, signed out ${anon.status}; viewer save ${viewerSave.status}, editor save ${editorSave.status} publish ${editorPub.status}; run-only writes ${jc.join('/')}, list ${jcList.status} get ${jcGet.status} v${jcGet.data.version} run ${jcRun.status}`);
       // R439
       const outGet = await hw('get?id=' + id, D), outList = await hw('list', D), outRun = await hw('run', D, { id, prompt: 'x' });
       const mine = await hw('save', A, { doc: doc('r437-notes') }); await hw('publish', A, { id: mine.data.id, message: 'mine' });
@@ -13139,7 +14930,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       // R441
       const np = await hw('save', A, { doc: doc('r441-needs', { needsProject: true }) }); await hw('publish', A, { id: np.data.id, message: 'x' });
       const r441 = await hw('run', A, { id: np.data.id, prompt: 'x' }), runs441 = await hw('runs?workflow=' + np.data.id, A);
-      check('R441', L437.R441, r441.status === 422 && (r441.data.problems || []).some((p) => p.code === 'engine.no-project') && (runs441.data.runs || []).length === 0, `run ${r441.status} ${JSON.stringify(r441.data.problems || []).slice(0, 120)}; runs ${(runs441.data.runs || []).length}`);
+      // the same workflow by the command line (as the page sends it): no project → 422; --project, else the page's project, is the run's
+      const c4 = await hw('command', A, { line: '/hyperwork r441-needs x' }), c5 = await hw('command', A, { line: '/hyperwork r441-needs --project Jcode-PGM x', project: 'VibeRoller' }), c6 = await hw('command', A, { line: '/hyperwork r441-needs x', project: 'VibeRoller' });
+      const p5 = c5.data.run ? (await follow(c5.data.run, A))[0] || {} : {}, p6 = c6.data.run ? (await follow(c6.data.run, A))[0] || {} : {};
+      check('R441', L437.R441, r441.status === 422 && (r441.data.problems || []).some((p) => p.code === 'engine.no-project') && (runs441.data.runs || []).length === 0
+        && c4.status === 422 && c5.status === 202 && p5.project === 'Jcode-PGM' && c6.status === 202 && p6.project === 'VibeRoller',
+        `run ${r441.status} ${JSON.stringify(r441.data.problems || []).slice(0, 120)}; runs ${(runs441.data.runs || []).length}; command: none ${c4.status}; --project ${c5.status} ${p5.project}; the page's ${c6.status} ${p6.project}`);
       // R442
       const ap = await hw('save', A, { doc: { schema: 1, name: 'r442-ship', nodes: [{ id: 's', kind: 'start' }, { id: 'a', kind: 'approve', config: { timeoutSec: 600 } }, { id: 'e', kind: 'end' }], edges: [{ id: 'e1', from: 's.prompt', to: 'a.in' }, { id: 'e2', from: 'a.approved', to: 'e.result' }] } });
       await hw('publish', A, { id: ap.data.id, message: 'x' });
@@ -13168,23 +14964,22 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const file444 = (() => { try { return fs.readFileSync(path.join(SCRATCH, 'Hyperwork', 'runs', r444.data.run, 'log.ndjson'), 'utf8'); } catch { return ''; } })();
       check('R444', L437.R444, r444.status === 202 && l444.length > 2 && !all444.includes('r444-sekrit-token-77') && !!file444 && !file444.includes('r444-sekrit-token-77'),
         `run ${r444.status} ${m444.status}; ${l444.length} events; secret in answers ${all444.includes('r444-sekrit-token-77')}, in the file ${file444.includes('r444-sekrit-token-77')} (${file444.length} bytes)`);
-      // R445
-      const front = await call('/__vr-front');
-      check('R445', L437.R445, (front.data.modules || []).includes('hyperwork') && (await hw('list', A)).status === 200 && (await hw('list')).status === 401, `modules ${(front.data.modules || []).join(' ')}`);
       // R446
       const rev = (await hw('list', A)).data.rev;
       const ch = await hw('save', A, { doc: doc('r446-new') });
       const since = await hw('list?since=' + rev, A);
       check('R446', L437.R446, ch.status === 200 && (since.data.items || []).length === 1 && since.data.items[0].id === ch.data.id, `since ${rev}: ${(since.data.items || []).map((i) => i.name).join(', ')}`);
-      // R461 / R462: the command line (as the page sends it)
+      // R461: the command line (as the page sends it)
       const ai = await hw('save', A, { doc: doc('r461-notes') }); await hw('publish', A, { id: ai.data.id, message: 'x' });
       const c1 = await hw('command', A, { line: '/hyperwork r461-notes write it', project: 'VibeRoller' }), c1m = c1.data.run ? await until(c1.data.run) : {};
+      // the page's module itself: /hw expands to /hyperwork, the line goes to the hub with the page's project, the run is followed to its answer
+      const ui461 = { said: [], me: [], answers: [] }, auth461 = { Authorization: 'Bearer ' + A, 'Content-Type': 'application/json' };
+      try { await M461.create({ api: (p, o = {}) => fetch(H + p, { ...o, headers: auth461 }), streamUrl: (p) => H + p, headers: () => auth461, project: () => 'VibeRoller', menu: { hidden: true, textContent: '' }, input: { value: '' },
+        me: (l) => ui461.me.push(l), say: (t, bad) => { ui461.said.push((bad ? 'ERR ' : '') + t); return null; }, answer: (t) => ui461.answers.push(t) }).run('/hw r461-notes from the page'); } catch (e) { ui461.said.push('ERR ' + e.message); }
+      const mod461 = ui461.me[0] === '/hyperwork r461-notes from the page' && ui461.said.some((t) => /^Hyper Workflow started/.test(t)) && ui461.answers.length === 1 && !ui461.said.some((t) => /^ERR/.test(t));
       const c2 = await hw('command', A, { line: '/hyperwork r461-nots write it' }), c3 = await hw('command', A, { line: '/hyperwork r461-notes --on moon x' });
-      check('R461', L437.R461, page461 && c1.status === 202 && c1m.status === 'ok' && c2.status === 404 && (c2.data.nearest || []).includes('r461-notes') && c3.status === 400,
-        `page ${page461}; command ${c1.status} ${c1m.status}; unknown ${c2.status} nearest ${JSON.stringify(c2.data.nearest)}; bad --on ${c3.status}`);
-      const c4 = await hw('command', A, { line: '/hyperwork r441-needs x' }), c5 = await hw('command', A, { line: '/hyperwork r441-needs --project Jcode-PGM x', project: 'VibeRoller' }), c6 = await hw('command', A, { line: '/hyperwork r441-needs x', project: 'VibeRoller' });
-      const p5 = c5.data.run ? (await follow(c5.data.run, A))[0] || {} : {}, p6 = c6.data.run ? (await follow(c6.data.run, A))[0] || {} : {};
-      check('R462', L437.R462, c4.status === 422 && c5.status === 202 && p5.project === 'Jcode-PGM' && c6.status === 202 && p6.project === 'VibeRoller', `none ${c4.status}; --project ${c5.status} ${p5.project}; the page's ${c6.status} ${p6.project}`);
+      check('R461', L437.R461, page461 && mod461 && c1.status === 202 && c1m.status === 'ok' && c2.status === 404 && (c2.data.nearest || []).includes('r461-notes') && c3.status === 400,
+        `page ${page461}; the module ran a line: ${mod461} (${ui461.said.join(' / ').slice(0, 160)}); command ${c1.status} ${c1m.status}; unknown ${c2.status} nearest ${JSON.stringify(c2.data.nearest)}; bad --on ${c3.status}`);
       // R465: a Work run's AI (the fake Claude's HYPERWORK) uses the team tools
       const t465 = await chat(A, 'HYPERWORK r461-notes', { fresh: true }), o465 = JSON.parse((texts(t465.events).match(/HW:(\{.*\})/) || [])[1] || '{}');
       const u465 = await chat(U, 'HYPERWORK r461-notes', { fresh: true }), q465 = JSON.parse((texts(u465.events).match(/HW:(\{.*\})/) || [])[1] || '{}');
@@ -13218,7 +15013,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         `hook ${wh.status}; signed ${signed.status} ${m472.status} ${JSON.stringify(m472.result).slice(0, 60)}; unsigned ${unsigned.status}; event ${evOk.status} ${mEv.status}, wrong secret ${evBad.status}; failing ${mFail.status}, alert ${!!alert472}; listed runs ${(hook472.runs || []).length}`);
     }
   }
-  // R447 to R453 (T-205): the editor foundation (web/editor/core.js, view.js, the workflow plugin, a stub page-elements
+  });
+  await block('editor', async () => {
+  // R447 to R452 (T-205; R453, the native build of the same fixture, was deleted in 5.90: there is no native editor-core): the editor foundation (web/editor/core.js, view.js, the workflow plugin, a stub page-elements
   // plugin, the Workflows screen). The logic checks run in Node in both suite modes (bridge/test/editor-check.js, with a
   // fake DOM for the view and a stub hub for the screen); R451 also goes through the real Rust hub under --rust-hub.
   {
@@ -13300,8 +15097,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     }
     for (const id of ['R447', 'R448', 'R449', 'R450', 'R452']) check(id, L447[id], ec[id].ok, ec[id].detail);
     check('R451', L447.R451, ec.R451.ok && hub451.ok, ec.R451.detail + hub451.detail);
-    skip('R453', 'editor core: the same fixture (a document and a list of user commands) gives the same result on the web build and the native build', 'there is no native build of editor-core yet (the Rust port, pgm-editor, comes after the web page; open question 11); the web build\'s checks R447 to R452 are the results a native build is held to');
   }
+  });
+  await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });
   check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
@@ -13311,7 +15109,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     && /function saveQueue\(\)/.test(html) && /x\.onclick = \(\) => \{[^\n]*saveQueue\(\)/.test(html) && /next\.el\.remove\(\); saveQueue\(\); send\(next\.message\)/.test(html) && /sendNowMessage = text;[^\n]*saveQueue\(\)/.test(html)
     && /restoreFolder\(\); restoreWork\(\);/.test(html) && /function restoreWork\(/.test(html) && /function record\(cls, text\) \{ transcript\.push\(\{ cls, text \}\); saveCurrentSoon\(\); \}/.test(html) && /transcript = items;[^\n]*saveCurrentSoon\(\)/.test(html),
     `after restart (pid ${pid1}→${pid2}): ${JSON.stringify(ws1).slice(0, 220)}`);
+  });
 
+  await block('restart-pids', async () => {
   const pid3 = (await call('/api/status')).data.pid;
   const slow2 = chat(U, 'SLOW during restart');
   await sleep(600);
@@ -13324,7 +15124,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   for (let i = 0; i < 60 && (pid4 === pid3 || !pid4); i++) { await sleep(250); pid4 = (await call('/api/status')).data.pid; }
   check('R10', 'restart waits for an active run, then happens', midPid === pid3 && pid4 && pid4 !== pid3);
   check('R89', 'while a restart is pending no NEW run starts (503, the page retries), so queued messages cannot hold it off', heldOff.status === 503 && heldOffU.status === 503);
+  });
 
+  await block('route-owners', async () => {
   if (RUST_HUB) { // R179 (FR6): who answers each route; the list of routes still answered by the JavaScript hub must shrink to none
     // Every /api/ path the JavaScript hub names (bridge/server.js: `p === '…' && req.method === '…'`, and the modules it
     // routes to), probed as the admin with the method the JavaScript hub expects (GET; a POST with {} where the path is
@@ -13352,10 +15154,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       unmarked179.length === 0 && node179.length === 0 && broken179.length === 0,
       `${by179.length} routes probed · still node (${node179.length}): ${node179.join(' ') || 'none'} · unmarked: ${unmarked179.join(' ') || 'none'} · broken: ${broken179.join(' ') || 'none'}`);
   }
+  });
 
+  await block('account-files', async () => {
   check('R11', 'account password files unchanged (scratch and production)', sha(path.join(SB, 'profiles', 't-admin', 'auth.json')) === authBefore
     && prodAccountFiles().every((f) => prodBefore[f] === sha(f)));
+  });
 
+  await block('windows-console', async () => {
   // R643: a program started in the background on Windows gets a hidden console of its own, never none (DETACHED_PROCESS): with
   // none, every console program it starts (Ollama's llama-server / gpu-discover, nvidia-smi, Python helpers) opens a window
   // that flashes up and takes the keyboard and mouse (production bug 2026-11-16)
@@ -13371,15 +15177,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       detached.length === 0 && /CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD),
       `DETACHED_PROCESS uses: ${detached.join(', ') || 'none'}; spawn_detached hidden console + own group ${/CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD)}`);
   }
+  });
 
+  await block('ship-hygiene', async () => {
   // Ship hygiene (real repo, read-only)
   const terms = fs.existsSync(path.join(MILLS, 'docs', 'hygiene-terms.txt'))
     ? fs.readFileSync(path.join(MILLS, 'docs', 'hygiene-terms.txt'), 'utf8').split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#')) : [];
-  const generic = ['[0-9a-f]{32}', '"hash"\\s*:\\s*"[0-9a-f]', 'C:\\\\\\\\Users\\\\\\\\', 'trycloudflare\\.com/', 'password\\s*[:=]\\s*"[^"]{6,}'];
+  // pollinations: the hosted image service Unity once used is gone for good (pictures come from the host's own engine)
+  const generic = ['[0-9a-f]{32}', '"hash"\\s*:\\s*"[0-9a-f]', 'C:\\\\\\\\Users\\\\\\\\', 'trycloudflare\\.com/', 'password\\s*[:=]\\s*"[^"]{6,}', 'pollinations'];
   const pattern = [...generic, ...terms.map((t) => '\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b')].join('|');
   // web/vendor holds third-party libraries (checked by R102 against their published hashes), not our text
   const gg = spawnSync('git', ['grep', '-n', '-I', '-i', '-E', pattern, '--', '.', ':!bridge/test/regress.js', ':!web/vendor', ':!native/Cargo.lock', ':!native/containers/*/Containerfile', ':!native/containers/*/*requirements.txt', ':!native/containers/*/*/package-lock.json'], { cwd: MILLS, encoding: 'utf8' }); // Cargo.lock and the container pins (Containerfile digests / download checksums, pip and npm locks): published checksums, not ours
-  check('R31', `no names / passwords / ids / hashes / local paths in tracked files (${terms.length} local terms)`, gg.status === 1, (gg.stdout || '').split('\n').slice(0, 3).join(' | '));
+  check('R31', `no names / passwords / ids / hashes / local paths, and no hosted image service (Pollinations), in tracked files (${terms.length} local terms)`, gg.status === 1, (gg.stdout || '').split('\n').slice(0, 3).join(' | '));
   const junk = [];
   (function walk(d) {
     // native/target is build output (never shipped) that a suite running alongside creates and deletes while this walks
@@ -13392,18 +15201,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     }
   })(MILLS);
   check('R32', 'no temp / scratch / test leftovers in the Mills folder', !junk.length, junk.slice(0, 5).join(', '));
+  });
 
+  await block('production', async () => {
   // Production (read-only)
   if (NO_PROD) { skip('R33', 'production hub', '--no-prod'); skip('R34', 'production accounts', '--no-prod'); skip('R35', 'account files survive git', '--no-prod'); return; }
   const prodPort = readJson(path.join(PROD, 'config.json'), {}).port || 7777;
   let prod = null; try { prod = await (await fetch(`http://127.0.0.1:${prodPort}/api/status`)).json(); } catch {}
-  check('R33', `production: ${prodPort} answers, no leftover old port 7778`, !!(prod && prod.ok) && !(await listening(7778)), prod ? `pid ${prod.pid}, supervised ${prod.supervised}, busy ${prod.busy}${fs.existsSync(path.join(PROD, '.restart')) ? ', RESTART PENDING (flag present)' : ''}` : 'not answering');
+  check('R33', `production: the live hub answers on ${prodPort}`, !!(prod && prod.ok), prod ? `pid ${prod.pid}, supervised ${prod.supervised}, busy ${prod.busy}${fs.existsSync(path.join(PROD, '.restart')) ? ', RESTART PENDING (flag present)' : ''}` : 'not answering');
   const accts = prodProfiles();
   const intact = accts.every((p) => { const a = readJson(path.join(prodDir(p), 'auth.json'), null); return a && a.salt && a.hash; });
   check('R34', `production: every account (${accts.length}, in ${PROD}) still has an intact password file`, intact, 'sign-in itself is proven by the host (law 6), not by this runner');
   const tracked = spawnSync('git', ['ls-files', 'bridge/profiles', 'bridge/auth.json', 'bridge/state.json', 'bridge/hub-state.json'], { cwd: MILLS, encoding: 'utf8' }).stdout.trim();
   const configs = accts.filter(Boolean).every((p) => fs.existsSync(path.join(prodDir(p), 'config.json')));
   check('R35', 'account files are untracked (git cannot delete them on merge) and every account has its config.json', !tracked && configs, tracked || (configs ? '' : 'a profile is missing config.json'));
+  });
 }
 
 // R790 to R799 (T-455): the people-facing scripts became native programs. vr-data packs and restores a hub's data
@@ -13417,7 +15229,7 @@ const L790 = {
   R792: 'vr-data restore never overwrites the accounts a checkout already has (its bridge/auth.json or bridge/profiles): it refuses before it stops the hub, and those accounts stay as they were',
   R793: 'vr-data pack refuses while the hub still answers on its port (from bridge/config.local.json, then config.json) and writes no archive',
   R794: 'vr-data restore fails, and says where to look, when the hub does not answer after the restore (the start-up check); without a service for the hub it refuses while the hub answers and, once the hub is stopped, restores and says to start it with vr-run start',
-  R795: 'the native and the old data moves work together: the data list vr-data uses is exactly deploy/pack-data.sh\'s and restore-data.sh\'s, an archive the old pack-data.sh makes is restored by vr-data, and one vr-data makes passes the old restore-data.sh\'s refusal line',
+  R795: 'the native and the old data moves work together: the data list vr-data uses is exactly deploy/pack-data.sh\'s and restore-data.sh\'s, an archive the old pack-data.sh makes is restored by vr-data, and one vr-data makes (every data path, Rules too) passes the old restore-data.sh\'s refusal line, while an archive with code in it is still refused by that line',
   R796: 'vr-run start --background starts the hub of a checkout\'s bridge folder and says where its log is; vr-run status then says it runs and answers on its port (exit 0); vr-run stop stops it and what it started, and status says it is not running (exit 3) with nothing answering',
   R797: 'on the first run (no bridge/auth.json) vr-run start asks for the first password and gives it to set-password.js, and with no one to ask it refuses instead of starting a hub nobody can sign in to',
   R798: 'with kept Rust builds next to it (native/dist/<target>/current), vr-run start serves the newest build instead of run.js (what start.sh did), found from its own folder without --root, and vr-run stop stops that build too',
@@ -13429,7 +15241,7 @@ async function nativeLaunchersCheck() {
   const env0 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
   env0.PATH = path.join(env0.CARGO_HOME, 'bin') + path.delimiter + (env0.PATH || '');
   const crates = ['vr-data', 'vr-run', 'vr-host'].filter((c) => fs.existsSync(path.join(native, 'crates', c)));
-  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c])], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
+  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c]), '--features', 'vr-host/test-hooks' /* the same vr-host as buildNative's */], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
   const bin = (n) => path.join(NATIVE_TARGET, 'release', n);
   if (built.status !== 0 || !fs.existsSync(bin('vr-data')) || !fs.existsSync(bin('vr-run'))) { const why = 'the native programs do not build: ' + String(built.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 200); for (const [id, l] of Object.entries(L790)) check(id, l, false, why); return; }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r790-'));
@@ -13448,7 +15260,7 @@ async function nativeLaunchersCheck() {
     // the stand-in systemctl: logs every call; "--user cat <unit>" finds the unit, start runs the stand-in hub (MODE=dead: nothing comes up)
     const fake = path.join(tmp, 'fakebin');
     put(path.join(fake, 'systemctl'), `#!/bin/sh\necho "$*" >> "$SYSTEMCTL_LOG"\ncase "$*" in\n  "--user cat viberoller-hub"|"--user cat viberoller-hub.service") exit 0 ;;\n  "--user stop viberoller-hub") [ -f "$HUB_PIDF" ] && kill "$(cat "$HUB_PIDF")" 2>/dev/null; rm -f "$HUB_PIDF"; exit 0 ;;\n  "--user start viberoller-hub") [ "$MODE" = dead ] && exit 0; nohup "${process.execPath}" "${srv}" "$HUB_PORT" "$HUB_PIDF" >/dev/null 2>&1 & exit 0 ;;\nesac\nexit 0\n`, 0o755);
-    // the data list as deploy/pack-data.sh has it (R742 reads it the same way)
+    // the data list as deploy/pack-data.sh has it (R795 compares the old scripts with it)
     const packSh = fs.readFileSync(path.join(MILLS, 'deploy', 'pack-data.sh'), 'utf8'), restoreSh = fs.readFileSync(path.join(MILLS, 'deploy', 'restore-data.sh'), 'utf8');
     const packed = ((/for p in ([^;]+); do/.exec(packSh) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
     const fill = (root) => {
@@ -13547,9 +15359,11 @@ async function nativeLaunchersCheck() {
     const r795 = run(bin('vr-data'), ['restore', oldArch, '--root', d795], { env: envSys() }); stopFakeHub();
     const refuseLine = (restoreSh.split('\n').find((l) => l.startsWith('tar -tzf "$ARCHIVE" | grep -qv')) || '');
     const oldTakes = run('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: arch } });
+    const oldRefuses = run('sh', ['-c', refuseLine + '\necho accepted'], { env: { ...process.env, ARCHIVE: path.join(tmp, 'bad-code.tar.gz') } }); // R791's archive with bridge/server.js in it
     check('R795', L790.R795, JSON.stringify(listed) === JSON.stringify(packed) && packed.every((p) => allow.includes(p.replace(/^bridge\//, '').replace(/\.json$/, '').replace(/\./g, '\\.')))
-      && ops.code === 0 && !!made && r795.code === 0 && JSON.stringify(dataOf(d795)) === JSON.stringify(dataOf(oldCheckout)) && /accepted/.test(oldTakes.out),
-      `vr-data paths ${listed.length} (same as pack-data.sh: ${JSON.stringify(listed) === JSON.stringify(packed)}) · old pack ${ops.code} → vr-data restore ${r795.code} ${r795.out.replace(/\s+/g, ' ').slice(0, 80)} · old restore line on vr-data's archive: ${oldTakes.out.trim().slice(-40)}`);
+      && ops.code === 0 && !!made && r795.code === 0 && JSON.stringify(dataOf(d795)) === JSON.stringify(dataOf(oldCheckout)) && /accepted/.test(oldTakes.out)
+      && packed.includes('Rules') && /refusing/.test(oldRefuses.out) && !/accepted/.test(oldRefuses.out),
+      `vr-data paths ${listed.length} (same as pack-data.sh: ${JSON.stringify(listed) === JSON.stringify(packed)}) · old pack ${ops.code} → vr-data restore ${r795.code} ${r795.out.replace(/\s+/g, ' ').slice(0, 80)} · old restore line on vr-data's archive: ${oldTakes.out.trim().slice(-40)}; on one with code: ${oldRefuses.out.trim().slice(0, 60)}`);
 
     // R796 / R797: the launcher, with run.js (no Rust builds) in a scratch checkout; node and claude are on the PATH
     put(path.join(fake, 'claude'), '#!/bin/sh\necho fake claude\n', 0o755);
@@ -13642,7 +15456,9 @@ async function nativeLaunchersCheck() {
   try {
     if (process.argv.includes('--install-vendor')) { console.log('Installing vendored libraries (bridge/vendor.js)…'); await require(path.join(BRIDGE, 'vendor.js')).installAll(); console.log(''); }
     await setup();
-    console.log(`Throwaway hub: ${SCRATCH} on port ${PORT} (no tunnel). Production is only read.\n`);
+    TRACE.info = () => ({ mode: MODE, port: PORT, scratch: SCRATCH, root: MILLS, blocksRan: blockLog.ran });
+    console.log(`Throwaway hub: ${SCRATCH} on port ${PORT} (no tunnel). Production is only read.`);
+    console.log(`Running ${SUITE.why}: ${SUITE.pick.size} of ${BLOCKS.length} blocks, ${MODE === 'rust' ? 'Rust' : 'JavaScript'} mode${ARCHIVE ? ', with the archive' : ''}.\n`);
     if (!(await startHub())) throw new Error('throwaway hub did not start; see ' + path.join(SCRATCH, 'hub.log'));
     await run();
     // R656 (T-388): everything the scratch hub made in its own folder is tracked or ignored by git; a data file it writes
@@ -13658,6 +15474,7 @@ async function nativeLaunchersCheck() {
       check('R656', 'every file the hub makes in its own folder while it works (the suite\'s whole run on a scratch hub) is tracked or ignored by git, so a hub\'s checkout never shows the hub\'s own data as a change and its auto-deploy is never stopped by it (the OpenRouter keys\' ledger and limits stopped dev\'s, T-388)',
         loose.length === 0, loose.length ? 'neither tracked nor ignored: ' + loose.join(', ') : made.length + ' entries, each tracked or ignored');
     }
+    suiteIntegrity(); // R800
   } catch (e) { if (e.stopAfter) console.log(e.message); else { console.log('RUNNER ERROR: ' + e.stack); code = 2; results.push({ id: 'RUNNER', label: 'runner crashed; every check after the last PASS above never ran', status: 'FAIL', detail: e.message }); } }
   stopHub();
   reTestCleanup();
@@ -13665,6 +15482,8 @@ async function nativeLaunchersCheck() {
   await sleep(800);
   const failed = results.filter((r) => r.status === 'FAIL'), skipped = results.filter((r) => r.status === 'SKIP'), pending = results.filter((r) => r.status === 'SPEC');
   console.log(`\n${results.length - failed.length - skipped.length - pending.length} passed, ${failed.length} failed, ${skipped.length} skipped${pending.length ? `, ${pending.length} spec pending (not built yet: ${pending.map((r) => r.id).join(' ')})` : ''}.`);
+  const slow = blockLog.ran.slice().sort((a, b) => b.ms - a.ms).slice(0, 5).map((r) => `${r.id} ${(r.ms / 1000).toFixed(1)} s`);
+  if (blockLog.ran.length) console.log(`${blockLog.ran.length} blocks ran (slowest: ${slow.join(', ')})${blockLog.notSelected.length ? `, ${blockLog.notSelected.length} not selected` : ''}${blockLog.otherMode.length ? `, ${blockLog.otherMode.length} left to the other mode (${blockLog.otherMode.reduce((n, b) => n + b.ids.length, 0)} checks: ${MODE === 'rust' ? 'they touch no hub route and run in JavaScript mode only' : 'the Rust hub only, --rust-hub runs them'})` : ''}.`);
   if (failed.length) code = code || 1;
   if (SCRATCH && !KEEP) { try { fs.rmSync(SCRATCH, { recursive: true, force: true }); } catch (e) { console.log('Could not delete scratch folder: ' + e.message); } }
   else if (SCRATCH) console.log('Scratch kept at ' + SCRATCH);

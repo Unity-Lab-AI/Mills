@@ -31,6 +31,8 @@ Building and testing:
   linker for Windows builds.
 - `sh build.sh check` checks both targets; `cargo build --release` (Linux), `cargo build --release --target
   x86_64-pc-windows-gnu` (Windows).
-- `cargo test --workspace --exclude vr-desktop`. The regression suite (`node bridge/test/regress.js`, also with
-  `--rust-hub`) decides what ships.
+- `cargo test --workspace --exclude vr-desktop`. Unit tests live here and only here: the regression suite
+  (`node bridge/test/regress.js`, also with `--rust-hub`) drives the programs, never re-runs these. The merge gate
+  (`node bridge/test/gate.js`) runs `cargo test` for the crates a change touched and every crate that depends on them;
+  the go-live gate and the nightly run every crate (bridge/test/README.md).
 - Build output (`native/target/`) is never committed.

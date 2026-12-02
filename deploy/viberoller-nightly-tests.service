@@ -1,0 +1,14 @@
+# VibeRoller's nightly full test run (one run; the timer below starts it at 03:17). Install with the path filled in:
+#   sed "s#__BASE__#$BASE#g" deploy/viberoller-nightly-tests.service > ~/.config/systemd/user/viberoller-nightly-tests.service
+#   cp deploy/viberoller-nightly-tests.timer ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user enable --now viberoller-nightly-tests.timer
+# (docs/deploy.md, "The nightly tests"). Logs: __BASE__/nightly-tests/; the summary goes to the team chat.
+[Unit]
+Description=VibeRoller: the full regression suite (both modes) and cargo test on develop
+
+[Service]
+Type=oneshot
+Environment=PATH=__BASE__/node/current/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh __BASE__/app/deploy/nightly-tests.sh __BASE__/app
+Nice=10
+TimeoutStartSec=3h

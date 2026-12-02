@@ -4,7 +4,7 @@ kind: operations
 title: "VibeRoller - Runbooks"
 project: VibeRoller
 status: draft
-source: [deploy/autodeploy.sh, deploy/trial.sh, bridge/worktree.js, native/crates/pgm-collab-internal/src/worktree.rs, bridge/ai-node.js, bridge/ai-node.example.json, native/crates/pgm-ai-internal/src/ai_hosts.rs, native/crates/pgm-ai-internal/src/host/folder.rs, native/crates/vr-host/src/main.rs, native/crates/vr-host/src/control.rs, native/crates/vr-run/src/main.rs, LAWS.md, CHANGELOG.md]
+source: [deploy/autodeploy.sh, deploy/trial.sh, deploy/nightly-tests.sh, bridge/test/gate.js, bridge/worktree.js, native/crates/pgm-collab-internal/src/worktree.rs, bridge/ai-node.js, bridge/ai-node.example.json, native/crates/pgm-ai-internal/src/ai_hosts.rs, native/crates/pgm-ai-internal/src/host/folder.rs, native/crates/vr-host/src/main.rs, native/crates/vr-host/src/control.rs, native/crates/vr-run/src/main.rs, LAWS.md, CHANGELOG.md]
 commit: a5dc002
 owner: sponge
 tags: [type/doc, project/viberoller, kind/operations]
@@ -70,13 +70,15 @@ Other lines in `autodeploy.log` that stop a deploy without a rollback:
 
 1. Do not undo the rollback by hand. The live checkout is back on the last good commit, and the bad commit stays out
    until the branch moves on (`deploy-state/bad`).
-2. Reproduce the failure off the live hub. In your own worktree, run the suite in both modes:
-   `node bridge/test/regress.js --no-prod` and `node bridge/test/regress.js --no-prod --rust-hub`. For a native change,
-   also `sh native/build.sh test` (cargo tests). You can also try a staged build exactly as the auto-deploy does:
-   `sh deploy/trial.sh <path to vr-hub> <checkout>`.
+2. Reproduce the failure off the live hub. In your own worktree, run the checks the bad commit reaches:
+   `node bridge/test/regress.js --no-prod --affected <bad commit>` (and with `--rust-hub`), or the whole suite in both
+   modes (`node bridge/test/gate.js --full`, which also runs `cargo test` for every crate). One check alone:
+   `--only R123`. You can also try a staged build exactly as the auto-deploy does:
+   `sh deploy/trial.sh <path to vr-hub> <checkout>`. How the suite is built: `bridge/test/README.md`.
 3. Per the testing law in `LAWS.md`, add a check that fails on the bug first, then fix it.
-4. Bump the version and add the CHANGELOG section (versioning law), commit, and merge into `develop`
-   (`node bridge/worktree.js merge <username>`).
+4. Bump the version and add the CHANGELOG section (versioning law), commit, pass the merge gate
+   (`node bridge/test/gate.js`: the affected checks in both modes and `cargo test` for the changed crates), and merge
+   into `develop` (`node bridge/worktree.js merge <username>`).
 5. Wait for the dev hub to verify the new commit (`node bridge/worktree.js dev`), then go live again (runbook d).
 
 If the hub does not answer at all after the rollback, look at the hub unit first:
@@ -252,11 +254,14 @@ what each auto-deploy does.
 The laws in `LAWS.md` ("Finish the whole job ...", "Dev hub law", "Nothing breaks, and nothing is lost") require:
 
 1. The whole job is done and committed. Nothing goes live while any part of it is still being built.
-2. The regression suite reports 0 failed in both modes on the final tree:
-   `node bridge/test/regress.js --no-prod` and `node bridge/test/regress.js --no-prod --rust-hub`.
-3. The cargo tests pass: `sh native/build.sh test` (runs `cargo test --workspace`).
-4. The JavaScript fallback still boots: `node bridge/test/js-fallback.js` (R192). Two good Rust builds are kept
-   (`native/dist/<target>/good`).
+2. The whole regression suite reports 0 failed in both modes on the final tree, and the cargo tests pass:
+   `node bridge/test/gate.js --full` (both modes at once, then `cargo test` for every crate). This is the full suite,
+   not `--affected`: the merge gate before each merge into develop runs only what a change reaches, the go-live runs
+   everything. `bridge/worktree.js live` does not run it for you.
+3. Last night's run on develop was green: the team chat's "Nightly tests on develop …" line, or
+   `/srv/apps/VibeRoller/nightly-tests/last.json` on the server. If it was red, fix that first.
+4. The JavaScript fallback still boots: R192 (in the smoke tier and in the full run; by hand
+   `node bridge/test/js-fallback.js`). Two good Rust builds are kept (`native/dist/<target>/good`).
 5. Ask whether an AI host that has not updated still connects, keeps its session and answers (R154).
 6. The version is bumped and the CHANGELOG has its section.
 

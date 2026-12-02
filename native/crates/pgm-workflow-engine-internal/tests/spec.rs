@@ -1,5 +1,5 @@
 //! The engine's spec checks (plans/hyper-workflows.md section 16, T-200: R407 to R417), all with the fake host and no
-//! network. bridge/test/regress.js runs this file and maps the test names (`r407_...`) back to the checks.
+//! network. They run in this crate's `cargo test` only (bridge/test/regress.js no longer re-runs them, 5.90).
 use pgm_workflow_engine_internal::fake::{fake_engine, FakeHost, Reply};
 use pgm_workflow_engine_internal::model::{doc, Document};
 use pgm_workflow_engine_internal::{Cancel, Engine, RunInput, RunOptions, RunReport, WorkflowHost};

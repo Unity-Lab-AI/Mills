@@ -1,5 +1,5 @@
 //! Triggers (T-186: timers T-211, webhooks and events T-212, standing workflows T-213) with a clock of the test's own
-//! (`Service::tick_at`) and the fake host. Checks R466 to R471 (bridge/test/regress.js maps the test names).
+//! (`Service::tick_at`) and the fake host: R466 to R471, in this crate's `cargo test` only.
 use pgm_workflow_engine_internal::fake::{FakeHost, Reply};
 use pgm_workflow_engine_internal::service::{Answer, Caller, Directory, Service};
 use pgm_workflow_engine_internal::{Engine, WorkflowHost};

@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[features]
+# test-only hooks (the regression suite's build turns this on; release builds never do: native/build.sh, keep-builds)
+test-hooks = ["pgm-ai-internal/test-hooks", "pgm-net-internal/test-hooks"]
+
 [dependencies]
 base64 = "0.23.1"
 bytes = "1.12.1"

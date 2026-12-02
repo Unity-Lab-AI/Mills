@@ -1,5 +1,6 @@
 //! The done-when checks of T-199 (spec section 16): R401 to R406. Test names start with the check's id
-//! (`r401_...`), which is how bridge/test/regress.js maps `cargo test` output back to the checks.
+//! (`r401_...`). They run in this crate's `cargo test` only (the merge gate and the nightly run it; the suite no longer
+//! re-runs them, 5.90).
 use pgm_workflow_internal::*;
 use serde_json::{json, Value};
 

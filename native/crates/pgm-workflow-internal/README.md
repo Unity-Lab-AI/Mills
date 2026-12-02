@@ -95,4 +95,5 @@ Other choices made on the way, also provisional:
 
 `cargo test -p pgm-workflow-internal`. `tests/spec.rs` holds the checks R401 to R406 (`r401_...` ... `r406_...`) over
 `tests/fixtures/release-notes.json` (spec section 13's example, canonical, with its loop fixed and unknown fields
-added); bridge/test/regress.js runs them once and maps the test names to the checks.
+added); they run in this crate's `cargo test` only (the merge gate runs it when the crate or a crate it uses changes,
+the nightly every night; bridge/test/regress.js no longer re-runs them, 5.90).

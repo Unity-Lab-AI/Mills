@@ -235,3 +235,11 @@ async fn the_state_folder_is_never_reachable_even_unrestricted() {
         assert!(!ok(&r), "{tool}: {r}");
     }
 }
+
+/// VR_MACHINE_ALLOW_ROOT (the suite's linked machines as root) works only in a `test-hooks` build: without the feature (a
+/// release build) root is always refused.
+#[test]
+fn a_release_build_never_lets_the_shell_run_as_root() {
+    assert!(root_refused(true, None) && !root_refused(false, Some("1")) && !root_refused(false, None));
+    assert_eq!(root_refused(true, Some("1")), !cfg!(feature = "test-hooks"));
+}

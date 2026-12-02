@@ -217,13 +217,16 @@ mod win {
     }
 }
 
-/// A stand-in that only notes what it was asked (tests).
+/// A stand-in that only notes what it was asked (tests; never in a build).
+#[cfg(test)]
 #[derive(Default)]
 pub struct Fake { pub calls: std::sync::Mutex<Vec<String>>, pub programs: Vec<String>, pub path_added: bool }
+#[cfg(test)]
 impl Fake {
     fn note(&self, s: String) { self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(s); }
     pub fn calls(&self) -> Vec<String> { self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 }
+#[cfg(test)]
 impl Sys for Fake {
     fn add_user_path(&self, dir: &Path) -> Result<bool> { self.note(format!("path+ {}", dir.display())); Ok(self.path_added) }
     fn remove_user_path(&self, dir: &Path) -> Result<()> { self.note(format!("path- {}", dir.display())); Ok(()) }

@@ -88,7 +88,8 @@ them (or `"*"`). On the live hub everything runs. See [[VibeRoller - docs - depl
 
 `pub async fn route(hub, r) -> Routed` is the route table. In order:
 
-1. `/__vr-test/panic` (only with env `VR_TEST_HOOKS=1`).
+1. `/__vr-test/panic` (only in a build with the cargo feature `test-hooks`, the regression suite's, and with env
+   `VR_TEST_HOOKS=1`; a release build has no such route).
 2. A linked machine's bearer token may only reach `machine_token_may` paths (`/api/machine/poll`, `reply`, `unlink`,
    `/api/machine/transfer/*`); anything else is 403.
 3. `connectors::early` (MCP endpoints, OAuth, linked-computer poll).

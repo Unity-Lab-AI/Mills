@@ -106,7 +106,7 @@ function systemPrompt(acct, wd) {
   const where = wd.hub
     ? [`For work on the VibeRoller project itself you are in ${name}'s OWN git worktree: ${wd.dir}, branch ${wd.branch}.`,
        `Commit only on ${wd.branch}; never check out other branches here and never touch other people's worktrees in ${worktree.WT_ROOT}.`,
-       `Before committing, run the regression suite from the worktree: node bridge/test/regress.js --no-prod (it must report 0 failed).`,
+       `Before committing, run the checks your change reaches, from the worktree: node bridge/test/regress.js --no-prod --affected (it must report 0 failed). Before a merge into develop the merge gate must pass: node bridge/test/gate.js (those checks in both modes and cargo test for the changed crates; bridge/test/README.md).`,
        `Only when ${name} asks you to merge into develop, run from the worktree: node bridge/worktree.js commit ${acct.username} "<message>" then node bridge/worktree.js merge ${acct.username}`,
        `(it merges onto Forgejo's develop and pushes to Forgejo first; on a conflict run "node bridge/worktree.js update ${acct.username}", resolve, commit, merge again). Going live (node bridge/worktree.js live: Forgejo's develop → main, pushed first; the server's auto-deploy ships it, health-checks it and rolls back by itself) only when asked.`,
        freshLaw(acct, wd),
