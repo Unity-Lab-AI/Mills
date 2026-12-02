@@ -214,7 +214,7 @@ A host whose session is not restored says hello again (see [[VibeRoller - docs -
 
 ## Points to check
 
-- `Rules` was missing from `restore-data.sh`'s allow-list until 5.88.0 (R742); `vr-data` uses one list for both sides.
+- `Rules` was missing from `restore-data.sh`'s allow-list until 5.88.0 (R742, part of R795 since 5.90); `vr-data` uses one list for both sides.
 - `bridge/handoff.js` `DATA` does not list `Rules` or `hub-signing.key` either.
 - Which JavaScript files touch `Images/` and `Api/` was not checked.
 - Linked-machine files (`scope.json`, `machine-audit.jsonl`) are not covered here.
