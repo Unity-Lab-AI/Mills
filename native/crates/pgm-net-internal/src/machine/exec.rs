@@ -349,13 +349,18 @@ impl Machine {
 #[path = "exec_tests.rs"]
 mod tests;
 
-/// Is this process running with administrator / root rights? (The shell is never run that way.)
+/// Is this process running with administrator / root rights? (The shell is never run that way.) VR_MACHINE_ALLOW_ROOT=1 lets
+/// the regression suite run its linked machines as root, and only in a `test-hooks` build: a release build has no way round it.
 fn is_elevated() -> bool {
     #[cfg(unix)]
-    { let root = unsafe { libc::geteuid() } == 0; root && std::env::var("VR_MACHINE_ALLOW_ROOT").ok().as_deref() != Some("1") }
+    { root_refused(unsafe { libc::geteuid() } == 0, if cfg!(feature = "test-hooks") { std::env::var("VR_MACHINE_ALLOW_ROOT").ok() } else { None }.as_deref()) }
     #[cfg(not(unix))]
     { false }
 }
+/// The pure rule of `is_elevated` (testable without being root): root is refused unless a `test-hooks` build has
+/// VR_MACHINE_ALLOW_ROOT=1.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn root_refused(root: bool, allow: Option<&str>) -> bool { root && !(cfg!(feature = "test-hooks") && allow == Some("1")) }
 
 fn kill_one(pid: u32) {
     #[cfg(unix)]

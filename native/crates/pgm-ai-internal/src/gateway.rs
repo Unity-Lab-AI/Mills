@@ -254,8 +254,12 @@ impl Pump for AntToRespPump {
     fn usage(&self) -> (String, Value) { (self.0.model().to_string(), self.0.native().clone()) }
 }
 
-fn base_url(hub: &dyn AiHub) -> String {
-    hub.cfg().get("api").and_then(|a| a["anthropicBase"].as_str()).map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| b.starts_with("http")).unwrap_or_else(|| DEFAULT_BASE.into())
+/// Anthropic's address: config `api.anthropicBase` (the regression suite's fake Anthropic) only in a `test-hooks` build; a
+/// release build always talks to Anthropic itself.
+fn base_url(hub: &dyn AiHub) -> String { anthropic_base(hub.cfg()) }
+fn anthropic_base(cfg: &pgm_core_internal::config::Config) -> String {
+    if !cfg!(feature = "test-hooks") { return DEFAULT_BASE.into(); }
+    cfg.get("api").and_then(|a| a["anthropicBase"].as_str()).map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| b.starts_with("http")).unwrap_or_else(|| DEFAULT_BASE.into())
 }
 fn failure(status: u16, m: &str) -> Resp {
     let status = if status == 0 { 502 } else { status };
@@ -704,6 +708,15 @@ async fn responses_via_anthropic(hub: &Arc<dyn AiHub>, r: &Req, user: &str, key:
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The test-only `api.anthropicBase` (a fake Anthropic) is taken only by a `test-hooks` build; `cargo test` without the
+    /// feature is the release build's behaviour: Anthropic itself, whatever the config says.
+    #[test]
+    fn a_release_build_ignores_the_fake_anthropic() {
+        let cfg = pgm_core_internal::config::Config { raw: json!({ "api": { "anthropicBase": "http://127.0.0.1:9/aapi/" } }).as_object().unwrap().clone(), port: 0 };
+        assert_eq!(anthropic_base(&cfg), if cfg!(feature = "test-hooks") { "http://127.0.0.1:9/aapi" } else { DEFAULT_BASE });
+        let none = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        assert_eq!(anthropic_base(&none), DEFAULT_BASE);
+    }
     #[test]
     fn which_providers_speak_responses() {
         assert!(speaks_responses(&json!({ "kind": "openai", "baseUrl": "https://api.openai.com/v1" })));

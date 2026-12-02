@@ -699,7 +699,7 @@ const NATIVE_BIN = (() => {
 let nativeBuilt = null;
 function buildNative() { // → '' when built, else why not (once per run)
   if (nativeBuilt !== null) return nativeBuilt;
-  if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each)
+  if (process.env.VR_NATIVE_PREBUILT) { // development only: copy the binaries of an earlier build of this same tree instead of building (a loop of R280 runs needs one build, not one each); that build needs --features vr-hub/test-hooks,vr-host/test-hooks as below
     try {
       const from = path.join(process.env.VR_NATIVE_PREBUILT, 'release'), to = path.join(NATIVE_TARGET, 'release'); fs.mkdirSync(path.join(to, 'examples'), { recursive: true });
       for (const f of ['vr-host', 'vr-hub', 'vr-host.exe', 'vr-hub.exe', 'pgm-setup', 'pgm-setup.exe']) if (fs.existsSync(path.join(from, f))) { fs.copyFileSync(path.join(from, f), path.join(to, f)); fs.chmodSync(path.join(to, f), 0o755); }
@@ -710,7 +710,8 @@ function buildNative() { // → '' when built, else why not (once per run)
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
   const env = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET, VR_RELEASE_PUBKEY: TEST_RELEASE_KEY.public, VR_VERSION: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })() };
   env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + (env.PATH || '');
-  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
+  // with the test-only hooks (cargo feature test-hooks: /__vr-test/, VR_TEST_HOOKS, the fake upstreams); release builds never have them
+  const r = spawnSync('cargo', ['build', '--release', '-q', '-p', 'vr-host', '-p', 'vr-core', '-p', 'vr-hub', '-p', 'vr-setup', '--examples', '--bins', '--features', 'vr-hub/test-hooks,vr-host/test-hooks'], { cwd: path.join(MILLS, 'native'), env, encoding: 'utf8', timeout: 1200000 });
   return (nativeBuilt = buildResult(r));
 }
 function buildResult(r) {
@@ -721,7 +722,7 @@ function buildResult(r) {
 function buildDesktop() { // → { bin } or { why }
   if (WIN) return { why: 'the desktop smoke check runs on Linux (Xvfb)' };
   const home = (() => { try { return require('os').userInfo().homedir; } catch { return process.env.HOME || ''; } })();
-  const sh = `export RUSTUP_HOME="${home}/.rustup" CARGO_HOME="${home}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" VR_RELEASE_PUBKEY=${TEST_RELEASE_KEY.public} OWNER_HOME="${home}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; [ "$HAVE_TAURI_LINUX" = 1 ] || { echo NO-SYSROOT; exit 3; }; cargo build --release -q -p vr-desktop`;
+  const sh = `export RUSTUP_HOME="${home}/.rustup" CARGO_HOME="${home}/.cargo" CARGO_TARGET_DIR="${NATIVE_TARGET}" VR_RELEASE_PUBKEY=${TEST_RELEASE_KEY.public} OWNER_HOME="${home}"; export PATH="$CARGO_HOME/bin:$PATH"; . ./tauri-env.sh; [ "$HAVE_TAURI_LINUX" = 1 ] || { echo NO-SYSROOT; exit 3; }; cargo build --release -q -p vr-desktop --features test-hooks`;
   const r = spawnSync('sh', ['-c', sh], { cwd: path.join(MILLS, 'native'), encoding: 'utf8', timeout: 1800000 });
   if (r.status === 3) return { why: 'no WebKitGTK sysroot here (sh native/tauri-env.sh setup)' };
   const bin = path.join(NATIVE_TARGET, 'release', 'vr-desktop');
@@ -13429,7 +13430,7 @@ async function nativeLaunchersCheck() {
   const env0 = { ...process.env, RUSTUP_HOME: process.env.RUSTUP_HOME || path.join(home, '.rustup'), CARGO_HOME: process.env.CARGO_HOME || path.join(home, '.cargo'), CARGO_TARGET_DIR: NATIVE_TARGET };
   env0.PATH = path.join(env0.CARGO_HOME, 'bin') + path.delimiter + (env0.PATH || '');
   const crates = ['vr-data', 'vr-run', 'vr-host'].filter((c) => fs.existsSync(path.join(native, 'crates', c)));
-  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c])], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
+  const built = crates.length === 3 ? spawnSync('cargo', ['build', '--release', '-q', ...crates.flatMap((c) => ['-p', c]), '--features', 'vr-host/test-hooks' /* the same vr-host as buildNative's */], { cwd: native, env: env0, encoding: 'utf8', timeout: 1200000 }) : { status: -1, stderr: 'no crate ' + ['vr-data', 'vr-run', 'vr-host'].filter((c) => !crates.includes(c)).join(', ') };
   const bin = (n) => path.join(NATIVE_TARGET, 'release', n);
   if (built.status !== 0 || !fs.existsSync(bin('vr-data')) || !fs.existsSync(bin('vr-run'))) { const why = 'the native programs do not build: ' + String(built.stderr || '').trim().split('\n').slice(-2).join(' ').slice(0, 200); for (const [id, l] of Object.entries(L790)) check(id, l, false, why); return; }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r790-'));

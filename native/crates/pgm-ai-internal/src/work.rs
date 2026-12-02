@@ -117,7 +117,8 @@ pub struct Work {
     cfg: Config,
     /// DEPRECATED (T-308): the old shared secret of the MCP relays, from which an account's key was derived. Runs now get their
     /// own secret (see `Run::secret`); this stays only so an older run config keeps working for now (`Work::relay_auth`, logged).
-    /// Random per hub process unless the config's `workSecret` (24+ characters) fixes it, which the regression suite does to send an old-style call.
+    /// Random per hub process unless the config's `workSecret` (24+ characters) fixes it, which the regression suite does to send an
+    /// old-style call (read only by a `test-hooks` build: `fixed_work_secret`).
     pub secret: String,
     /// accounts whose deprecated shared-secret use was logged already (once per account and process)
     legacy_noted: Mutex<std::collections::HashSet<String>>,
@@ -155,7 +156,7 @@ fn iso() -> String { pgm_core_internal::time::iso_now() }
 
 impl Work {
     pub fn new(root: &Path, cfg: &Config) -> Work {
-        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: cfg.get("workSecret").and_then(Value::as_str).filter(|s| s.len() >= 24).map(String::from).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), rule_keys: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()) }
+        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: fixed_work_secret(cfg).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), rule_keys: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()) }
     }
     // ---------- each person's Work state ----------
     fn state_file(a: &Account) -> PathBuf { a.dir.join("work.json") }
@@ -1983,10 +1984,17 @@ pub fn machine_rule(account: &str, owner: &str, started_by: &str) -> Result<(), 
     Ok(())
 }
 /// The regression runner's way to start a run "on someone's behalf" before Hyper Workflows and T-294 exist: `_testStartedBy` in the chat
-/// body, honoured only when the environment has VR_TEST_HOOKS=1 (nothing but the runner's throwaway hub sets it, as for /__vr-test/).
+/// body, honoured only in a build with the `test-hooks` feature (the suite's) AND with VR_TEST_HOOKS=1 in the environment (nothing
+/// but the runner's throwaway hub sets it, as for /__vr-test/). A release build has no such field: always None.
 fn test_started_by(b: &Value) -> Option<String> {
-    if std::env::var("VR_TEST_HOOKS").ok().as_deref() != Some("1") { return None; }
+    if !cfg!(feature = "test-hooks") || std::env::var("VR_TEST_HOOKS").ok().as_deref() != Some("1") { return None; }
     b["_testStartedBy"].as_str().filter(|x| !x.is_empty()).map(String::from)
+}
+/// The deprecated shared MCP secret fixed by config `workSecret` (24+ characters): only the regression suite sets it, to send an
+/// old-style call (R323), so only a `test-hooks` build reads it. A release build always makes a random one per process.
+fn fixed_work_secret(cfg: &Config) -> Option<String> {
+    if !cfg!(feature = "test-hooks") { return None; }
+    cfg.get("workSecret").and_then(Value::as_str).filter(|s| s.len() >= 24).map(String::from)
 }
 /// May a watcher of a shared Work session see this event of the run? Never a PC or machine call (`pc_tool`, `machine_*`): they carry
 /// paths and contents of the owner's computer, and a watcher can answer none (T-310; plans/linked-machines.md 4.5).
@@ -2044,6 +2052,17 @@ pub fn lint_segments(segs: &[Segment]) -> Vec<LintHit> { segs.iter().flat_map(|s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The suite's hooks in Work (`_testStartedBy` with VR_TEST_HOOKS=1, config `workSecret`) work only in a `test-hooks`
+    /// build; without the feature (a release build) both are ignored even when set.
+    #[test]
+    fn a_release_build_ignores_the_suites_hooks() {
+        std::env::set_var("VR_TEST_HOOKS", "1");
+        let on = cfg!(feature = "test-hooks");
+        assert_eq!(test_started_by(&json!({ "_testStartedBy": "someone-else" })), on.then(|| "someone-else".to_string()));
+        let cfg = Config { raw: json!({ "workSecret": "fixed-secret-0123456789abcdef" }).as_object().unwrap().clone(), port: 0 };
+        assert_eq!(fixed_work_secret(&cfg), on.then(|| "fixed-secret-0123456789abcdef".to_string()));
+    }
 
     fn put_run(w: &Work, key: &str, account: &str, sid: &str, sess_env: &str, secret: &str, id: &str, remote: &str) {
         let (tx, _rx) = mpsc::unbounded_channel();

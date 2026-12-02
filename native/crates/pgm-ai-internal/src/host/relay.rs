@@ -102,12 +102,18 @@ async fn refresh_login(h: &H, p: &Provider) {
         let _ = child.kill().await;
     }
 }
+/// A Claude / Codex relay provider's `baseUrl` (the regression suite's fake Anthropic / Codex), honoured only in a `test-hooks`
+/// build. A release build always sends the person's login to the real service, whatever the config file says.
+pub(crate) fn test_base(p: &Provider) -> Option<String> {
+    if !cfg!(feature = "test-hooks") || p.base_url.is_empty() { return None; }
+    Some(p.base_url.trim_end_matches('/').to_string())
+}
 /// One forwarded call.
 pub async fn forward(h: &H, p: &Provider, job: &Job) -> Result<reqwest::Response> {
     let kind = p.relay_kind();
     let r = relay_of(kind).ok_or_else(|| Error::status(404, "not a relay"))?;
     if !path_ok(kind, &job.path) { return Err(Error::status(403, "That address is not relayed.")); }
-    let base = if p.base_url.is_empty() { r.base.to_string() } else { p.base_url.trim_end_matches('/').to_string() }; // baseUrl: tests (a fake provider)
+    let base = test_base(p).unwrap_or_else(|| r.base.to_string());
     let body = job.body_bytes()?;
     let send = |t: Login| {
         let mut hm = reqwest::header::HeaderMap::new();
@@ -136,6 +142,14 @@ pub async fn forward(h: &H, p: &Provider, job: &Job) -> Result<reqwest::Response
 
 #[cfg(test)]
 mod tests {
+    /// A relay provider's `baseUrl` (the suite's fake Anthropic / Codex) is taken only by a `test-hooks` build: without the
+    /// feature (a release build) the person's login always goes to the real service.
+    #[test]
+    fn a_release_build_ignores_a_relays_fake_address() {
+        let p = crate::host::settings::Provider { kind: "claude-relay".into(), base_url: "http://127.0.0.1:9/anthropic/".into(), ..Default::default() };
+        assert_eq!(super::test_base(&p), cfg!(feature = "test-hooks").then(|| "http://127.0.0.1:9/anthropic".to_string()));
+        assert_eq!(super::test_base(&crate::host::settings::Provider::default()), None);
+    }
     #[test]
     fn only_the_fixed_paths() {
         assert!(super::path_ok("claude-relay", "/v1/messages"));

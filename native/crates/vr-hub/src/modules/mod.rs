@@ -441,6 +441,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     let p = r.path.as_str();
     // the regression runner's hook (VR_TEST_HOOKS=1 in the environment; nothing but the runner sets it): a panic inside
     // a request, holding the gateway's products lock when asked. R174 proves the hub goes on and the lock recovers (FR1).
+    // Only in a build with the `test-hooks` feature (the suite's): a release build has no /__vr-test/ route at all.
+    #[cfg(feature = "test-hooks")]
     if p == "/__vr-test/panic" {
         if std::env::var("VR_TEST_HOOKS").ok().as_deref() != Some("1") { return answer(404, json!({ "error": "Not found" })); }
         if r.param("lock").as_deref() == Some("gateway") { let _held = hub.mods.gateway.hold_for_test(); panic!("test panic inside the gateway's products lock"); }
