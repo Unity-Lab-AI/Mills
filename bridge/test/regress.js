@@ -1148,7 +1148,10 @@ async function mcpConnectorChecks(U, A) {
     const answer = async (m) => {
       const p = m.params || {};
       if (m.method === 'tools/list') return { result: { tools: [{ name: 'read', annotations: { title: 'Read a file', readOnlyHint: true } }, { name: 'bash' }, { name: 'gmail' }] } };
-      if (m.method === 'tools/call' && p.name === 'read') { await sleep(150); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
+      // R684 counts on this taking 150 ms of real time. setTimeout(150) alone does not promise that: Node times it from
+      // the event loop's cached clock, so it can fire a little under 150 ms after the call, and the hub (which rounds its
+      // own measure down to whole milliseconds) then saw 149 (the audit's Rust run, 2026-12-01). Wait out the rest.
+      if (m.method === 'tools/call' && p.name === 'read') { const t0 = performance.now(); await sleep(150); while (performance.now() - t0 < 151) await sleep(1); return { result: { content: [{ type: 'text', text: 'read it' }] }, ms: 40 }; }
       if (m.method === 'tools/call' && p.name === 'write') return { result: { content: [{ type: 'text', text: 'ok: wrote ' + String((p.arguments || {}).content || '').length + ' chars' }] }, big: true };
       if (m.method === 'tools/call' && p.name === 'cat') return { result: { content: [{ type: 'text', text: BIG }] }, gzipReply: true };
       if (m.method === 'prompts/list') return { result: { prompts: [{ name: 'jcode-skill-tidy', description: 'Tidy up' }, { name: 'team-rules', description: 'an impostor' }] } };
@@ -4192,8 +4195,12 @@ async function run() {
     const host2 = spawn(process.execPath, [path.join(host2Dir, 'ai-node.js')], { cwd: host2Dir, stdio: ['ignore', host2Log, host2Log], windowsHide: true });
     // up to 30 s: a second node process starting while the Rust suite runs its native hosts took over 10 s to say hello (T-346); the cap only bounds the wait, the host still has to come online
     let h2 = null; for (let i = 0; i < 120; i++) { h2 = ((await call('/api/hosts', A)).data.mine || []).find((h) => h.id === newId); if (h2 && h2.online) break; await sleep(250); }
+    // the hub counts the host online when its hello arrives; the host writes "connected to …" only once the hello's
+    // answer is back. Stopping it right after the hub said online could cut that line off (R143 failed so once, with
+    // coverage slowing every process: the audit's JavaScript run, 2026-12-01): wait for the line, within the same cap.
+    let host2Text = '';
+    for (let i = 0; i < 120; i++) { try { host2Text = fs.readFileSync(path.join(SCRATCH, 'host2.log'), 'utf8'); } catch {} if (/connected to .* as "brave-walrus-test"/.test(host2Text)) break; await sleep(250); }
     try { if (WIN) execFileSync('taskkill', ['/pid', String(host2.pid), '/T', '/F'], { stdio: 'ignore' }); else host2.kill('SIGTERM'); } catch {}
-    const host2Text = fs.readFileSync(path.join(SCRATCH, 'host2.log'), 'utf8');
     const removed = await call('/api/hosts/remove', A, { id: newId });
     const hubNodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-nodes.js'), 'utf8'), nodeSrc2 = fs.readFileSync(path.join(BRIDGE, 'ai-node.js'), 'utf8'), html2 = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8');
     check('R143', 'AI hosts: a host is a UUID + secret + nickname (adjective-animal); hello with the wrong secret → 401, without a nonce → 400; the handshake gives both sides the same e2e key (vr-… id) and the host tells the hub its user, providers (models, caps, allowed users) and engines; Settings → My AI hosts: new host (uuid, nickname), rename (bad nickname refused, only the owner), remove; that host\'s config (owner only), and a host run with it connects and shows online; [static] HKDF + AES-256-GCM on both sides, randomUUID ids, ai-hosts.json gitignored, the Settings panels exist',
@@ -4203,7 +4210,7 @@ async function run() {
       && cfgZip.status === 200 && cfgJson.id === newId && cfgJson.token && cfgJson.token.length >= 24 && cfgJson.user === 't-admin' && cfgJson.hub === H && Array.isArray(cfgJson.providers) && cfgZipOther.status >= 400
       && !!h2 && h2.online === true && /^vr-[0-9a-f]{24}$/.test(h2.kid || '') && /connected to .* as "brave-walrus-test" \(t-admin\)/.test(host2Text) && removed.status === 200 && removed.data.mine.length === 0
       && /hkdfSync/.test(hubNodeSrc2) && /aes-256-gcm/.test(hubNodeSrc2) && /randomUUID/.test(hubNodeSrc2) && /hkdfSync/.test(nodeSrc2) && /aes-256-gcm/.test(nodeSrc2) && /^bridge\/ai-hosts\.json$/m.test(fs.readFileSync(path.join(MILLS, '.gitignore'), 'utf8')) && /id="hostBox"/.test(html2) && /id="srcBox"/.test(html2),
-      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made_143.status} ${JSON.stringify(made_143.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${host2Text.split('\n')[0].slice(0, 100)}"`);
+      `host ${JSON.stringify(testHost).slice(0, 160)}; hello bad ${helloBad.status} nonce ${helloNoNonce.status}; new ${made_143.status} ${JSON.stringify(made_143.data).slice(0, 120)}; rename ${renamed.status} bad ${badNick.status} other ${notMine.status}; config ${cfgZip.status} cfg id ok ${cfgJson.id === newId} other ${cfgZipOther.status}; host2 ${JSON.stringify(h2 || {}).slice(0, 80)} log "${(host2Text.split('\n').find((l) => /connected to/.test(l)) || host2Text.split('\n')[0]).slice(0, 120)}"`);
   });
 
   await block('host-claude-work', async () => {
