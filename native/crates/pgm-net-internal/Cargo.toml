@@ -10,6 +10,10 @@ rust-version.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+# test-only hooks (the regression suite's build turns this on; release builds never do: native/build.sh, keep-builds)
+test-hooks = []
+
 [dependencies]
 pgm-core-internal = { path = "../pgm-core-internal" }
 bytes = "1.12.1"

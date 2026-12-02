@@ -66,11 +66,11 @@ pub fn refresh_model(learned: &[(String, String)], configured: &[String]) -> Opt
         .or_else(|| pick(configured.iter().map(String::as_str).filter(|id| !id.is_empty() && !id.contains('[')).collect()))
 }
 
-/// Asks Anthropic for the list with the provider's login. `base`: the provider's own base URL (a test's fake), else Anthropic.
+/// Asks Anthropic for the list with the provider's login (at the provider's own base URL, a test's fake, only in a `test-hooks` build).
 pub async fn fetch(h: &H, p: &Provider) -> Result<Vec<(String, String)>> {
     let t = crate::host::relay::login_token(p)?;
     if t.token.is_empty() { return Err(Error::status(503, "no Claude login on this machine")); }
-    let base = if p.base_url.is_empty() { "https://api.anthropic.com".to_string() } else { p.base_url.trim_end_matches('/').to_string() };
+    let base = crate::host::relay::test_base(p).unwrap_or_else(|| "https://api.anthropic.com".to_string());
     let r = h.http.get(format!("{base}/v1/models?limit=1000"))
         .header("authorization", format!("Bearer {}", t.token)).header("anthropic-version", "2023-06-01").header("anthropic-beta", "oauth-2025-04-20")
         .timeout(Duration::from_secs(30)).send().await?;

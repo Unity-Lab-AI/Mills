@@ -41,6 +41,7 @@ impl Gateway {
         Gateway { dir, products: Mutex::new(products), links: Mutex::new(links), verifier: Verifier::default(), backends: Mutex::default() }
     }
     /// The products lock, held: the regression runner's panic hook panics while holding it (R174 proves it recovers).
+    #[cfg(feature = "test-hooks")]
     pub fn hold_for_test(&self) -> std::sync::MutexGuard<'_, Map<String, Value>> { self.products.lock().unwrap_or_else(|e| e.into_inner()) }
     /// A product's port on this machine, when it is served through this hub.
     fn port_of(&self, id: &str) -> Option<u16> { self.products.lock().unwrap_or_else(|e| e.into_inner()).get(id).and_then(|p| p["port"].as_u64()).filter(|p| (1..=65535).contains(p)).map(|p| p as u16) }
