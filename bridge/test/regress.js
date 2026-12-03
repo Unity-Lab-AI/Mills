@@ -15178,6 +15178,26 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   }
   });
 
+  await block('proving-ground', async () => {
+  // R805 (proving ground 2026-12-02): bridge/test/proving.js gives its sandbox hub the native programs to serve (PGM
+  // Setup could not be fetched from it at all) and a throw-away vault for the docs wiki (with none, docs_* failed; with
+  // the shared checkout's origin it would have been the team's vault). Run in a child with a scratch proving folder.
+  const pv = fs.mkdtempSync(path.join(os.tmpdir(), 'r805-')), nat = path.join(pv, 'native-in');
+  try {
+    fs.mkdirSync(nat, { recursive: true });
+    for (const n of ['pgm-setup', 'vr-host', 'vr-hostw', 'vr-desktop']) fs.writeFileSync(path.join(nat, n), 'bin ' + n);
+    const r = spawnSync(process.execPath, ['-e', `const p = require(${JSON.stringify(path.join(__dirname, 'proving.js'))}); require('fs').mkdirSync(p.paths.SB, { recursive: true }); const placed = p.placeNative(); p.writeConfig(''); console.log(JSON.stringify({ placed, paths: p.paths, cfg: JSON.parse(require('fs').readFileSync(require('path').join(p.paths.SB, 'config.json'), 'utf8')) }));`], { env: { ...process.env, VR_PROVING_DIR: pv, VR_PROVING_NATIVE: nat }, encoding: 'utf8', timeout: 30000 });
+    let out = {}; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
+    const cfg = out.cfg || {}, docs = cfg.docs || {}, dist = (out.paths || {}).DIST || '';
+    const remoteHead = spawnSync('git', ['--git-dir', docs.remote || '/nonexistent', 'log', '-1', '--format=%s', 'develop'], { encoding: 'utf8' }).stdout.trim();
+    const same = ['pgm-setup', 'vr-host', 'vr-hostw', 'vr-desktop'].every((n) => dist && fs.existsSync(path.join(dist, n)) && fs.readFileSync(path.join(dist, n), 'utf8') === 'bin ' + n && (fs.statSync(path.join(dist, n)).mode & 0o111) !== 0);
+    check('R805', 'the proving ground serves the native programs (VR_PROVING_NATIVE, else this checkout\'s native/dist, into its hub\'s native/dist/<target>, executable: PGM Setup and the AI host / app packages) and gives its docs wiki a throw-away bare vault remote under the proving folder (seeded on develop; docs.projects is its project; never a vaultDir or the team\'s vault); loading proving.js starts nothing',
+      r.status === 0 && JSON.stringify(out.placed) === '["pgm-setup","vr-host","vr-hostw","vr-desktop"]' && same && dist === path.join(pv, 'hub', 'native', 'dist', 'x86_64-unknown-linux-gnu')
+      && docs.remote === path.join(pv, 'vault-remote.git') && remoteHead === 'seed' && JSON.stringify(docs.projects) === '["proving-ground"]' && !cfg.vaultDir && cfg.port === 7795,
+      `exit ${r.status} ${(r.stderr || '').slice(0, 200)} · placed ${JSON.stringify(out.placed)} same ${same} · docs ${JSON.stringify(docs)} head ${remoteHead || '(none)'}`);
+  } finally { fs.rmSync(pv, { recursive: true, force: true }); }
+  });
+
   await block('ship-hygiene', async () => {
   // Ship hygiene (real repo, read-only)
   const terms = fs.existsSync(path.join(MILLS, 'docs', 'hygiene-terms.txt'))

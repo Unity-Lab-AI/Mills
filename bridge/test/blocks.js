@@ -205,6 +205,7 @@ module.exports = [
   { id: 'route-owners', title: 'who answers each route', ids: ['R179'], needs: [], modes: ['js', 'rust'] },
   { id: 'account-files', title: 'account files unchanged', ids: ['R11'], needs: ['restart'], modes: ['js', 'rust'] },
   { id: 'windows-console', title: 'background programs on Windows', ids: ['R643'], needs: [], modes: ['js'] },
+  { id: 'proving-ground', title: 'the proving ground serves the native programs and has a vault of its own', ids: ['R805'], needs: [], modes: ['js'] },
   { id: 'ship-hygiene', title: 'ship hygiene', ids: ['R31', 'R32'], needs: [], modes: ['js'] },
   { id: 'production', title: 'production (read-only)', ids: ['R33', 'R34', 'R35'], needs: [], modes: ['js'] },
   { id: 'final', title: 'after the last block: the hub\'s own files, the id table', ids: ['R656', 'R800'], needs: [], modes: ['js', 'rust'], always: true },
