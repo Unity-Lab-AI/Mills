@@ -64,7 +64,9 @@ function cargo(c) {
   const cmd = `${env}${tauri ? `export OWNER_HOME='${ownerHome}'; . ./tauri-env.sh >/dev/null 2>&1; ` : ''}cargo test ${pkgs.map((p) => `'${p}'`).join(' ')}`;
   const out = fs.openSync(log, 'w');
   return new Promise((resolve) => {
-    const p = spawn('sh', ['-c', cmd], { cwd: path.join(ROOT, 'native'), stdio: ['ignore', out, out] });
+    // R820: cargo's tests must not see the live checkout either (pgm-collab-internal's worktree code reads VIBEROLLER_HUB_REPO first)
+    const cenv = { ...process.env }; delete cenv.VIBEROLLER_HUB_REPO;
+    const p = spawn('sh', ['-c', cmd], { cwd: path.join(ROOT, 'native'), env: cenv, stdio: ['ignore', out, out] });
     p.on('exit', (code) => {
       const text = fs.readFileSync(log, 'utf8');
       const results = [...text.matchAll(/test result: (\w+)\. (\d+) passed; (\d+) failed/g)];

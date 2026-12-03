@@ -923,6 +923,10 @@ async function puR244(page) {
 // folder when the runner is started from someone's worktree: production checks always look there.
 const { readJson } = require(path.join(BRIDGE, 'common.js'));
 const PROD = path.join(require(path.join(BRIDGE, 'worktree.js')).REPO, 'bridge');
+// R820: VIBEROLLER_HUB_REPO (the nightly points it at the live checkout) is for the production checks above, read once
+// by worktree.js just now. Nothing the suite starts may see it: worktree.js and the Rust hub read it before their own
+// config, so a throw-away hub would make its worktrees in the real projects area, on branches of the live repo.
+delete process.env.VIBEROLLER_HUB_REPO;
 // Jcode PGM next to this hub (R336, R633): JCODE_PGM_DIR, else the project's main checkout in the projects root
 // (worktree.js: <projects root>/Jcode-PGM/_repo, then the people's worktrees there), else the older guesses beside this repo
 function jcodePgmCheckout() {
@@ -2910,6 +2914,11 @@ async function run() {
   ownRun = await chat(U, 'where am I', { fresh: true });
   const branchU = fs.existsSync(wtU) ? execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: wtU, encoding: 'utf8' }).trim() : '';
   check('R39', 'default project VibeRoller: the run happens in worktrees/<username> on work/<username>; /api/check names the project and lists the projects (VibeRoller first)', ckU.project === 'VibeRoller' && Array.isArray(ckU.projects) && ckU.projects[0] && ckU.projects[0].name === 'VibeRoller' && ckU.projects[0].hub === true && samePath(cwdOf(ownRun.events), wtU) && branchU === 'work/t-user', cwdOf(ownRun.events));
+  // R820 (5.90.2): the nightly started the suite with VIBEROLLER_HUB_REPO = the live checkout (for the production checks);
+  // the throw-away hubs inherited it and made their worktrees in the real projects area, on branches of the live repo
+  check('R820', 'the throw-away hubs never work in a real projects area: a Work run lands in the scratch folder, and the suite hands no VIBEROLLER_HUB_REPO to what it starts, even when the suite itself was given one (the nightly gives it the live checkout)',
+    !process.env.VIBEROLLER_HUB_REPO && !!cwdOf(ownRun.events) && path.resolve(cwdOf(ownRun.events)).toLowerCase().startsWith(path.resolve(SCRATCH).toLowerCase() + path.sep),
+    `run cwd ${cwdOf(ownRun.events) || '-'}; scratch ${SCRATCH}; VIBEROLLER_HUB_REPO for children: ${process.env.VIBEROLLER_HUB_REPO ? 'set' : 'not set'}`);
   const badWs = await call('/api/workspace', U, { project: 'elsewhere' });
   const legacyShared = await call('/api/workspace', U, { workspace: 'shared' }); // an older page's request (workspace: own | shared): both mean VibeRoller now
   const slowWs = chat(U, 'SLOW hold'); await sleep(700);

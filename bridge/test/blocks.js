@@ -16,7 +16,7 @@ module.exports = [
   { id: 'session-search', title: 'search over past sessions', ids: ['R104'], needs: [], modes: ['js', 'rust'] },
   { id: 'page-static', title: 'the page: static parts (sign-in form, menu)', ids: ['R17', 'R18', 'R20'], needs: [], modes: ['js'] },
   { id: 'chat-e2e', title: 'the encrypted team chat, the room agent and a restart', ids: ['R21', 'R22', 'R23', 'R24', 'R35a', 'R38', 'R36', 'R37', 'R35b'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },
-  { id: 'worktrees', title: 'per-account worktrees and merges', ids: ['R39', 'R40', 'R41', 'R59', 'R60'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },
+  { id: 'worktrees', title: 'per-account worktrees and merges', ids: ['R39', 'R820', 'R40', 'R41', 'R59', 'R60'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },
   { id: 'go-live', title: 'going live: develop to main', ids: ['R109'], needs: ['worktrees'], modes: ['js', 'rust'] },
   { id: 'projects', title: 'projects: new, pulled in, worked on', ids: ['R140', 'R141', 'R150'], needs: ['worktrees'], modes: ['js', 'rust'] },
   { id: 'openai-api', title: 'the OpenAI-compatible API with one key per person', ids: ['R111'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },

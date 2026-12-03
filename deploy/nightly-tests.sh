@@ -30,6 +30,11 @@ ORIGIN=$(git -C "$APP" remote get-url origin 2>/dev/null)
 if [ -z "$ORIGIN" ]; then say "the live checkout $APP has no origin remote"; announce "**The nightly tests did not run.** The live checkout has no origin remote to take develop from."; exit 1; fi
 if [ ! -d "$WORK/repo/.git" ]; then rm -rf "$WORK/repo"; git clone -q "$ORIGIN" "$WORK/repo" >> "$LOGS/git.log" 2>&1 || { say "clone failed"; announce "**The nightly tests did not run.** Cloning develop from Forgejo failed (see $LOGS/git.log on the server)."; exit 1; }; fi
 cd "$WORK/repo" || exit 1
+# a timer's service has no git identity of its own (the account's ~/.gitconfig names none), and the suite commits in
+# its scratch repos (R41, R59, a new project): give it one, unless the account already has one
+if [ -z "$(git config user.name)" ]; then
+  export GIT_AUTHOR_NAME="VibeRoller nightly" GIT_AUTHOR_EMAIL="nightly@viberoller.invalid" GIT_COMMITTER_NAME="VibeRoller nightly" GIT_COMMITTER_EMAIL="nightly@viberoller.invalid"
+fi
 git remote set-url origin "$ORIGIN"
 if ! git fetch -q origin develop >> "$LOGS/git.log" 2>&1; then say "fetch failed"; announce "**The nightly tests did not run.** Fetching develop from Forgejo failed (see $LOGS/git.log on the server)."; exit 1; fi
 git checkout -q -f --detach origin/develop && git clean -q -fdx >> "$LOGS/git.log" 2>&1
