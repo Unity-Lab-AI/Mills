@@ -115,7 +115,10 @@ async fn install_inner(args: &Args, stamp: Option<Stamp>, env: &Env, sys: &Real,
     let had = flow::installed(env, p);
     let act = flow::action(had.as_deref(), &offer.version);
     println!("{}: installed {}, available {} from {}.", p.label(), had.as_deref().unwrap_or("nothing"), offer.version, hub.base);
-    let verb = match act { "update" => "Update", "reinstall" => "Reinstall", _ => "Install" };
+    // the same release (or a newer one) is already there: nothing to download (--reinstall repairs a broken install)
+    if act == "current" && !args.reinstall { println!("{} {} is up to date; nothing to do (pgm-setup --reinstall puts it in again).", p.label(), had.as_deref().unwrap_or("")); return Ok(0); }
+    if act == "newer" && !args.reinstall { println!("{} {} is newer than {} on offer; it stays.", p.label(), had.as_deref().unwrap_or(""), offer.version); return Ok(0); }
+    let verb = match act { "update" => "Update", "install" => "Install", _ => "Reinstall" };
     if !t.ask(&format!("{verb} {} {}?", p.label(), offer.version), true) { println!("Nothing was changed."); return Ok(1); }
     let use_apt = flow::apt_possible(env, sys, &offer) && args.apt.unwrap_or_else(|| !t.yes && t.tty && t.ask(&format!("Install it with apt ({} asks for your password)? Otherwise it goes into your home folder.", pgm_dist_internal::setup::sys::Sys::admin_tool(sys).unwrap_or("sudo")), false));
     let prog = crate::own_program();

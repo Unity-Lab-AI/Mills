@@ -24,9 +24,24 @@ pub fn installed(env: &Env, p: Product) -> Option<String> {
     if p == Product::AiHost { return std::fs::read_to_string(env.app_dir(p).join("VERSION.txt")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()); }
     None
 }
-/// "install", "update" or "reinstall" (the same version again).
+/// "install" (nothing there), "update" (an older one there), "current" (the same release: nothing to do) or "newer"
+/// (the installed one is newer than the offer: never replaced by an older one). `--reinstall` repairs a current one.
 pub fn action(installed: Option<&str>, offered: &str) -> &'static str {
-    match installed { None => "install", Some(v) if v.trim_start_matches('v') == offered.trim_start_matches('v') => "reinstall", Some(_) => "update" }
+    let Some(have) = installed else { return "install" };
+    match (release(have), release(offered)) {
+        (Some(a), Some(b)) if a == b => "current",
+        (Some(a), Some(b)) if a > b => "newer",
+        (Some(_), Some(_)) => "update",
+        // a version that is not x.y.z: only the same text counts as the same release
+        _ if have.trim_start_matches('v') == offered.trim_start_matches('v') => "current",
+        _ => "update",
+    }
+}
+/// The release a version names, x.y.z (a leading v and a -pgm.N or other suffix left out).
+fn release(v: &str) -> Option<(u64, u64, u64)> {
+    let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let mut n = core.split('.').map(|x| x.parse::<u64>().ok());
+    Some((n.next()??, n.next()??, n.next().unwrap_or(Some(0))?))
 }
 /// Can the .deb way be offered here? (Linux, a .deb in the release, apt and a way to ask for admin rights)
 pub fn apt_possible(env: &Env, sys: &dyn super::sys::Sys, offer: &Offer) -> bool {
@@ -102,9 +117,14 @@ pub fn uninstall(env: &Env, sys: &dyn super::sys::Sys, p: Product, report: &(dyn
 mod tests {
     use super::*;
     #[test]
-    fn install_update_or_reinstall() {
+    fn the_same_version_is_up_to_date_and_a_newer_one_is_never_replaced_by_an_older() {
         assert_eq!(action(None, "v1.9.3"), "install");
         assert_eq!(action(Some("v1.9.2"), "v1.9.3"), "update");
-        assert_eq!(action(Some("1.9.3"), "v1.9.3"), "reinstall");
+        assert_eq!(action(Some("v1.9.10"), "v1.10.0-pgm.1"), "update");
+        // Sponge, 2026-12-03: "IF it is up to date, it shouldent re-update"
+        assert_eq!(action(Some("1.9.3"), "v1.9.3"), "current");
+        assert_eq!(action(Some("1.11.1-pgm.1"), "v1.11.1-pgm.1"), "current");
+        assert_eq!(action(Some("1.11.1"), "v1.11.1-pgm.1"), "current", "the -pgm.N suffix names the same release");
+        assert_eq!(action(Some("1.12.0"), "v1.11.1-pgm.1"), "newer");
     }
 }

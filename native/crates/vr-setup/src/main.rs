@@ -24,10 +24,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD: &str = match option_env!("VR_VERSION") { Some(v) => v, None => "" };
 
 #[derive(Clone, Debug, Default)]
-pub struct Args { pub text: bool, pub yes: bool, pub quiet: bool, pub list: bool, pub hub: Option<String>, pub product: Option<Product>, pub uninstall: Option<Product>, pub apt: Option<bool> }
+pub struct Args { pub text: bool, pub yes: bool, pub quiet: bool, pub list: bool, pub hub: Option<String>, pub product: Option<Product>, pub uninstall: Option<Product>, pub apt: Option<bool>, pub reinstall: bool }
 
 fn usage() -> String {
-    "PGM Setup: installs, updates and uninstalls the team's programs.\n\n  pgm-setup                     the window (the terminal when there is no display)\n  pgm-setup --text [--yes]      in the terminal; --yes answers every question with yes\n  pgm-setup --hub <url> [--product <id>]   sign in to a hub and install a product\n  pgm-setup --apt | --no-apt    Jcode PGM Desktop on Linux: with apt, or in your home folder\n  pgm-setup --uninstall <id> [--quiet]\n  pgm-setup --list              what is installed\n\nProducts: jcode-pgm, jcode-pgm-desktop, ai-host, vr-app".into()
+    "PGM Setup: installs, updates and uninstalls the team's programs.\n\n  pgm-setup                     the window (the terminal when there is no display)\n  pgm-setup --text [--yes]      in the terminal; --yes answers every question with yes\n  pgm-setup --hub <url> [--product <id>]   sign in to a hub and install a product\n  pgm-setup --apt | --no-apt    Jcode PGM Desktop on Linux: with apt, or in your home folder\n  pgm-setup --reinstall          put the same version in again (a repair; an up-to-date one is otherwise left alone)\n  pgm-setup --uninstall <id> [--quiet]\n  pgm-setup --list              what is installed\n\nProducts: jcode-pgm, jcode-pgm-desktop, ai-host, vr-app".into()
 }
 fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
@@ -41,6 +41,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--list" => { a.list = true; a.text = true; }
             "--apt" => a.apt = Some(true),
             "--no-apt" => a.apt = Some(false),
+            "--reinstall" => a.reinstall = true,
             "--hub" => a.hub = Some(it.next().ok_or("--hub needs the hub's address")?.clone()),
             "--product" => a.product = Some(product(it.next())?),
             "--uninstall" => a.uninstall = Some(product(it.next())?),

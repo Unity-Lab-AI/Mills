@@ -163,7 +163,7 @@ module.exports = [
   { id: 'device-code', title: 'device-code sign-in for tools', ids: ['R235', 'R236', 'R237', 'R238', 'R239'], needs: [], modes: ['rust'] },
   { id: 'releases', title: 'product releases in the Download panel', ids: ['R270', 'R271', 'R272', 'R273', 'R274', 'R680', 'R681', 'R687'], needs: [], modes: ['rust'] },
   { id: 'installs', title: 'one-command installs', ids: ['R720', 'R721', 'R722', 'R725', 'R726', 'R723', 'R724', 'R727'], needs: [], modes: ['rust'] },
-  { id: 'pgm-setup', title: 'PGM Setup', ids: ['R770', 'R771', 'R772', 'R773', 'R774', 'R775', 'R776', 'R777', 'R778'], needs: [], modes: ['rust'] },
+  { id: 'pgm-setup', title: 'PGM Setup', ids: ['R770', 'R771', 'R772', 'R773', 'R822', 'R774', 'R775', 'R776', 'R777', 'R778'], needs: [], modes: ['rust'] },
   { id: 'co-view', title: 'co-view', ids: ['R295', 'R296', 'R297', 'R299', 'R298'], needs: [], modes: ['rust'] },
   { id: 'reopen-pref', title: 'reopen what I had open', ids: ['R260'], needs: [], modes: ['js', 'rust'] },
   { id: 'download-platform', title: 'the Downloads platform hint', ids: ['R261'], needs: [], modes: ['rust'] },

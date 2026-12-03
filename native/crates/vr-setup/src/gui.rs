@@ -290,8 +290,17 @@ impl eframe::App for App {
                         ui.label(format!("Installed: {}{}", row.installed.as_deref().unwrap_or("no"), match &row.offer { Some(o) => format!("   ·   Available: {}", o.version), None => String::new() }));
                         ui.horizontal(|ui| {
                             if let Some(o) = &row.offer {
-                                let verb = match flow::action(row.installed.as_deref(), &o.version) { "update" => "Update", "reinstall" => "Reinstall", _ => "Install" };
-                                if ui.add_enabled(!busy, egui::Button::new(format!("{verb} {}", o.version))).clicked() { let _ = self.tx.send(Cmd::Install(p, row.apt_possible && row.use_apt)); }
+                                match flow::action(row.installed.as_deref(), &o.version) {
+                                    // the same release, or a newer one, is there: no download; Repair puts it in again
+                                    a @ ("current" | "newer") => {
+                                        ui.label(egui::RichText::new(if a == "current" { "Up to date" } else { "Newer than the one on offer" }).strong());
+                                        if ui.add_enabled(!busy, egui::Button::new("Repair").small()).on_hover_text("Puts the same version in again").clicked() { let _ = self.tx.send(Cmd::Install(p, row.apt_possible && row.use_apt)); }
+                                    }
+                                    a => {
+                                        let verb = if a == "update" { "Update" } else { "Install" };
+                                        if ui.add_enabled(!busy, egui::Button::new(format!("{verb} {}", o.version))).clicked() { let _ = self.tx.send(Cmd::Install(p, row.apt_possible && row.use_apt)); }
+                                    }
+                                }
                                 if row.apt_possible { ui.checkbox(&mut row.use_apt, "with apt (asks for your password)"); }
                             } else if !signed && row.note.is_empty() {
                                 ui.label(egui::RichText::new("Sign in (above) to install this.").weak());

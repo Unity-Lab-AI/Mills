@@ -2277,6 +2277,17 @@ async function setupChecks(U) {
     check('R773', 'a second run updates: with v1.9.2 installed it says installed v1.9.2, available v1.9.3, puts the new binary in the same place and records v1.9.3',
       run2.status === 0 && /installed v1\.9\.2, available v1\.9\.3/.test(run2.out) && fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64']) && rec2.version === 'v1.9.3',
       `exit ${run2.status} · same ${fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64'])} · record ${rec2.version} · ${run2.out.replace(/\s+/g, ' ').slice(-300)}`);
+    // R822 (5.90.4): the same release again is left alone (Sponge, 2026-12-03: "IF it is up to date, it shouldent
+    // re-update"): no download, nothing replaced; --reinstall still repairs it
+    const mt0 = fs.statSync(jbin).mtimeMs; await sleep(20);
+    const c22 = await mint(); codes.push(c22);
+    const f22 = path.join(tmp, 'setup22'); await download(c22, f22);
+    const run22 = await runSetup(f22, ['--text'], home);
+    const untouched = fs.statSync(jbin).mtimeMs === mt0;
+    const run22r = await runSetup(f22, ['--text', '--reinstall'], home);
+    check('R822', 'an up-to-date install is left alone: with v1.9.3 installed and v1.9.3 on offer PGM Setup says it is up to date, downloads and replaces nothing and ends without an error; --reinstall still puts it in again',
+      run22.status === 0 && /is up to date; nothing to do/.test(run22.out) && untouched && run22r.status === 0 && fs.statSync(jbin).mtimeMs !== mt0 && fs.readFileSync(jbin).equals(F['jcodepgm-linux-x86_64']),
+      `exit ${run22.status} · untouched ${untouched} · reinstall exit ${run22r.status} · ${run22.out.replace(/\s+/g, ' ').slice(-200)}`);
     // R774: what the release serves does not match its SHA256SUMS
     const home3 = fs.mkdtempSync(path.join(os.tmpdir(), 'r774-home-'));
     const c3 = await mint(); codes.push(c3);

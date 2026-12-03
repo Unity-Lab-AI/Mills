@@ -1,5 +1,5 @@
 {
-  "project": "5.90.3",
+  "project": "5.90.4",
   "modules": {
     "bridge/ai-node.js": "3.4.2",
     "bridge/ai-nodes-front.js": "1.0.0",
