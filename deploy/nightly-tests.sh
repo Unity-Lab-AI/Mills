@@ -32,8 +32,10 @@ if [ ! -d "$WORK/repo/.git" ]; then rm -rf "$WORK/repo"; git clone -q "$ORIGIN" 
 cd "$WORK/repo" || exit 1
 # a timer's service has no git identity of its own (the account's ~/.gitconfig names none), and the suite commits in
 # its scratch repos (R41, R59, a new project): give it one, unless the account already has one
+# (as a config file of its own: environment variables would beat the per-person identity the hub gives git with -c, R227)
 if [ -z "$(git config user.name)" ]; then
-  export GIT_AUTHOR_NAME="VibeRoller nightly" GIT_AUTHOR_EMAIL="nightly@viberoller.invalid" GIT_COMMITTER_NAME="VibeRoller nightly" GIT_COMMITTER_EMAIL="nightly@viberoller.invalid"
+  printf '[user]\n\tname = VibeRoller nightly\n\temail = nightly@viberoller.invalid\n' > "$WORK/gitconfig"
+  export GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 fi
 git remote set-url origin "$ORIGIN"
 if ! git fetch -q origin develop >> "$LOGS/git.log" 2>&1; then say "fetch failed"; announce "**The nightly tests did not run.** Fetching develop from Forgejo failed (see $LOGS/git.log on the server)."; exit 1; fi
