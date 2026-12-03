@@ -7,6 +7,16 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.90.4 — 2026-12-03
+
+PATCH: **PGM Setup leaves an up-to-date install alone.** Sponge: *"IF it is up to date, it shouldent re-update, thats
+kindof a no brainer"*.
+- With the same release already installed, it says so and downloads and replaces nothing. A `-pgm.N` suffix still names
+  the same release.
+- With a newer one installed, it never puts an older one over it.
+- The window shows "Up to date" with a small Repair button; `pgm-setup --reinstall` repairs from the terminal.
+- Checks: R822 (the real binary) and a cargo test, both red first.
+
 ## 5.90.3 — 2026-12-03
 
 PATCH: the nightly's git identity is a config file of its own (`GIT_CONFIG_GLOBAL`), not environment variables. Those
