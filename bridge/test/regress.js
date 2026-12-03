@@ -923,6 +923,10 @@ async function puR244(page) {
 // folder when the runner is started from someone's worktree: production checks always look there.
 const { readJson } = require(path.join(BRIDGE, 'common.js'));
 const PROD = path.join(require(path.join(BRIDGE, 'worktree.js')).REPO, 'bridge');
+// R820: VIBEROLLER_HUB_REPO (the nightly points it at the live checkout) is for the production checks above, read once
+// by worktree.js just now. Nothing the suite starts may see it: worktree.js and the Rust hub read it before their own
+// config, so a throw-away hub would make its worktrees in the real projects area, on branches of the live repo.
+delete process.env.VIBEROLLER_HUB_REPO;
 // Jcode PGM next to this hub (R336, R633): JCODE_PGM_DIR, else the project's main checkout in the projects root
 // (worktree.js: <projects root>/Jcode-PGM/_repo, then the people's worktrees there), else the older guesses beside this repo
 function jcodePgmCheckout() {
@@ -2910,6 +2914,11 @@ async function run() {
   ownRun = await chat(U, 'where am I', { fresh: true });
   const branchU = fs.existsSync(wtU) ? execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: wtU, encoding: 'utf8' }).trim() : '';
   check('R39', 'default project VibeRoller: the run happens in worktrees/<username> on work/<username>; /api/check names the project and lists the projects (VibeRoller first)', ckU.project === 'VibeRoller' && Array.isArray(ckU.projects) && ckU.projects[0] && ckU.projects[0].name === 'VibeRoller' && ckU.projects[0].hub === true && samePath(cwdOf(ownRun.events), wtU) && branchU === 'work/t-user', cwdOf(ownRun.events));
+  // R820 (5.90.2): the nightly started the suite with VIBEROLLER_HUB_REPO = the live checkout (for the production checks);
+  // the throw-away hubs inherited it and made their worktrees in the real projects area, on branches of the live repo
+  check('R820', 'the throw-away hubs never work in a real projects area: a Work run lands in the scratch folder, and the suite hands no VIBEROLLER_HUB_REPO to what it starts, even when the suite itself was given one (the nightly gives it the live checkout)',
+    !process.env.VIBEROLLER_HUB_REPO && !!cwdOf(ownRun.events) && path.resolve(cwdOf(ownRun.events)).toLowerCase().startsWith(path.resolve(SCRATCH).toLowerCase() + path.sep),
+    `run cwd ${cwdOf(ownRun.events) || '-'}; scratch ${SCRATCH}; VIBEROLLER_HUB_REPO for children: ${process.env.VIBEROLLER_HUB_REPO ? 'set' : 'not set'}`);
   const badWs = await call('/api/workspace', U, { project: 'elsewhere' });
   const legacyShared = await call('/api/workspace', U, { workspace: 'shared' }); // an older page's request (workspace: own | shared): both mean VibeRoller now
   const slowWs = chat(U, 'SLOW hold'); await sleep(700);
@@ -15176,6 +15185,26 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       detached.length === 0 && /CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD),
       `DETACHED_PROCESS uses: ${detached.join(', ') || 'none'}; spawn_detached hidden console + own group ${/CREATE_NO_WINDOW \| 0x0000_0200/.test(spawnD)}`);
   }
+  });
+
+  await block('proving-ground', async () => {
+  // R805 (proving ground 2026-12-02): bridge/test/proving.js gives its sandbox hub the native programs to serve (PGM
+  // Setup could not be fetched from it at all) and a throw-away vault for the docs wiki (with none, docs_* failed; with
+  // the shared checkout's origin it would have been the team's vault). Run in a child with a scratch proving folder.
+  const pv = fs.mkdtempSync(path.join(os.tmpdir(), 'r805-')), nat = path.join(pv, 'native-in');
+  try {
+    fs.mkdirSync(nat, { recursive: true });
+    for (const n of ['pgm-setup', 'vr-host', 'vr-hostw', 'vr-desktop']) fs.writeFileSync(path.join(nat, n), 'bin ' + n);
+    const r = spawnSync(process.execPath, ['-e', `const p = require(${JSON.stringify(path.join(__dirname, 'proving.js'))}); require('fs').mkdirSync(p.paths.SB, { recursive: true }); const placed = p.placeNative(); p.writeConfig(''); console.log(JSON.stringify({ placed, paths: p.paths, cfg: JSON.parse(require('fs').readFileSync(require('path').join(p.paths.SB, 'config.json'), 'utf8')) }));`], { env: { ...process.env, VR_PROVING_DIR: pv, VR_PROVING_NATIVE: nat }, encoding: 'utf8', timeout: 30000 });
+    let out = {}; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
+    const cfg = out.cfg || {}, docs = cfg.docs || {}, dist = (out.paths || {}).DIST || '';
+    const remoteHead = spawnSync('git', ['--git-dir', docs.remote || '/nonexistent', 'log', '-1', '--format=%s', 'develop'], { encoding: 'utf8' }).stdout.trim();
+    const same = ['pgm-setup', 'vr-host', 'vr-hostw', 'vr-desktop'].every((n) => dist && fs.existsSync(path.join(dist, n)) && fs.readFileSync(path.join(dist, n), 'utf8') === 'bin ' + n && (fs.statSync(path.join(dist, n)).mode & 0o111) !== 0);
+    check('R805', 'the proving ground serves the native programs (VR_PROVING_NATIVE, else this checkout\'s native/dist, into its hub\'s native/dist/<target>, executable: PGM Setup and the AI host / app packages) and gives its docs wiki a throw-away bare vault remote under the proving folder (seeded on develop; docs.projects is its project; never a vaultDir or the team\'s vault); loading proving.js starts nothing',
+      r.status === 0 && JSON.stringify(out.placed) === '["pgm-setup","vr-host","vr-hostw","vr-desktop"]' && same && dist === path.join(pv, 'hub', 'native', 'dist', 'x86_64-unknown-linux-gnu')
+      && docs.remote === path.join(pv, 'vault-remote.git') && remoteHead === 'seed' && JSON.stringify(docs.projects) === '["proving-ground"]' && !cfg.vaultDir && cfg.port === 7795,
+      `exit ${r.status} ${(r.stderr || '').slice(0, 200)} · placed ${JSON.stringify(out.placed)} same ${same} · docs ${JSON.stringify(docs)} head ${remoteHead || '(none)'}`);
+  } finally { fs.rmSync(pv, { recursive: true, force: true }); }
   });
 
   await block('ship-hygiene', async () => {

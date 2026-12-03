@@ -42,8 +42,9 @@ impl Folder {
     pub fn instance(&self) -> PathBuf { self.f("ai-node.instance") }
     /// Whether a process holds this folder's instance lock right now (an OS lock: a host that ended, however it ended,
     /// holds none).
+    /// Only asks: no file is made (a folder no host ever ran in has none, and nobody holds a lock that is not there).
     pub fn instance_held(&self) -> bool {
-        let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.instance()) else { return false };
+        let Ok(f) = std::fs::OpenOptions::new().write(true).open(self.instance()) else { return false };
         match f.try_lock() { Ok(()) => { let _ = f.unlock(); false } Err(_) => true }
     }
     /// The running host's pid, when a host runs in this folder. A host holds the instance lock (5.87.0); one older than
@@ -75,4 +76,23 @@ pub fn log(msg: impl AsRef<str>) {
     let t = pgm_core_internal::now_ms() / 1000;
     let (h, m, s) = ((t / 3600) % 24, (t / 60) % 60, t % 60);
     println!("{h:02}:{m:02}:{s:02} [ai-host] {}", msg.as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn asking_whether_a_host_runs_leaves_no_file_behind() {
+        // proving ground 2026-12-02: `vr-host stop --now` (PGM Setup's uninstall) and `vr-host --version` made
+        // ai-node.instance in a folder no host had ever run in, so the uninstall left the folder behind
+        let d = std::env::temp_dir().join(format!("vr-folder-probe-{}", pgm_core_internal::crypto::random_hex(4)));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = Folder { config: d.join("ai-node.json"), dir: d.clone() };
+        assert!(!f.instance_held() && f.host_pid().is_none());
+        assert!(!f.instance().exists(), "a question about the lock does not make the lock file");
+        // a host that ran (its file is there, nobody holds it): still not running, the file stays as it was
+        std::fs::write(f.instance(), b"").unwrap();
+        assert!(!f.instance_held());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

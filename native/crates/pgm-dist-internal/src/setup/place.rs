@@ -176,6 +176,10 @@ pub fn install(c: &Ctx, p: Product, version: &str, f: &Fetched) -> Result<Record
             let items = archive::without_top(archive::read(&f.name, &f.bytes)?);
             let tmp = std::env::temp_dir().join(format!("pgm-setup-{}", pgm_core_internal::crypto::random_hex(6)));
             let mut scratch = Record::default();
+            // the standard folder (where `vr-host install` puts a first host), made here so the record notes it and an
+            // uninstall takes it when it is empty again; an earlier host elsewhere is still the one updated
+            let made_before = rec.dirs.len();
+            make_dirs(&mut rec, &env.app_dir(p))?;
             let res = (|| -> Result<()> {
                 put_tree(&mut scratch, &tmp, &items)?;
                 let exe = tmp.join(env.os.exe("vr-host"));
@@ -186,6 +190,7 @@ pub fn install(c: &Ctx, p: Product, version: &str, f: &Fetched) -> Result<Record
                 Ok(())
             })();
             let _ = std::fs::remove_dir_all(&tmp);
+            if res.is_err() { let mut made = rec.dirs.split_off(made_before); remove_empty_dirs(&mut made); }
             res?;
             let dir = env.app_dir(p);
             rec.host_dir = Some(dir.clone());
@@ -209,6 +214,9 @@ fn remove_empty_dirs(dirs: &mut Vec<PathBuf>) {
     dirs.retain(|d| d.is_dir());
 }
 
+/// What a host that ran leaves in its folder besides its settings and log: its lock files (pgm-ai-internal host::folder)
+const HOST_LOCKS: [&str; 2] = ["ai-node.instance", "ai-node.lock"];
+
 /// Takes a product away: exactly what its record says was put there.
 pub fn uninstall(c: &Ctx, p: Product) -> Result<()> {
     let (env, sys, say) = (c.env, c.sys, c.say);
@@ -222,13 +230,15 @@ pub fn uninstall(c: &Ctx, p: Product) -> Result<()> {
             let _ = sys.run(&exe, &["boot", "off"], false, &|l| say(l));
         }
         for n in ["vr-host", "vr-hostw"] { for f in [env.os.exe(n), format!("{}.old", env.os.exe(n))] { let _ = std::fs::remove_file(dir.join(f)); } }
-        for n in ["README.txt", "VERSION.txt"] { let _ = std::fs::remove_file(dir.join(n)); }
+        for n in ["README.txt", "VERSION.txt"].into_iter().chain(HOST_LOCKS) { let _ = std::fs::remove_file(dir.join(n)); }
         match env.os {
             Os::Linux => { let link = env.home.join(".local").join("bin").join("vr-host"); if std::fs::read_link(&link).map(|t| t == exe).unwrap_or(false) { let _ = std::fs::remove_file(&link); } }
             Os::Windows => { let _ = sys.remove_user_path(&dir); }
         }
         say(format!("The AI host's settings and logs stay in {} (ai-node.json): delete that folder to remove them too.", dir.display()));
     }
+    // the app carries vr-host: a host that ran from its folder (and has ended: its files are going) left its lock there
+    if p == Product::VrApp { if let Some(dir) = rec.program.as_ref().and_then(|x| x.parent()) { for n in HOST_LOCKS { let _ = std::fs::remove_file(dir.join(n)); } } }
     if let Some(pkg) = &rec.deb {
         let apt = env.find("apt-get").unwrap_or_else(|| PathBuf::from("apt-get"));
         say(format!("Removing the package {pkg} with apt ..."));
@@ -355,6 +365,37 @@ mod tests {
         let rec = install(&c, Product::AiHost, "5.88.0+abc", &Fetched { name: "VibeRollerAIHost-native-linux.zip".into(), bytes: host }).unwrap();
         assert!(sys.calls().iter().any(|x| x == "run vr-host install"));
         assert_eq!(rec.host_dir, Some(r.join(".local/share/viberoller/ai-host")));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    #[test]
+    fn an_ai_host_and_the_app_uninstall_to_nothing_once_their_host_has_run() {
+        // proving ground 2026-12-02: the AI host's folder (made by `vr-host install`, not noted) and the lock file a host
+        // leaves (ai-node.instance, ai-node.lock) stayed behind after an uninstall of a host that never had settings
+        let r = root("host-gone");
+        let before = tree(&r);
+        let env = Env::under(Os::Linux, &r); let sys = Fake::default();
+        let c = Ctx { env: &env, sys: &sys, say: quiet() };
+        let host = zip(&[Entry { name: "VibeRollerAIHost/vr-host".into(), data: b"ELF".to_vec(), exec: true, binary: true }]);
+        let rec = install(&c, Product::AiHost, "5.90.1+abc", &Fetched { name: "VibeRollerAIHost-native-linux.zip".into(), bytes: host }).unwrap();
+        rec.save(&env).unwrap();
+        // what `vr-host install` (the stand-in does not run it) puts there, and what a host that ran and ended leaves
+        let dir = env.app_dir(Product::AiHost);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["vr-host", "vr-hostw", "README.txt", "VERSION.txt", "ai-node.instance", "ai-node.lock"] { std::fs::write(dir.join(f), b"x").unwrap(); }
+        uninstall(&c, Product::AiHost).unwrap();
+        assert_eq!(tree(&r), before, "nothing of the AI host is left");
+        // the desktop app carries vr-host too: a host that ran from its folder leaves its lock file there
+        let app = zip(&[Entry { name: "VibeRoller/vr-desktop".into(), data: b"ELF".to_vec(), exec: true, binary: true }, Entry { name: "VibeRoller/vr-host".into(), data: b"ELF".to_vec(), exec: true, binary: true }]);
+        install(&c, Product::VrApp, "5.90.1+abc", &Fetched { name: "VibeRoller-linux.zip".into(), bytes: app }).unwrap().save(&env).unwrap();
+        std::fs::write(env.app_dir(Product::VrApp).join("ai-node.instance"), b"").unwrap();
+        uninstall(&c, Product::VrApp).unwrap();
+        assert_eq!(tree(&r), before, "nothing of the app is left");
+        // settings stay, and so does their folder
+        let host = zip(&[Entry { name: "VibeRollerAIHost/vr-host".into(), data: b"ELF".to_vec(), exec: true, binary: true }]);
+        install(&c, Product::AiHost, "5.90.1+abc", &Fetched { name: "VibeRollerAIHost-native-linux.zip".into(), bytes: host }).unwrap().save(&env).unwrap();
+        std::fs::create_dir_all(&dir).unwrap(); std::fs::write(dir.join("ai-node.json"), b"{}").unwrap(); std::fs::write(dir.join("vr-host"), b"x").unwrap();
+        uninstall(&c, Product::AiHost).unwrap();
+        assert!(dir.join("ai-node.json").is_file() && !dir.join("vr-host").exists());
         let _ = std::fs::remove_dir_all(&r);
     }
     #[test]

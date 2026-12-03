@@ -81,7 +81,9 @@ fn safe_origin(s: &str) -> bool { (s.starts_with("https://") || s.starts_with("h
 /// Which files the script for `os` ("Linux" / "Windows") fetches from a release: (main, alternative, SHA256SUMS or "")
 fn pick(product: &str, os: &str, names: &[String]) -> (String, String, String) {
     let find = |f: &dyn Fn(&str) -> bool| names.iter().find(|n| f(&n.to_ascii_lowercase())).cloned().unwrap_or_default();
-    let sums = find(&|n| n == "sha256sums");
+    // one SHA256SUMS for every system, else this system's own (Jcode PGM Desktop: SHA256SUMS-linux, SHA256SUMS-windows)
+    let own = format!("sha256sums-{}", os.to_ascii_lowercase());
+    let sums = Some(find(&|n| n == "sha256sums")).filter(|s| !s.is_empty()).unwrap_or_else(|| find(&|n| n == own));
     let (a, b) = match (product, os) {
         ("jcode-pgm", "Windows") => (find(&|n| n.ends_with("windows-x86_64.exe")), String::new()),
         ("jcode-pgm", _) => (find(&|n| n.ends_with("linux-x86_64")), String::new()),
@@ -249,6 +251,12 @@ mod tests {
         let d = n(&["JcodePGM-1.2.0-linux-x86_64.tar.gz", "JcodePGM-1.2.0-linux-amd64.deb", "JcodePGM-1.2.0-windows-x86_64.zip"]);
         assert_eq!(pick("jcode-pgm-desktop", "Linux", &d), ("JcodePGM-1.2.0-linux-amd64.deb".into(), "JcodePGM-1.2.0-linux-x86_64.tar.gz".into(), "".into()));
         assert_eq!(pick("jcode-pgm-desktop", "Windows", &d).0, "JcodePGM-1.2.0-windows-x86_64.zip");
+        // Jcode PGM Desktop 0.10.2 (the real release, proving ground 2026-12-02) has one SHA256SUMS per system: each
+        // system checks against its own, never "no SHA256SUMS, not checked"
+        let d2 = n(&["JcodePGM-0.10.2-linux-amd64.deb", "JcodePGM-0.10.2-linux-x86_64.tar.gz", "JcodePGM-0.10.2-windows-x86_64.zip", "SHA256SUMS-linux", "SHA256SUMS-windows"]);
+        assert_eq!(pick("jcode-pgm-desktop", "Linux", &d2).2, "SHA256SUMS-linux");
+        assert_eq!(pick("jcode-pgm-desktop", "Windows", &d2).2, "SHA256SUMS-windows");
+        assert_eq!(pick("jcode-pgm", "Linux", &n(&["jcodepgm-linux-x86_64", "SHA256SUMS", "SHA256SUMS-linux"])).2, "SHA256SUMS", "one for every system first");
         let a = n(&["VibeRoller-windows.zip", "VibeRoller-linux.zip", "SHA256SUMS"]);
         assert_eq!(pick("vr-app", "Windows", &a), ("VibeRoller-windows.zip".into(), "".into(), "SHA256SUMS".into()));
         assert_eq!(pick("vr-app", "Linux", &a).0, "VibeRoller-linux.zip");

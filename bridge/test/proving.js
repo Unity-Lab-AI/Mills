@@ -9,6 +9,9 @@
 //   node bridge/test/proving.js login <account>         print a session token (Authorization: Bearer <token>)
 //   node bridge/test/proving.js work <account> <message> [--model claude-haiku-5-5] [--project proving-ground]
 //   node bridge/test/proving.js hosts <n>               n test AI hosts on a fake OpenAI endpoint (0 stops them)
+// The native programs the hub serves (PGM Setup, the AI host and the desktop app packages: native/dist/<target>/) come
+// from VR_PROVING_NATIVE (a folder with pgm-setup, vr-host, vr-hostw, vr-desktop), else this checkout's native/dist.
+// The docs wiki works in a throw-away vault (vault-remote.git here, as R730 does), never the team's vault.
 'use strict';
 
 const fs = require('fs');
@@ -27,6 +30,8 @@ const PID_FILE = path.join(PROVING, 'hub.pid'), LOG_FILE = path.join(PROVING, 'h
 const FAKE_PID = path.join(PROVING, 'fake-openai.pid'), HOSTS_DIR = path.join(HUB, 'hosts');
 const ACCOUNTS = path.join(HUB, 'accounts.txt');
 const ACCOUNT_LIST = [['spongetest', { user: 'Spongetest', admin: true }], ['geetest', { user: 'Geetest' }]];
+const TARGET = 'x86_64-unknown-linux-gnu', DIST = path.join(HUB, 'native', 'dist', TARGET), NATIVE = ['pgm-setup', 'vr-host', 'vr-hostw', 'vr-desktop'];
+const VAULT_REMOTE = path.join(PROVING, 'vault-remote.git');
 const PROJECT = 'proving-ground', PROJECT_URL = 'https://git.unityailab.com/Sponge/proving-ground.git';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
@@ -99,10 +104,38 @@ function copyCode() {
   fs.cpSync(path.join(BRIDGE, 'host-tools'), path.join(SB, 'host-tools'), { recursive: true, filter: (s) => !/\.(exe|ico)$/i.test(s) });
   fs.cpSync(path.join(MILLS, 'web'), path.join(HUB, 'web'), { recursive: true });
   for (const f of ['versions.json', 'CHANGELOG.md', 'LAWS.md']) if (fs.existsSync(path.join(MILLS, f))) fs.copyFileSync(path.join(MILLS, f), path.join(HUB, f));
-  fs.writeFileSync(path.join(HUB, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/.restart', 'bridge/.fj/', 'Chat/', 'Archive/', 'Board/', 'Notes/', 'Api/', 'worktrees/', 'projects/', 'hosts/', 'accounts.txt', 'bridge/host2/', 'bridge/ai-node.lock', ''].join('\n'));
+  fs.writeFileSync(path.join(HUB, '.gitignore'), ['bridge/profiles/', 'bridge/profiles-deleted/', 'bridge/*.json', 'bridge/.restart', 'bridge/.fj/', 'Chat/', 'Archive/', 'Board/', 'Notes/', 'Api/', 'worktrees/', 'projects/', 'hosts/', 'accounts.txt', 'bridge/host2/', 'bridge/vault/', 'native/', 'bridge/ai-node.lock', ''].join('\n'));
   const g = (...a) => spawnSync('git', a, { cwd: HUB, stdio: 'ignore' });
   if (!fs.existsSync(path.join(HUB, '.git'))) { g('init', '-q', '-b', 'main'); g('config', 'user.email', 'proving@example.invalid'); g('config', 'user.name', 'proving'); g('add', '-A'); g('commit', '-q', '-m', 'proving ground'); g('branch', 'develop'); }
   else { g('add', '-A'); g('commit', '-q', '-m', 'proving ground refresh'); }
+}
+// the native programs the hub serves, from VR_PROVING_NATIVE or this checkout's native/dist → the names placed
+function placeNative() {
+  const from = process.env.VR_PROVING_NATIVE || path.join(MILLS, 'native', 'dist', TARGET);
+  const placed = [];
+  fs.rmSync(DIST, { recursive: true, force: true });
+  for (const n of NATIVE) {
+    const f = path.join(from, n);
+    if (!fs.existsSync(f)) continue;
+    fs.mkdirSync(DIST, { recursive: true });
+    fs.copyFileSync(f, path.join(DIST, n)); fs.chmodSync(path.join(DIST, n), 0o755); placed.push(n);
+  }
+  if (placed.length) fs.writeFileSync(path.join(DIST, 'BUILD.json'), JSON.stringify({ version: (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'versions.json'), 'utf8')).project; } catch { return ''; } })(), target: TARGET, from, builtAt: new Date().toISOString() }) + '\n');
+  return placed;
+}
+// the docs wiki's vault remote: a bare repository of its own (R730's way), seeded once, so docs_write commits land here
+function vaultRemote() {
+  if (fs.existsSync(path.join(VAULT_REMOTE, 'HEAD'))) return VAULT_REMOTE;
+  const g = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=proving', '-c', 'user.email=proving@example.invalid', ...a], { cwd, stdio: 'ignore' });
+  fs.mkdirSync(VAULT_REMOTE, { recursive: true });
+  g(VAULT_REMOTE, 'init', '-q', '--bare'); g(VAULT_REMOTE, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
+  const seed = fs.mkdtempSync(path.join(PROVING, 'vault-seed-'));
+  try {
+    g(seed, 'init', '-q'); g(seed, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
+    fs.writeFileSync(path.join(seed, 'README.md'), '# The proving ground\'s vault\n\nA throw-away stand-in for PsyGraphMedia-Vault (bridge/test/proving.js).\n');
+    g(seed, 'add', '-A'); g(seed, 'commit', '-q', '-m', 'seed'); g(seed, 'push', '-q', VAULT_REMOTE, 'develop');
+  } finally { fs.rmSync(seed, { recursive: true, force: true }); }
+  return VAULT_REMOTE;
 }
 function writeConfig(rustBin) {
   const real = (() => { try { return JSON.parse(fs.readFileSync(path.join(BRIDGE, 'config.json'), 'utf8')); } catch { return {}; } })();
@@ -115,6 +148,7 @@ function writeConfig(rustBin) {
     worktreeRoot: path.join(HUB, 'worktrees'), projectsRoot: path.join(HUB, 'projects'),
     claudeCommand: 'claude', // the REAL one on PATH (its model calls go through the environment's ANTHROPIC_BASE_URL relay)
     rustHub: rustBin ? { enabled: true, backPort: BACK } : false,
+    docs: { remote: vaultRemote(), projects: [PROJECT] }, // never the team's vault (see vaultRemote)
   };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
 }
@@ -151,6 +185,7 @@ async function start() {
   }
   fs.mkdirSync(HUB, { recursive: true });
   copyCode(); writeConfig(rustBin); ensureAccounts();
+  const native = placeNative();
   await startFake();
   const env = { ...process.env, MILLS_SUPERVISED: '' };
   delete env.MILLS_SUPERVISED; delete env.VR_BACK_PORT; delete env.VR_FRONT_SECRET; delete env.VR_FRONT_MODULES;
@@ -169,6 +204,7 @@ async function start() {
     else console.log(`Cloned ${PROJECT_URL} as project ${PROJECT}.`);
   }
   console.log(`The proving ground is up: ${H} (${rustBin ? 'Rust hub in front' : 'JavaScript hub'}), pid ${pid}, log ${LOG_FILE}, accounts ${ACCOUNTS}`);
+  console.log(`Native programs served: ${native.length ? native.join(', ') : 'none (set VR_PROVING_NATIVE to a folder with pgm-setup, vr-host, vr-hostw, vr-desktop)'}; docs vault remote ${VAULT_REMOTE}`);
 }
 async function stop() {
   await hosts(0, true);
@@ -194,6 +230,7 @@ async function reset() {
   await stop();
   const keep = process.argv.includes('--all') ? '' : (() => { try { return fs.readFileSync(ACCOUNTS, 'utf8'); } catch { return ''; } })();
   fs.rmSync(HUB, { recursive: true, force: true });
+  fs.rmSync(VAULT_REMOTE, { recursive: true, force: true });
   for (const f of [LOG_FILE, MODE_FILE, path.join(PROVING, 'fake-openai.log')]) try { fs.unlinkSync(f); } catch {}
   if (keep) { fs.mkdirSync(HUB, { recursive: true }); fs.writeFileSync(ACCOUNTS, keep, { mode: 0o600 }); }
   console.log(`Wiped ${HUB}${keep ? ' (accounts.txt kept: the same passwords come back at the next start)' : ''}.`);
@@ -256,7 +293,8 @@ function killHostProcs() {
   try { for (const d of fs.readdirSync(HOSTS_DIR)) { const p = readPid(path.join(HOSTS_DIR, d, 'pid')); if (p && alive(p)) killGroup(p); } } catch {}
 }
 
-(async () => {
+module.exports = { placeNative, vaultRemote, writeConfig, paths: { PROVING, HUB, SB, DIST, VAULT_REMOTE } };
+if (require.main === module) (async () => {
   const [cmd, ...rest] = process.argv.slice(2).filter((a, i, all) => !(a.startsWith('--') || (all[i - 1] || '').match(/^--(model|project)$/)));
   if (cmd === '_fake-openai') return fakeOpenai();
   if (cmd === 'start') return start();
