@@ -7,6 +7,35 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.90.2 — 2026-12-03
+
+PATCH. Sponge, 2026-12-02: *"whatever we can get done tonight / today instead of needing to wait for a full night"*. The
+nightly run was started by hand, and PGM Setup was tried for real on the proving ground (spongetest, geetest) against
+the published releases: four bugs, each with a failing check first.
+
+### Fixed
+- **The nightly's throw-away hubs worked in the real projects area.** The nightly gave the suite
+  `VIBEROLLER_HUB_REPO` (the live checkout) for its production checks. The suite passed it on, and `worktree.js` and
+  the Rust hub read it before their own config. So the test hubs made worktrees `t-user` / `t-admin` / `ann` under
+  `/srv/apps/sharedwork/VibeRoller`, test branches in the live repo, and an empty `pulled` project. Nobody's work was
+  touched and nothing was pushed; the leftovers are removed.
+  - The suite now drops the variable before it starts anything, and `gate.js` keeps it from `cargo test`.
+  - The nightly also gets a git identity, since a timer's service has none.
+  - Check R820 failed against a throw-away "live" clone before the fix.
+  - The nightly timer was paused until this ships.
+- **The docs wiki on live could not clone the vault:** the hub had no Forgejo access of its own. It now has a bot
+  account's token (`viberoller-bot`, write access to the vault repo only) in config `docs.token`. A clone that asks
+  for a login now says what to set, instead of git's "could not read Username". The token can also come from
+  `VR_FORGEJO_TOKEN`.
+- **PGM Setup and the install scripts installed Jcode PGM Desktop unchecked:** the hub only knew `SHA256SUMS`. Each
+  system's own `SHA256SUMS-linux` / `-windows` is now used.
+- **Asking whether an AI host runs created `ai-node.instance`** in a folder where no host ever ran, so an uninstalled
+  folder could not go away.
+- **Uninstalling the AI host left its folder behind;** uninstalling the host or the app now also removes the host's
+  lock files. Settings stay, as designed.
+- **The proving ground serves the native programs** (PGM Setup, the AI host and the app packages) **and has a vault of
+  its own**, a throw-away remote, so the docs tools work there too. R805.
+
 ## 5.90.1 — 2026-12-02
 
 PATCH: **R336 runs again** (T-458). Jcode PGM 1.11.1 brought its mirror of pgm-net-internal's machine files level with
