@@ -18,6 +18,12 @@ copied at every `start`.
     node bridge/test/proving.js work <account> <message> [--model claude-haiku-5-5] [--project proving-ground]
     node bridge/test/proving.js hosts <n>            n AI hosts on a fake OpenAI endpoint (7798); hosts 0 stops them
 
+`start` also puts the native programs the hub serves into its `native/dist/x86_64-unknown-linux-gnu/` (PGM Setup's
+`/install/<code>/setup`, the AI host and desktop app packages): `pgm-setup`, `vr-host`, `vr-hostw`, `vr-desktop` from
+`VR_PROVING_NATIVE` (a folder), else this checkout's `native/dist`. The docs wiki works in a throw-away bare vault,
+`vault-remote.git` in the proving folder (R730's way; `reset` wipes it), with `proving-ground` as its project: never
+the team's vault. Release files come from the real Forgejo when the hub is started with `VR_FORGEJO_TOKEN`.
+
 `start` refuses without `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` in the environment (Work turns run the real
 `claude` on PATH), and is idempotent. `--rust-hub` uses `native/target/regress/release/vr-hub` (built by
 `regress.js --rust-hub`) or `VR_HUB_BIN`. Passwords are random, in `hub/accounts.txt` (0600). The run's own git login
