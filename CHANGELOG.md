@@ -7,6 +7,16 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.90.3 — 2026-12-03
+
+PATCH: the nightly's git identity is a config file of its own (`GIT_CONFIG_GLOBAL`), not environment variables. Those
+beat the per-person identity the hub hands git with `-c`, so a page commit was signed "VibeRoller nightly"; R227 caught
+it in the first fixed nightly.
+- **The nightly's release-build smoke run poisoned the next full run.** It copied the release binaries (no test hooks)
+  into the suite's kept build folder, where cargo did not see the swap, so the next run tested hubs without their hooks
+  (R575–R585, R697, R700 red). A run on prebuilt binaries now uses a throw-away folder. Check R821 failed before the
+  fix.
+
 ## 5.90.2 — 2026-12-03
 
 PATCH. Sponge, 2026-12-02: *"whatever we can get done tonight / today instead of needing to wait for a full night"*. The
