@@ -1517,7 +1517,9 @@ const TEST_RELEASE_KEY = { secret: '4570e54a425b32604b04d14d172976b602af918eb632
 // the server's 16 GB one (5.34.1: nine cargo checks failed with nothing to show for it)
 const BUILD_ENV = process.env.VR_BUILD_ENV || '/srv/apps/sharedwork/_agents/build-env.sh';
 const NATIVE_TARGET = (() => {
-  if (!WIN && process.env.VR_CLEAN_BUILD !== '1' && fs.existsSync(BUILD_ENV)) {
+  // R821: prebuilt binaries (VR_NATIVE_PREBUILT) go into a throw-away folder: copied into the kept target they would stand
+  // in for later full runs' builds (cargo does not see the swap)
+  if (!WIN && process.env.VR_CLEAN_BUILD !== '1' && !process.env.VR_NATIVE_PREBUILT && fs.existsSync(BUILD_ENV)) {
     const project = 'viberoller-suite-' + crypto.createHash('sha256').update(path.resolve(MILLS)).digest('hex').slice(0, 8);
     const r = spawnSync('sh', ['-c', `BUILD_PROJECT=${project} . "${BUILD_ENV}" && env -0`], { encoding: 'utf8' });
     if (r.status === 0) {
@@ -2914,6 +2916,11 @@ async function run() {
   ownRun = await chat(U, 'where am I', { fresh: true });
   const branchU = fs.existsSync(wtU) ? execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: wtU, encoding: 'utf8' }).trim() : '';
   check('R39', 'default project VibeRoller: the run happens in worktrees/<username> on work/<username>; /api/check names the project and lists the projects (VibeRoller first)', ckU.project === 'VibeRoller' && Array.isArray(ckU.projects) && ckU.projects[0] && ckU.projects[0].name === 'VibeRoller' && ckU.projects[0].hub === true && samePath(cwdOf(ownRun.events), wtU) && branchU === 'work/t-user', cwdOf(ownRun.events));
+  // R821 (5.90.3): the nightly's smoke run against the release build copied those binaries (no test hooks) into the
+  // suite's kept build folder; cargo did not notice the swap, so the next full run tested hubs without their hooks
+  if (process.env.VR_NATIVE_PREBUILT) check('R821', 'a run on prebuilt binaries (VR_NATIVE_PREBUILT: the nightly\'s release build) keeps them in a folder of its own, never in the kept build folder later full runs build into',
+    /vr-regress-/.test(path.basename(NATIVE_TARGET)), `binaries in ${NATIVE_TARGET}`);
+  else skip('R821', 'a run on prebuilt binaries keeps them in a folder of its own', 'only with VR_NATIVE_PREBUILT (the nightly\'s smoke run against the release build)');
   // R820 (5.90.2): the nightly started the suite with VIBEROLLER_HUB_REPO = the live checkout (for the production checks);
   // the throw-away hubs inherited it and made their worktrees in the real projects area, on branches of the live repo
   check('R820', 'the throw-away hubs never work in a real projects area: a Work run lands in the scratch folder, and the suite hands no VIBEROLLER_HUB_REPO to what it starts, even when the suite itself was given one (the nightly gives it the live checkout)',
