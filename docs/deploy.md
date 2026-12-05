@@ -233,10 +233,20 @@ AI hosts connect to live; the dev hub borrows them over the bridge (`LAWS.md`, d
 | Service | Installed by | What it does |
 |---|---|---|
 | `viberoller-dev-headroom.service` | `deploy/setup-headroom.sh` | Headroom context-compression proxy on 127.0.0.1 (default port 7787), upstream the dev hub's `/llm-relay`; the dev hub's config `headroom.url` points at it. Telemetry off, offline model hub. |
-| `viberoller-dev-cache-proxy.service` | `deploy/setup-cache-proxy.sh` | `jcodepgm proxy serve` on 127.0.0.1 (default port 7789), passing the dev hub's OpenRouter calls through with a cache ledger and a 15-minute keep-warm; the dev hub's `openrouter.baseUrl` points at it. Log `dev/cache-proxy/proxy.log`, status `/__proxy/status`. |
+| `viberoller-dev-cache-proxy.service` | `deploy/setup-cache-proxy.sh` (or `… dev`) | `jcodepgm proxy serve` on 127.0.0.1 (default port 7789), passing the dev hub's OpenRouter calls through with a cache ledger and a 15-minute keep-warm; the dev hub's `openrouter.baseUrl` points at it. Log `dev/cache-proxy/proxy.log`, status `/__proxy/status`. |
 
 Both scripts take `off` to stop the service and remove the setting again, and both ask the dev hub for a graceful
 restart.
+
+### The live hub's cache proxy (5.91.0, T-460)
+
+`sh deploy/setup-cache-proxy.sh live` installs the same proxy for the live hub as `viberoller-cache-proxy.service`
+(default port 7786, the same unit template `deploy/viberoller-cache-proxy.service`), and points live's
+`openrouter.baseUrl` at it: every OpenRouter call of live (its own, `/v1`, a Work run's `/or-relay`, the Jcode PGM
+Server's) then gets the cache ledger and keep-warm, including the calls of people a key is shared with. It uses live's
+`tools/jcodepgm/jcodepgm`, logs to `cache-proxy/proxy.log` under the live base, and asks live for a graceful restart, so
+run it at a quiet moment and announce it first. `sh deploy/setup-cache-proxy.sh live off` sends live straight to
+OpenRouter again.
 
 ## Settings: `deploy/config.local.example.json`
 

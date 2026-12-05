@@ -43,6 +43,16 @@
 //! own key says so in plain words ([`REFUSED`]) and nothing falls back to another key. There is no switch for personal keys
 //! any more: people may always use their own. Before T-383 a person's key lived in `<root>/profiles/<user>/openrouter-key.json`;
 //! [`migrate`] makes it the key `or-me:<user>` ("my OpenRouter") once, and gives the team key the team's old caps.
+//!
+//! **Shared with chosen people (T-460, openrouter_share.rs).** A key's owner may also let named people use it, a teammate
+//! or an account outside the team: the key's record lists them (`users: [{ user, pairs | null, limits, addedBy, addedAt }]`),
+//! each with the entries they may use and caps of their own (5 h, 7 d, month) on top of the key's limits. Who may use a
+//! key is one rule everywhere (`openrouter_share::may_use`): the owner; a listed person, their entries; a team key, every
+//! account in the team (an account outside it never gets a team key). Work's provider lookups hand out the record narrowed
+//! to the person's share, so the dropdown, a Work run and its relay, /v1, [`pgm_pairs`] / [`pgm_route`] / the charge of the
+//! Jcode PGM Server only ever see and reach those entries ([`shape`] forces each entry's model and providers, a session's
+//! pin included), [`guard`] refuses past a cap naming the owner to ask, and the ledger line of every answer carries the
+//! person, which is what their caps count. They never get the key or the management key back, and cannot change the key.
 use chrono::Datelike;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -334,7 +344,7 @@ fn mykey_rec(hub: &dyn AiHub, u: &str) -> Option<Value> { hub.work().provider_ge
 /// The person's key settings as the older pages show them (never the key).
 pub fn mykey_view(hub: &dyn AiHub, u: &str) -> Value {
     let rec = mykey_rec(hub, u).unwrap_or_else(|| json!({})); let k = s(&rec, "apiKey");
-    let team = hub.work().team_provider();
+    let team = hub.work().team_provider().filter(|_| !hub.work().outside(u)); // T-460: the team's entries are the team's
     json!({ "personalKeys": true, "hasKey": !k.is_empty(), "last4": if k.is_empty() { Value::Null } else { json!(last4(&k)) }, "providerId": personal_id(u),
         "pairs": pairs_of(&rec), "teamPairs": team.map(|t| pairs_of(&t)).unwrap_or_default(), "offered": !k.is_empty() })
 }
@@ -349,7 +359,7 @@ fn set_mykey(hub: &dyn AiHub, u: &str, b: &Value) -> Result<(), (u16, String)> {
     if s(&rec, "apiKey").is_empty() { return Err((400, "Paste your OpenRouter key (sk-or-…) first.".into())); }
     if let Some(p) = b.get("pairs") { let ps = if p.is_null() { vec![] } else { clean_pairs(p).map_err(|e| (400, e))? }; rec["pairs"] = json!(ps); }
     // the older pages' promise: no entries of their own = the team's (a copy, made now)
-    if pairs_of(&rec).is_empty() { rec["pairs"] = json!(hub.work().team_provider().map(|t| pairs_of(&t)).unwrap_or_default()); }
+    if pairs_of(&rec).is_empty() { rec["pairs"] = json!(hub.work().team_provider().filter(|_| !hub.work().outside(u)).map(|t| pairs_of(&t)).unwrap_or_default()); }
     rec["models"] = json!(pairs_of(&rec).iter().map(|x| x["id"].clone()).collect::<Vec<_>>());
     crate::openai::put_provider(hub, rec);
     Ok(())
@@ -369,10 +379,12 @@ pub async fn test_mykey(hub: &Arc<dyn AiHub>, u: &str, id: &str) -> Resp {
         Ok(x) => { let j: Value = x.json().await.unwrap_or(Value::Null); let d = &j["data"]; answer(200, json!({ "ok": true, "label": d["label"].as_str().map(|l| l.chars().take(60).collect::<String>().replace(&k, "…")), "usage": d["usage"], "limit": d["limit"] })) }
     }
 }
-/// The plain refusal before a request on this key: the key at one of its own limits (any key, T-383), then, for a team
-/// key, the person at their month budget. None = it may go.
+/// The plain refusal before a request on this key: the key at one of its own limits (any key, T-383), then the person at
+/// a cap of their share of it (a key shared with them by name, T-460: openrouter_share.rs), then, for a team key, the
+/// person at their month budget. None = it may go.
 pub fn guard(hub: &dyn AiHub, u: &str, p: &Value) -> Option<String> {
     if let Some(m) = crate::openrouter_team::refusal(hub, p) { return Some(m); }
+    if let Some(m) = crate::openrouter_share::refusal(hub, u, p) { return Some(m); }
     if is_personal(p) { None } else { refusal(hub, u) }
 }
 /// An answer's cost: a team key's counts against the person's month budget, a person's own in their `mine` counter; both
@@ -382,8 +394,12 @@ pub fn note_for(hub: &dyn AiHub, u: &str, p: &Value, usage: &Value) { note_for_i
 pub fn note_for_in(hub: &dyn AiHub, u: &str, key: &str, personal: bool, usage: &Value, session: &str) {
     if !pgm_identity_internal::valid_username(u) || !usage.is_object() { return; }
     crate::openrouter_team::record(hub, u, cost_of(usage), session, key);
-    if personal { note_mine(hub, u, usage) } else { note_cost(hub, u, usage) }
+    // T-460: a person's own key used by someone it is shared with: its owner pays, so it is not the user's "own keys"
+    // counter (their spend on it is the ledger line above, which their share's caps count)
+    if personal { if key_owner(hub, key).is_none_or(|o| o == u) { note_mine(hub, u, usage) } } else { note_cost(hub, u, usage) }
 }
+/// Who added the OpenRouter key with this id (None when it is not there any more, or has no owner on record).
+fn key_owner(hub: &dyn AiHub, key: &str) -> Option<String> { hub.work().openrouter_records().into_iter().find(|p| p["id"] == json!(key)).map(|p| s(&p, "owner")).filter(|o| !o.is_empty()) }
 fn cost_of(usage: &Value) -> f64 { usage["cost"].as_f64().or_else(|| usage["cost"].as_str().and_then(|t| t.trim().parse().ok())).filter(|c: &f64| c.is_finite() && *c > 0.0).unwrap_or(0.0) }
 /// Adds one answer of the person's own key to their month's `mine` counter (information only: no cap applies).
 pub fn note_mine(hub: &dyn AiHub, u: &str, usage: &Value) {
@@ -564,12 +580,13 @@ pub async fn relay(hub: &Arc<dyn AiHub>, r: &Req) -> Resp {
 // ---------- the Jcode PGM Server (T-376, team note plans/jcode-pgm-server.md B.1) ----------
 // The server next to the hub serves these same pairs to jcode clients: it asks the hub (/__pgm/*) what a person may use,
 // the key for one request, and charges each answer here, so keys, pairs and budgets have one source of truth.
-/// The OpenRouter providers a person may pick (the Work dropdown's: the team's / shared ones, then their own key's), as
-/// full records (the key is in them: never hand one on but through [`pgm_route`]).
+/// The OpenRouter providers a person may pick (the Work dropdown's: the team's / shared ones, then their own key's, then
+/// people's own keys shared with them by name, T-460), as full records narrowed to their share (the key is in them: never
+/// hand one on but through [`pgm_route`]).
 fn usable(hub: &dyn AiHub, u: &str) -> Vec<Value> {
     let w = hub.work();
     let mut out: Vec<Value> = crate::work::providers_list(hub, u).into_iter().filter(|p| p["kind"] == json!(KIND)).filter_map(|p| w.provider_get(hub.ai(), &s(&p, "id"), u)).collect();
-    out.sort_by_key(is_personal);
+    out.sort_by_key(|p| (is_personal(p), is_personal(p) && p["owner"] != json!(u)));
     out
 }
 /// The pair a Work session of this provider runs (the person's pick, else the provider's first) as the server's clients name
@@ -585,7 +602,9 @@ pub fn pgm_work_pair(hub: &dyn AiHub, u: &str, p: &Value, state_model: &str) -> 
 fn key_word(p: &Value) -> String { if is_personal(p) { let l = s(p, "label"); if l.is_empty() { "my OpenRouter".into() } else { l } } else { "OpenRouter".into() } }
 /// The pair ids as the server's clients pick them: a team pair by its id, a pair of the person's own key as `my/<id>` (as on /v1).
 fn pgm_id(p: &Value, pr: &Value) -> String { if is_personal(p) { format!("my/{}", s(pr, "id")) } else { s(pr, "id") } }
-/// The pairs a person may use (team and their own key's): `{ id, label, model, providers, allowFallbacks, source, provider }`.
+/// The pairs a person may use (team and their own key's, and exactly the entries of keys shared with them, T-460): `{ id,
+/// label, model, providers, allowFallbacks, source, provider, sharedBy? }`. A person's own key shared with them is routed
+/// like their own (`my/<id>`, source mine); `sharedBy` (add-only) names its owner.
 pub fn pgm_pairs(hub: &dyn AiHub, u: &str) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
     for p in usable(hub, u) { for pr in pairs_of(&p) {
@@ -593,6 +612,7 @@ pub fn pgm_pairs(hub: &dyn AiHub, u: &str) -> Vec<Value> {
         if out.iter().any(|x| x["id"] == json!(id)) { continue; }
         let mut e = json!({ "id": id, "label": pr["label"], "model": pr["model"], "providers": pr["providers"], "allowFallbacks": pr["allowFallbacks"] == json!(true), "source": if is_personal(&p) { "mine" } else { "team" }, "provider": p["id"] });
         if crate::openrouter_cheap::is_auto(&pr) { e["route"] = json!(crate::openrouter_cheap::ROUTE); } // T-390, add-only
+        if crate::openrouter_share::entry_of(&p, u).is_some() && p["owner"] != json!(u) { e["sharedBy"] = p["owner"].clone(); } // T-460, add-only
         out.push(e);
     } }
     out
@@ -610,7 +630,11 @@ pub fn pgm_resolve(hub: &dyn AiHub, u: &str, asked: &str) -> Option<(Value, Valu
 /// pair, headers }` (`provider` exactly as the hub itself sends it to OpenRouter: [`shape`]). Err((403 | 503, the plain
 /// reason)) when it is not a pair they may use, a team pair over their month budget, or a provider without a key.
 pub async fn pgm_route(hub: &dyn AiHub, u: &str, asked: &str) -> Result<Value, (u16, String)> {
-    let Some((p, pr)) = pgm_resolve(hub, u, asked) else { return Err((403, format!("\"{}\" is not one of the OpenRouter models you may use (see the models list).", asked.chars().take(80).collect::<String>()))) };
+    let Some((p, pr)) = pgm_resolve(hub, u, asked) else {
+        // T-460: say which ones they do have (a key shared with them is only the entries its owner picked)
+        let have: Vec<String> = pgm_pairs(hub, u).iter().map(|x| s(x, "id")).collect();
+        return Err((403, format!("\"{}\" is not one of the OpenRouter models you may use ({}).", asked.chars().take(80).collect::<String>(), if have.is_empty() { "you have none".to_string() } else { format!("yours: {}", have.join(", ")) })));
+    };
     if let Some(m) = guard(hub, u, &p) { return Err((403, m)); }
     if s(&p, "apiKey").is_empty() { return Err((503, "This OpenRouter provider has no key set; an admin adds it in AI Admin → Team OpenRouter.".into())); }
     ensure_cheap(hub, &p, &s(&pr, "id")).await.map_err(|e| (503, e))?; // T-390: the server gets the green endpoints as chosen now
@@ -644,6 +668,8 @@ fn no_ai() -> String { pgm_identity_internal::siteroles::needs(pgm_identity_inte
 /// month), `POST /api/openrouter/budget/cap { username, capUsd | null }` (Manage AI), `POST /api/openrouter/fallback { on,
 /// provider, pair }` (the person's own).
 pub fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
+    // T-460: sharing a key with people (GET /api/openrouter/shares, POST /api/openrouter/share, /unshare)
+    if let Some(x) = crate::openrouter_share::route(hub, r, a) { return Some(x); }
     let (get, post) = (r.method == hyper::Method::GET, r.method == hyper::Method::POST);
     let u = &a.username;
     Some(match r.path.as_str() {

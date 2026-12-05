@@ -145,9 +145,11 @@ const AIADMIN = (() => {
   }
   /** The keys the person sees, each its status (GET /api/openrouter/keys) with its provider record (entries) beside it. */
   async function loadKeys() {
-    const [k, p] = await Promise.all([json('/api/openrouter/keys'), json('/api/providers')]);
+    // T-460: who each key of yours is shared with, and the keys shared with you (an older hub has no /shares: null, nothing shown)
+    const [k, p, sh] = await Promise.all([json('/api/openrouter/keys'), json('/api/providers'), json('/api/openrouter/shares').catch(() => null)]);
     const provs = (p.providers || []).filter((x) => x.kind === 'openrouter');
-    return { manage: !!k.manage, keys: (k.keys || []).map((st) => ({ st, prov: provs.find((x) => x.id === st.id) || { id: st.id, label: st.label, pairs: [] } })) };
+    const out = (sh && sh.out) || [];
+    return { manage: !!k.manage, shares: sh, keys: (k.keys || []).map((st) => ({ st, prov: provs.find((x) => x.id === st.id) || { id: st.id, label: st.label, pairs: [] }, share: sh ? out.find((x) => x.id === st.id) || { id: st.id, users: [] } : null })) };
   }
   async function renderTeamOr() {
     const box = $id('agOrBox'); if (!box) return;
@@ -169,7 +171,76 @@ const AIADMIN = (() => {
     for (const x of mine) f.append(keyCard(x, again));
     f.append(addKeyForm(false, again));
     box.append(f);
+    const given = (d.shares && d.shares.in) || [];
+    if (given.length) { const g = mk('div', 'orMyKeys'); g.append(mk('h4', '', 'Shared with you')); for (const k of given) g.append(sharedCard(k)); box.append(g); }
     return true;
+  }
+  // ── T-460: sharing a key with chosen people. The key's owner picks who, which of its models and their own caps (5 h, 7 d,
+  // month; empty = no cap) on top of the key's limits; they see it read-only under "Shared with you", never the key. ──
+  const CAP_WORDS = [['fiveHourUsd', 'fiveHour', 'per 5 hours'], ['weekUsd', 'week', 'per 7 days'], ['monthUsd', 'month', 'a month']];
+  /** A share's caps in words: "$1.00 per 5 hours, $5.00 a month" (or "no caps of their own"). */
+  function capsLine(caps) {
+    const c = caps || {}; const w = CAP_WORDS.filter(([k]) => c[k] != null).map(([k, , t]) => money(c[k]) + ' ' + t);
+    return w.length ? w.join(', ') : 'no caps of their own';
+  }
+  /** Spend against each cap: "spent $0.30 in 5 hours, $1.20 this month (cap reached)". */
+  function spendLine(windows) {
+    const w = windows || {}; const names = { fiveHour: 'the last 5 hours', week: 'the last 7 days', month: 'this month' };
+    const parts = ['fiveHour', 'week', 'month'].filter((k) => w[k] && (w[k].capUsd != null || k === 'month')).map((k) => money(w[k].spentUsd) + ' ' + (k === 'month' ? 'this month' : 'in ' + names[k]) + (w[k].over ? ' (cap reached' + (w[k].freesAt ? ', frees up ' + (k === 'month' ? 'on ' : 'at ') + w[k].freesAt : '') + ')' : ''));
+    return 'spent ' + parts.join(', ');
+  }
+  /** One person a key is shared with, in words, as its owner sees it. */
+  function shareWords(p) {
+    const what = p.pairs == null ? 'every model on the key' : (p.entries || []).join(', ');
+    return (p.name || p.user) + (p.inTeam === false ? ' (outside the team)' : '') + ': ' + what + ' · ' + capsLine(p.caps) + ' · ' + spendLine(p.windows);
+  }
+  /** The key's "Shared with" part (its owner only): the people, Remove, and "Share with…" (who, models, caps). */
+  function sharesBox(st, prov, share, again) {
+    const f = mk('div', 'orShares'); f.append(mk('h4', '', 'Shared with'));
+    f.append(mk('p', 'setHint', 'People you let use this key, a teammate or someone outside the team: only the models you tick, within their own caps on top of the key\'s limits. You pay OpenRouter; they never see the key and cannot change it.'));
+    const note = mk('span', 'status');
+    const send = (path, body, said) => json(path, { method: 'POST', body: JSON.stringify({ id: st.id, ...body }) }).then(() => { note.textContent = said; again(); }).catch((e) => { note.textContent = e.message; });
+    const people = share.users || [];
+    if (!people.length) f.append(mk('div', 'status', 'Nobody yet.'));
+    for (const p of people) {
+      const row = mk('div', 'row orShare'); row.append(mk('span', '', shareWords(p)));
+      row.append(confirmButton('Remove', () => send('/api/openrouter/unshare', { user: p.user }, (p.name || p.user) + ' cannot use this key any more.')));
+      f.append(row);
+    }
+    const det = mk('details', 'orAdd'); det.append(mk('summary', '', 'Share with…'));
+    const who = mk('input'); who.placeholder = 'Their username'; who.maxLength = 40; who.setAttribute('aria-label', 'Who to share the key with');
+    const dl = mk('datalist'); dl.id = 'orShareWho-' + String(st.id).replace(/[^A-Za-z0-9_-]/g, '_');
+    const known = (typeof roomMembers !== 'undefined' ? roomMembers : []).filter((m) => !m.agent && m.username !== me.username).map((m) => m.username);
+    for (const u of known) { const o = mk('option'); o.value = u; o.label = typeof nickOf === 'function' ? nickOf(u) : u; dl.append(o); }
+    who.setAttribute('list', dl.id);
+    const picks = mk('div', 'orSharePicks'); const boxes = [];
+    for (const e of prov.pairs || []) { const l = mk('label', 'chk'), cb = mk('input'); cb.type = 'checkbox'; cb.checked = true; cb.value = e.id; boxes.push(cb); l.append(cb, ' ' + (e.label || e.id)); picks.append(l); }
+    if (!boxes.length) picks.append(mk('div', 'status', 'The key has no models yet: add some below first.'));
+    const lims = mk('div', 'orLimits'); const inp = (label) => { const l = mk('label', 'orLim'), i = mk('input'); i.type = 'number'; i.min = '0'; i.step = '0.5'; i.placeholder = 'no cap'; i.setAttribute('aria-label', label); l.append(mk('span', '', label), i); lims.append(l); return i; };
+    const a = inp('Their cap per 5 hours ($)'), b = inp('Per 7 days ($)'), c = inp('Per month ($)');
+    const val = (i) => (i.value.trim() === '' ? null : Number(i.value));
+    const go = mk('button', '', 'Share'); go.type = 'button';
+    go.onclick = () => {
+      const user = who.value.trim().toLowerCase(); if (!user) { note.textContent = 'Name who to share it with first.'; return; }
+      const ticked = boxes.filter((x) => x.checked).map((x) => x.value);
+      if (boxes.length && !ticked.length) { note.textContent = 'Tick at least one model.'; return; }
+      send('/api/openrouter/share', { user, pairs: ticked.length === boxes.length ? null : ticked, limits: { fiveHourUsd: val(a), weekUsd: val(b), monthUsd: val(c) } }, 'Shared with ' + user + '.');
+    };
+    const r = mk('div', 'row'); r.append(go);
+    det.append(who, dl, mk('p', 'setHint', 'Which models (all ticked = every model, also ones you add later):'), picks, mk('p', 'setHint', 'Their own caps (optional; sharing again with the same person changes theirs):'), lims, r);
+    f.append(det, note);
+    return f;
+  }
+  /** A key shared with you (read-only): whose, which models (with their providers), your caps and what you spent. */
+  function sharedCard(k) {
+    const card = mk('div', 'orKey');
+    card.append(mk('div', '', (k.label || k.id) + ' · shared with you by ' + (k.ownerName || k.owner || 'its owner')));
+    const ul = mk('ul', 'orShared');
+    for (const e of k.entries || []) ul.append(mk('li', '', entryLine(e) + ' (pick it as ' + e.id + ')'));
+    card.append(ul);
+    card.append(mk('div', 'status', 'Your caps: ' + capsLine(k.caps) + ' · ' + spendLine(k.windows) + '. To change them, ask ' + (k.ownerName || k.owner || 'its owner') + '.'));
+    if (k.keyOver) card.append(mk('div', 'status', k.keyOver));
+    return card;
   }
   /** One key: its name, who added it, what is left, its limits, its management key, its models (only who added it changes them). */
   function keyCard(x, again) {
@@ -190,6 +261,7 @@ const AIADMIN = (() => {
     card.append(head, statusCard(st));
     if (edit) card.append(limitsForm(st, again), mgmtForm(st, again));
     card.append(modelsBox(prov, again, edit, adder));
+    if (edit && x.share) card.append(sharesBox(st, prov, x.share, again)); // T-460
     card.append(note);
     return card;
   }
@@ -538,5 +610,5 @@ const AIADMIN = (() => {
     }
     box.append(t, note);
   }
-  return { open, myKeys, endpointFacts, modelLine, clientView, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP };
+  return { open, myKeys, endpointFacts, modelLine, clientView, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP, capsLine, spendLine, shareWords };
 })();

@@ -37,6 +37,21 @@ pub const MAX_DEVICES: usize = 5;
 
 #[derive(Clone, Debug)]
 pub struct Account { pub username: String, pub dir: PathBuf, pub admin: bool, pub display: String }
+impl Account {
+    /// Is this account in the team (T-460)? An account whose config.json says `"team": false` is outside it: it signs in and
+    /// uses the hub for itself, but never sees the team's things (its server, board, notes, docs, rules, AI hosts, shared AI).
+    /// Every account without the field (all of them before 5.91.0) is in the team; the default account always is.
+    pub fn in_team(&self) -> bool { in_team_dir(&self.dir) }
+}
+/// [`Account::in_team`] for an account's folder.
+pub fn in_team_dir(dir: &Path) -> bool { read_json(&dir.join("config.json")).map(|c| c["team"].as_bool() != Some(false)).unwrap_or(true) }
+/// Is that name an account that is explicitly OUTSIDE the team (T-460: `<root>/profiles/<user>/config.json` says
+/// `"team": false`)? The default account, an empty name and any name that is not a profile (Unity, a product, a host)
+/// never are, so a check with it refuses only real outside accounts and never breaks anything else. The libraries that
+/// gate the team's things without the hub's `Auth` (the AI hosts, Work's providers) ask this.
+pub fn outside_team(root: &Path, default_user: &str, user: &str) -> bool {
+    !user.is_empty() && user != default_user && valid_username(user) && !in_team_dir(&root.join("profiles").join(user))
+}
 /// An account's admin flag from its config.json (the default account's: `<root>/config.local.json`, else
 /// `<root>/config.json`, as the JavaScript hub reads it), without the whole list.
 pub fn admin_in(root: &Path, default_user: &str, user: &str) -> bool {
@@ -129,6 +144,11 @@ impl Auth {
 
     /// Is that account an admin? (what accounts() says, for one name)
     pub fn is_admin(&self, user: &str) -> bool { admin_in(&self.root, &self.default_user, user) }
+    /// Is that account in the team ([`Account::in_team`])? The default account always is; an unknown name is not.
+    pub fn in_team(&self, user: &str) -> bool {
+        if user == self.default_user { return true; }
+        valid_username(user) && self.root.join("profiles").join(user).is_dir() && in_team_dir(&self.root.join("profiles").join(user))
+    }
     /// The site roles (T-379): who may do what on this hub.
     pub fn site_roles(&self) -> siteroles::SiteRoles { siteroles::SiteRoles::new(&self.root, &self.default_user) }
     /// Does that account hold that site permission?
@@ -384,5 +404,19 @@ mod tests {
         assert_eq!(lock_devices(&json!({ "device": "a", "devices": [{ "device": "b" }] })), vec!["a", "b"]);
         assert!(lock_devices(&json!({})).is_empty());
         assert!(valid_username("t-user1") && !valid_username("Bad Name"));
+    }
+    #[test]
+    fn only_an_account_that_says_team_false_is_outside_the_team() {
+        let root = std::env::temp_dir().join(format!("pgm-identity-team-{}", pgm_core_internal::crypto::random_hex(6)));
+        for (u, cfg) in [("buddy", json!({ "user": "Buddy", "team": false })), ("mate", json!({ "user": "Mate" })), ("back", json!({ "user": "Back", "team": true }))] {
+            let d = root.join("profiles").join(u); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("config.json"), cfg.to_string()).unwrap();
+        }
+        assert!(outside_team(&root, "mills", "buddy"));
+        assert!(!outside_team(&root, "mills", "mate") && !outside_team(&root, "mills", "back"));
+        // the default account, a name with no profile and an empty one never are
+        assert!(!outside_team(&root, "buddy", "buddy") && !outside_team(&root, "mills", "nobody") && !outside_team(&root, "mills", ""));
+        let a = Account { username: "buddy".into(), dir: root.join("profiles").join("buddy"), admin: false, display: "Buddy".into() };
+        assert!(!a.in_team());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

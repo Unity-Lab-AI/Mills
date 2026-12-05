@@ -153,5 +153,10 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     if let Some(p) = super::pgm::check_field(hub) { v["pgmServer"] = p; }
     // T-379: the person's site role and permissions, the message of the day, the default theme (add-only)
     v["site"] = super::siteadmin::check_field(hub, a);
+    // T-460 (add-only): whether this account is in the team. One outside it is never shown the team's AI: not the host's
+    // Claude, not the AI hosts' state (its providers list already leaves them out)
+    let team = hub.mods.auth.in_team(&a.username);
+    v["team"] = json!(team);
+    if !team { v["hubClaude"] = json!(false); v["aiNodes"] = json!([]); }
     v
 }

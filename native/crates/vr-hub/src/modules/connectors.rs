@@ -584,8 +584,10 @@ fn open_up(_d: &Path) {}
 /// The teams `u` is in (the chat servers), and whether they are an admin there.
 pub fn teams(hub: &Hub, u: &Account) -> Vec<Team> {
     let c = &hub.mods.chat;
-    let us: Vec<(String, String, bool)> = hub.mods.auth.accounts().into_iter().map(|x| (x.username, x.display, x.admin)).collect();
-    let ctx = super::guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0 };
+    let accs = hub.mods.auth.accounts();
+    let outside: Vec<String> = accs.iter().filter(|x| !x.in_team()).map(|x| x.username.clone()).collect(); // T-460: never the everyone-server for them
+    let us: Vec<(String, String, bool)> = accs.into_iter().map(|x| (x.username, x.display, x.admin)).collect();
+    let ctx = super::guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0, outside: &outside };
     let v = c.guilds.view(&u.username, &ctx);
     v["servers"].as_array().map(|a| a.iter().map(|s| Team {
         id: s["id"].as_str().unwrap_or("").to_string(), name: s["name"].as_str().unwrap_or("").to_string(),

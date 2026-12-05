@@ -54,10 +54,13 @@ pub mod openai;
 pub mod openrouter;
 pub mod openrouter_catalog;
 pub mod openrouter_cheap;
+pub mod openrouter_share;
 pub mod openrouter_team;
 pub mod pgm_work;
 pub mod plan;
 pub mod planner;
+// T-460: who may see a project (owner + share list; accounts outside the team see only theirs)
+pub mod project_access;
 pub mod projects;
 pub mod questions;
 pub mod relay_shape;
@@ -73,4 +76,6 @@ pub mod usage;
 // T-450: a person's active minutes and absences (the away model)
 pub mod activity;
 pub mod work;
+// T-460: Work runs of accounts outside the team, in a throw-away container
+pub mod work_container;
 pub mod xlate;
