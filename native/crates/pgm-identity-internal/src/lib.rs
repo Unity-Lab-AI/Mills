@@ -35,6 +35,8 @@ const BLOCK_MS: u64 = 15 * 60 * 1000;
 /// How many devices one account may have (the browser, the app, a laptop …).
 pub const MAX_DEVICES: usize = 5;
 
+/// One account: its name, its folder (`<root>` for the default account, else `<root>/profiles/<name>`), whether it is an
+/// admin, and the name shown. Whether it is in the team is read from its folder ([`Account::in_team`]).
 #[derive(Clone, Debug)]
 pub struct Account { pub username: String, pub dir: PathBuf, pub admin: bool, pub display: String }
 impl Account {

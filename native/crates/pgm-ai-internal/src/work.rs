@@ -407,6 +407,9 @@ impl Work {
         }
         (p["owner"] == json!(user) || (p["shared"] == json!(true) && in_team)).then_some(p)
     }
+    /// One AI provider by id, as `user` may use it: the host's Claude (`""` / `"host"`), an AI host's (`h:…`), or a
+    /// providers.json record (an OpenRouter key cut down to their share, T-460); None when they may not use it (an account
+    /// outside the team never gets the host's Claude, an AI host or the team's shared AI).
     pub fn provider_get(&self, ai: &crate::ai_hosts::AiHosts, id: &str, user: &str) -> Option<Value> {
         // T-460: outside the team: never the host's Claude, never an AI host's provider (a run naming one is refused)
         if (id.is_empty() || id == "host" || id.starts_with("h:")) && self.outside(user) { return None; }
