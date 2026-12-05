@@ -1026,7 +1026,7 @@ pub fn after(hub: &Hub, r: &Req, status: u16, body: Option<&[u8]>) -> Option<Vec
             v["model"] = json!(s_of(&st, "model"));
             v["provider"] = json!(if s_of(&st, "provider").is_empty() { "host".to_string() } else { s_of(&st, "provider") });
             v["effectiveProvider"] = json!(w.effective(&hub.mods.ai, &acc.username, &s_of(&st, "provider")).map(|p| s_of(&p, "id")).unwrap_or_default());
-            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list();
+            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list_for(&acc); // T-460: what this account may see
             v["share"] = json!(w.share_of(&acc.username));
             v["providers"] = json!(work::providers_list(hub, &acc.username));
             v["defaultProvider"] = json!(w.default_for(&hub.mods.ai, &acc.username).map(|p| s_of(&p, "id")).unwrap_or_default());

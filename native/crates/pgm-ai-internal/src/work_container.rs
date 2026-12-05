@@ -54,7 +54,7 @@ pub const PREFIX: &str = "pgm-work-";
 /// (deploy/work-container/Containerfile; the server builds it once).
 pub const DEFAULT_IMAGE: &str = "localhost/vr-work:1";
 /// The refusal on a hub that has no container engine it can use.
-pub const NEEDS_ENGINE: &str = "Work for accounts outside the team needs Podman or Docker on the hub, and this hub has none it can use, so Work is not available to your account here. The hub's admin installs Podman (Linux) and builds the Work image (deploy/work-container/README.md).";
+pub const NEEDS_ENGINE: &str = "Work for accounts outside the team needs Podman or Docker on the hub, and this hub has none it can use, so Work is not available to your account here. The hub's admin installs Podman (Linux) and builds the Work image once (podman build -t localhost/vr-work:1 deploy/work-container).";
 /// The refusal for any AI but OpenRouter.
 pub const ONLY_OPENROUTER: &str = "Your account is outside the team, so Work runs through OpenRouter (Jcode PGM, in a container of its own): Claude Code, Host Claude and the AI hosts are not available to it. Pick an OpenRouter model in the dropdown.";
 /// Where the read-only programs go inside.

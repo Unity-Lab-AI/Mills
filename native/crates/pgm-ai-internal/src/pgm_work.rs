@@ -476,7 +476,7 @@ pub async fn open(hub: &Arc<dyn AiHub>, a: &Account, b: &Value) -> Resp {
             }
             // the project: the hub's project of that Forgejo repo (owner/name), else none
             let repo = s(&st, "project"); let name = repo.rsplit('/').next().unwrap_or("").to_string();
-            match (!name.is_empty()).then(|| w.wt.project(&name).ok()).flatten() { Some(p) if p.hub => {} Some(p) => { m.insert("project".into(), json!(p.name)); } None => { m.insert("noProject".into(), json!(true)); } }
+            match (!name.is_empty()).then(|| w.wt.project(&name).ok()).flatten().filter(|p| w.may_open(a, &p.name)) /* T-460 */ { Some(p) if p.hub => {} Some(p) => { m.insert("project".into(), json!(p.name)); } None => { m.insert("noProject".into(), json!(true)); } }
             m.insert("pgm".into(), json!({ "id": pid, "seq": 0 }));
             let title = { let t = s(&st, "title"); if t.is_empty() { pid.clone() } else { t } };
             match sessions::create(a, &title, Value::Object(m), json!({ "branch": s(&st, "branch"), "project": if name.is_empty() { json!(HUB_PROJECT) } else { json!(name) }, "pgm": true }), true) { Ok(sid) => (sid, true), Err(e) => return answer(400, json!({ "error": e })) }

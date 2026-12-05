@@ -1,0 +1,14 @@
+# The image a Work run of an account outside the team runs in (T-460, native/crates/pgm-ai-internal/src/work_container.rs).
+# The hub mounts in only the session's worktree, the project's git folder, the person's jcode home and, read-only,
+# jcodepgm, node and the MCP relay scripts; this image brings what those need: glibc, bash, git, CA certificates
+# and the libraries jcodepgm links (libssl, zlib, zstd).
+#
+# Build it once on the server, as the hub's user, into the storage the hub uses (config re.engineArgs /
+# work.containerEngineArgs), e.g.:
+#   podman --root /var/lib/viberoller-podman/root --runroot /run/user/$(id -u)/vr-podman \
+#     build -t localhost/vr-work:1 deploy/work-container
+# Another name: config work.containerImage. Runs never pull (--pull=never); a missing image refuses the run in words.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bash git ca-certificates openssh-client libssl3t64 zlib1g libzstd1 libstdc++6 procps ripgrep less \
+ && rm -rf /var/lib/apt/lists/*

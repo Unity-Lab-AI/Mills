@@ -756,6 +756,8 @@ impl Work {
         if !pgm.is_empty() { crate::pgm_work::stop(hub, &account, &pgm, &run); return; }
         if !remote.is_empty() { hub.ai().cancel_work(&remote); return; }
         if let Some(pid) = pid { kill_pid(pid); }
+        // T-460: a run in a container (an account outside the team): killing the engine's client does not end the container
+        crate::work_container::stop(&run);
     }
     // ---------- runs that follow a PGM session on the Jcode PGM Server (T-376 stage 3, crate::pgm_work) ----------
     /// A run for session `sx` that follows the PGM session `pgm` (its events come from the server). When a run of that same
@@ -1124,13 +1126,21 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let Some(harness) = Work::harness_of(&prov) else { return one_line(json!({ "type": "bridge_error", "text": "Your chosen AI provider can run neither Claude Code nor Jcode PGM, so it cannot run Work. Pick a Claude or a Jcode PGM model in the dropdown." })) };
     let prov_env = Work::claude_env(&prov).unwrap_or_default();
     let kind = s(&prov, "kind");
+    // T-460: an account outside the team works only through OpenRouter (Jcode PGM on this hub), in a throw-away container
+    // (crate::work_container); never Claude Code, Host Claude, an AI host or the Jcode PGM Server, never unconfined
+    let ct: Option<crate::work_container::Settings> = if a.in_team() { None } else {
+        if let Err(e) = crate::work_container::provider_ok(&kind) { return one_line(json!({ "type": "bridge_error", "text": e })); }
+        let st = crate::work_container::Settings::from_config(hub.cfg());
+        let st2 = st.clone();
+        match tokio::task::spawn_blocking(move || crate::work_container::ready(&st2)).await.unwrap_or_else(|e| Err(e.to_string())) { Ok(()) => Some(st), Err(e) => return one_line(json!({ "type": "bridge_error", "text": e })) }
+    };
     if (kind == "host" || kind == "claude-cli") && hub.root().join("ai-host.off").exists() { return one_line(json!({ "type": "bridge_error", "text": AI_OFF_TEXT })); }
     // a provider shared with a scope: Work must be among its uses and the model among its models (the owner names what is allowed)
     if let Err(m) = ai.scope_check(&a.username, &s(&prov, "id"), "work", &model) { return one_line(json!({ "type": "bridge_error", "text": format!("{m} Pick another AI or model in the dropdown.") })); }
     // an OpenRouter model runs Jcode PGM on this server (config jcode.command); refused here, in plain words, when that is off or the month's budget is used up
     let state_model0 = fb_pair.clone().unwrap_or_else(|| s(&st, "model"));
     // with a Jcode PGM Server next to the hub (T-376 stage 3, F.4) an OpenRouter session is a PGM session: the server runs it
-    let pgm_srv = if kind == crate::openrouter::KIND { hub.pgm_server() } else { None };
+    let pgm_srv = if kind == crate::openrouter::KIND && ct.is_none() { hub.pgm_server() } else { None };
     if pgm_srv.is_none() && w.busy_key(&sx.key) { return answer(409, json!({ "error": "Claude is already working. Stop it first." })); }
     let or_plan = if kind == crate::openrouter::KIND && pgm_srv.is_none() { match crate::openrouter::work_plan(&**hub, &a.username, &prov, &state_model0) { Ok(p) => Some(p), Err(e) => return one_line(json!({ "type": "bridge_error", "text": e })) } } else { None };
     let owner = s(&prov, "owner"); let nick = s(&prov, "nickname");
@@ -1267,6 +1277,9 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     }
     let mut hx = crate::harness::harness_for(hkind, &hprov, &fb_pair.clone().unwrap_or_else(|| s(&st, "model")));
     let mcp_json = if hkind == crate::harness::HarnessKind::Jcode { w.mcp_json(a, &sx, &run_secret) } else { Value::Null };
+    // T-460: in a container the MCP servers' node and scripts go in read-only and reach the hub at the host's address
+    let ct_flavour = ct.as_ref().map(|c| c.cli().flavour());
+    let (mcp_json, mcp_mounts) = match ct_flavour { Some(f) => crate::work_container::mcp_inside(&mcp_json, f), None => (mcp_json, vec![]) };
     let sid = s(&st, "claudeSessionId");
     let claude_command = hub.cfg().get("claudeCommand").and_then(Value::as_str).unwrap_or("claude").to_string();
     let mut claude_args: Vec<String> = hub.cfg().get("claudeArgs").and_then(Value::as_array).map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1279,17 +1292,43 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let mut cmd = tokio::process::Command::new(&command);
     cmd.args(&spec.args).current_dir(&spec.cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(false);
     let fe = w.work_env(&a.username); let get = |k: &str| fe.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
-    let fj_env = crate::fj::env(&a.dir.join(".fj"), &get("FORGEJO_URL"), &get("FORGEJO_TOKEN"), &get("FORGEJO_LOGIN")); // fj signed in as them
-    for (k, v) in prov_env.iter().chain(relay_env.iter()).chain(harness_env.iter()).chain(fe.iter()).chain(fj_env.iter()) { cmd.env(k, v); }
+    // (fj is a program on this hub's PATH: not inside a container, so a contained run gets no fj settings)
+    let fj_env = if ct.is_some() { vec![] } else { crate::fj::env(&a.dir.join(".fj"), &get("FORGEJO_URL"), &get("FORGEJO_TOKEN"), &get("FORGEJO_LOGIN")) }; // fj signed in as them
+    // T-460: an account outside the team: the same run, wrapped in `podman run --rm -i …` with only its worktree, its git
+    // folder, its jcode home and read-only programs inside (crate::work_container); Err = it does not start at all
+    let mut ct_err: Option<String> = None;
+    if let Some(st) = &ct {
+        let env_all: Vec<(String, String)> = prov_env.iter().chain(relay_env.iter()).chain(harness_env.iter()).chain(fe.iter()).cloned().collect();
+        let files: Vec<PathBuf> = wm["files"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| f["path"].as_str().map(PathBuf::from)).collect();
+        let git_dir = Some(wd.repo.join(".git")).filter(|g| !wd.dir.join(".git").is_dir() && g.is_dir() && wd.dir != wd.repo);
+        let home = crate::jcode::home_for(&a.dir, &hprov);
+        let never: Vec<PathBuf> = vec![hub.root().to_path_buf(), hub.mills_dir(), w.wt.projects_root.clone(), w.wt.wt_root.clone(), w.wt.repo.clone(), hub.root().join("profiles"), a.dir.clone()];
+        let cli = st.cli();
+        let file_args = hprov["args"].as_array().map(|x| x.len()).unwrap_or(0);
+        let plan = crate::work_container::Plan { name: crate::work_container::name(hub.cfg().port, &run_id), program: &command, args: &spec.args, file_args, env: &env_all, worktree: &wd.dir, git_dir, home: &home, files: &files, extra: mcp_mounts.clone(), never_whole: &never };
+        match crate::work_container::build(st, &cli, crate::work_container::ids_of(&wd.dir), &plan) {
+            Ok(b) => {
+                cmd = tokio::process::Command::new(&b.program);
+                cmd.args(&b.args).current_dir(&spec.cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(false);
+                for (k, v) in &b.env { cmd.env(k, v); }
+                crate::work_container::register(&run_id, st, &b.name);
+                w.emit(&sx.key, json!({ "type": "bridge_info", "text": "Your account is outside the team, so this run works in a container of its own: it sees only this session's folder." }));
+            }
+            Err(e) => ct_err = Some(format!("Work could not be put in its container, so it did not start: {e}")),
+        }
+    } else {
+        for (k, v) in prov_env.iter().chain(relay_env.iter()).chain(harness_env.iter()).chain(fe.iter()).chain(fj_env.iter()) { cmd.env(k, v); }
+    }
     #[cfg(windows)]
     { cmd.creation_flags(0x0800_0000); }
     let (h, a2, id, sx2) = (hub.clone(), a.clone(), run_id.clone(), sx.clone());
     drop(tx);
     tokio::spawn(async move {
         let w = h.work();
+        if let Some(e) = ct_err { if let Some(t) = &or_tok { crate::openrouter::relay_forget(t); } w.emit(&sx2.key, json!({ "type": "bridge_error", "text": e })); w.finish(&*h, &a2, &sx2, &id, json!(-2)); return; }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => { if let Some(t) = &or_tok { crate::openrouter::relay_forget(t); } w.emit(&sx2.key, json!({ "type": "bridge_error", "text": format!("Could not start {command}: {e}") })); w.finish(&*h, &a2, &sx2, &id, json!(-2)); return; }
+            Err(e) => { crate::work_container::forget(&id); if let Some(t) = &or_tok { crate::openrouter::relay_forget(t); } w.emit(&sx2.key, json!({ "type": "bridge_error", "text": format!("Could not start {command}: {e}") })); w.finish(&*h, &a2, &sx2, &id, json!(-2)); return; }
         };
         if let Some(r) = w.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&sx2.key) { r.pid = child.id(); }
         if let Some(mut stdin) = child.stdin.take() { let inp = input.clone(); tokio::spawn(async move { let _ = stdin.write_all(inp.as_bytes()).await; let _ = stdin.shutdown().await; }); }
@@ -1305,6 +1344,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
         let code = child.wait().await.ok().and_then(|s| s.code()).map(|c| json!(c)).unwrap_or(Value::Null);
         if let Some(t) = err_task { let _ = t.await; }
         if let Some(t) = &or_tok { crate::openrouter::relay_forget(t); } // the run's relay dies with it
+        crate::work_container::stop(&id); // T-460: its container (`--rm` took it already; a killed client may have left it)
         w.finish(&*h, &a2, &sx2, &id, code);
     });
     ndjson(rx)
@@ -1678,7 +1718,8 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let effective = if s(&st, "model").is_empty() { w.default_model_of(a) } else { s(&st, "model") };
             answer(200, json!({ "model": s(&st, "model"), "provider": if s(&st, "provider").is_empty() { "host".into() } else { s(&st, "provider") }, "effective": effective, "effectiveProvider": eff }))
         }
-        "/api/projects" if get => answer(200, json!({ "projects": w.project_list(), "project": w.project_of(a) })),
+        // T-460: the projects this account may see, with owner / members / mine
+        "/api/projects" if get => answer(200, json!({ "projects": w.project_list_for(a), "project": w.project_of(a) })),
         // { name } = start a new project; { url, name? } = pull in a repo (bridge/worktree.js new / clone, as this person)
         "/api/projects" if post => {
             let b = r.json(); let (name, url) = (s(&b, "name"), s(&b, "url"));
@@ -1687,7 +1728,7 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let wt = &w.wt; let (ok, out, err) = tokio::task::block_in_place(|| wt.tool(&args, &env));
             let made = regex::Regex::new(r"(?m)^(?:Created project|Pulled in) ([^:]+):").unwrap().captures(&out).map(|c| c[1].to_string());
             match made.filter(|_| ok) {
-                Some(pj) => { w.projects_changed(); answer(200, json!({ "project": pj, "projects": w.project_list() })) }
+                Some(pj) => { w.projects_changed(); crate::project_access::claim(hub.root(), &pj, u); answer(200, json!({ "project": pj, "projects": w.project_list_for(a) })) } // T-460: who started it owns it
                 None => { let e = err.trim().lines().last().unwrap_or("").trim_start_matches("Error: ").to_string(); let e = if e.is_empty() { out.trim().lines().last().unwrap_or("Could not make the project.").to_string() } else { e }; answer(if e.contains("exists already") { 409 } else { 400 }, json!({ "error": e })) }
             }
         }
@@ -1720,11 +1761,12 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             if !ok { let (st, e) = fail(&out, &err, "Forgejo did not make the repo."); return Some(answer(st, json!({ "error": e, "stage": "repo-create" }))); }
             env.push(("USERNAME".into(), u.clone())); env.push(("USER".into(), u.clone()));
             let (ok, out, err) = tokio::task::block_in_place(|| wt.tool(&["new", name.as_str()], &env));
+            if ok { crate::project_access::claim(hub.root(), &name, u); } // T-460: who started it owns it
             if !ok { let (st, e) = fail(&out, &err, "Could not make the project."); return Some(answer(st, json!({ "error": format!("{e} ({full} was made on Forgejo; it is empty and yours to delete or reuse.)"), "stage": "new", "repo": full }))); }
             let (ok, out, err) = tokio::task::block_in_place(|| wt.tool(&["--project", name.as_str(), "publish", full.as_str(), "--private"], &env));
             w.projects_changed();
             if !ok { let (st, e) = fail(&out, &err, "Could not publish the project."); return Some(answer(st, json!({ "error": format!("{e} (the project {name} exists here; \"publish\" can be run again.)"), "stage": "publish", "project": name, "repo": full }))); }
-            answer(200, json!({ "project": name, "repo": full, "private": true, "log": out.trim(), "projects": w.project_list() }))
+            answer(200, json!({ "project": name, "repo": full, "private": true, "log": out.trim(), "projects": w.project_list_for(a) }))
         }
         "/api/workspace" if post => {
             let b = r.json();
@@ -1739,6 +1781,7 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             }
             let want = if !s(&b, "project").is_empty() { s(&b, "project") } else if !b["workspace"].is_null() && b["workspace"] != json!("") { HUB_PROJECT.into() } else { String::new() };
             let pj = match w.wt.project(&want) { Ok(p) => p, Err(e) => return Some(answer(400, json!({ "error": e }))) };
+            if !w.may_open(a, &pj.name) { return Some(answer(403, Work::not_shared(&pj.name))); } // T-460: an account outside the team
             let Some(sx) = sess(&b) else { return Some(no_session()) };
             if w.busy_key(&sx.key) { return Some(answer(409, json!({ "error": "Wait for the current reply (or stop it) before switching." }))); }
             let wd = match if !sx.own { w.wt.ensure(u, &pj.name) } else { w.wt.ensure_session(u, sx.tree(), &pj.name) } { Ok(x) => x, Err(e) => return Some(answer(500, json!({ "error": format!("Could not prepare your worktree: {e}") }))) };
@@ -1992,6 +2035,8 @@ async fn llm_via(hub: &Arc<dyn AiHub>, r: &Req, tok: &str, sub: &str) -> Resp {
 }
 /// The background freshness checks: every 5 minutes for anyone who ran something in the last day.
 pub fn start(hub: &Arc<dyn AiHub>) {
+    // T-460: Work containers a previous run of this hub (its port) left behind go (quiet when there is no engine)
+    { let (st, port) = (crate::work_container::Settings::from_config(hub.cfg()), hub.cfg().port); tokio::task::spawn_blocking(move || crate::work_container::sweep(&st, port)); }
     let h = hub.clone();
     tokio::spawn(async move { loop {
         tokio::time::sleep(Duration::from_secs(300)).await;

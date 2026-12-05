@@ -421,6 +421,8 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
                 // the name as the project spells it; the hub's own project is the default (no "project" key), as /api/workspace keeps it
                 match w.wt.project(pj) { Ok(p) => { if p.hub { st.remove("project"); } else { st.insert("project".into(), json!(p.name)); } } Err(_) => return Some(answer(400, json!({ "error": "Unknown project." }))) }
             }
+            // T-460: an account outside the team starts only in a project it may open (never the hub's own, the default)
+            if named && !none { let pj = st.get("project").and_then(Value::as_str).unwrap_or(""); if !w.may_open(a, pj) { return Some(answer(403, crate::work::Work::not_shared(pj))); } }
             let sid = new_sid();
             // a named start lands in the person's own worktree of the project (or the scratch folder) at once
             let mut landed = Value::Null;
