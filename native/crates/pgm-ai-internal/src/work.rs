@@ -1122,6 +1122,8 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let (mut fb_pair, mut fb_line): (Option<String>, Option<String>) = (None, None);
     if let Some((fp, pair, line)) = crate::openrouter::fallback_for(&**hub, &a.username, prov_o.as_ref()) { prov_o = Some(fp); fb_pair = Some(pair); fb_line = Some(line); }
     let model = fb_pair.clone().unwrap_or(model);
+    // T-460: an account outside the team has no Claude and no AI host to fall back on, only the OpenRouter models shared with it
+    if prov_o.is_none() && w.outside(&a.username) { return one_line(json!({ "type": "bridge_error", "text": "This account is outside the team: its Work runs only through the OpenRouter models shared with it (in a container of its own), and none is shared with it yet. Ask the person whose OpenRouter key it is to share one with you (AI Admin → My OpenRouter keys → Share with…)." })); }
     let Some(prov) = prov_o else { return one_line(json!({ "type": "bridge_error", "text": ai.with_peer_note("No AI is available for Work: this hub has no Claude of its own and no AI host offering one is connected. Ask the person whose AI host it is to start it (the heart), or hook up an AI of your own in Settings.") })) };
     let Some(harness) = Work::harness_of(&prov) else { return one_line(json!({ "type": "bridge_error", "text": "Your chosen AI provider can run neither Claude Code nor Jcode PGM, so it cannot run Work. Pick a Claude or a Jcode PGM model in the dropdown." })) };
     let prov_env = Work::claude_env(&prov).unwrap_or_default();

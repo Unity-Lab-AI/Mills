@@ -9197,7 +9197,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const run = await chat(O, 'hello from outside r889', { fresh: true });
     const errs = run.events.filter((e) => e.type === 'bridge_error').map((e) => e.text).join(' | ');
     const ran = run.events.some((e) => e.type === 'assistant' || e.type === 'result');
-    check('R889', 'a Work message of an account outside the team with the hub\'s Claude (the default) is refused in words: its Work runs only through OpenRouter, in a container; nothing runs',
+    check('R889', 'a Work message of an account outside the team with no OpenRouter model shared with it is refused in words (never the hub\'s Claude or an AI host): its Work runs only through OpenRouter, in a container; nothing runs',
       run.status === 200 && /outside the team/.test(errs) && /OpenRouter/.test(errs) && !ran, `status ${run.status} · errors: ${errs.slice(0, 220)} · ran ${ran}`);
   } else for (const [id, l] of [['R886', 'an outside account\'s project list'], ['R887', 'share / unshare'], ['R888', 'a hidden project is not opened'], ['R889', 'no Claude Code for an outside account']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   });

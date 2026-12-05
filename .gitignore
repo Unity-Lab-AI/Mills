@@ -72,6 +72,8 @@ bridge/client-ledger.jsonl.tmp
 bridge/cache-ledger.jsonl.tmp
 bridge/cache-ledger.backfilled
 bridge/window-ledger.jsonl
+# who owns which project and who it is shared with (T-460): data, never shipped
+bridge/project-access.json
 # Work's tool-output shaping (5.88.0): its ledger (numbers only) and the default account's stash of whole outputs
 bridge/shape-ledger.jsonl
 bridge/context-stash/

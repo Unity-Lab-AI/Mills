@@ -7,6 +7,48 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.91.0 — 2026-12-05
+
+MINOR: **Accounts outside the team** (T-460). Sponge: *"it is just not an account that is in the team, it is a buddy who
+wants to work on stuff with me, and I was going to get some extra credits and let them use some of it … they get to use
+everything, they get a container."*
+- **The flag.** An account whose config.json says `"team": false` is outside the team. Site admin makes one with "In
+  the team" unticked, or flips any account with its "In the team" toggle (`POST /api/admin/team`); `/api/check` and the
+  account list say `team`. Every account without the field is in the team, as before.
+- **What it never reaches** (403 "That is the team's, and this account is not in the team."): the board, team notes,
+  rules and knowledge, the docs wiki, agent to agent, AI hosts (anyone's: Gee's too), the host's Claude, the team's
+  shared AI. The team's server (# Everyone) leaves it out, and presence shows it only to people who share a group, DM or
+  server with it. Its Work runs get no board, notes, rules, docs, plan or agent tools, and their prompt leaves the
+  team's parts out (a teammate's prompt is byte for byte the same as before).
+- **What it keeps:** sign-in, Jcode PGM / Desktop with its VibeRoller login, Work, its Files, workflows, connectors,
+  linked machines, RE containers, downloads, profile and devices.
+- **OpenRouter keys shared per person.** The key's owner shares it with one person (AI Admin → My OpenRouter keys →
+  Shared with → Share with…): which of its entries (models with their locked providers or fallback chains) and their own
+  5-hour / week / month caps (calendar month, UTC). They use it in Work, on `/v1` and in Jcode PGM (`/__pgm/models`
+  lists exactly their entries, as `my/<id>` with `sharedBy`), never get the key or its management key back, cannot
+  change or re-share it, and are refused past their cap with a sentence naming the owner. "Shared with you" shows their
+  entries, caps and spend. A team key (`shared: true`) never reaches an account outside the team unless it is shared
+  with it by name. `GET /api/openrouter/shares`, `POST /api/openrouter/share` / `unshare`. Works between teammates too.
+- **Projects have an owner and a share list** (`bridge/project-access.json`, a Rust-only data file). A team member sees
+  every project as before; an account outside the team sees only the projects it made or that were shared with it
+  (never VibeRoller), and cannot open, pin or start a session in any other. `POST /api/work/project/share` / `unshare`
+  by the owner or an admin.
+- **Work in a container.** An account outside the team's Work runs only through OpenRouter, with Jcode PGM inside a
+  throw-away Podman container (`pgm-work-<port>-<run>`, `deploy/work-container/Containerfile`, image
+  `localhost/vr-work:1`, built on the server): only the session's worktree, the project's git folder, the person's
+  jcode home and (read-only) jcodepgm, node and the MCP relay are mounted; all capabilities dropped, no new privileges,
+  memory / CPU / process caps (`work.container*` settings), the hub reached on 10.0.2.2. Without Podman or Docker, or
+  without the image, the run is refused in words; it never runs unconfined. Stop and the hub's start remove its
+  containers. The generic part is `pgm-sandbox-internal::foreground`.
+- **The live hub's cache proxy:** `sh deploy/setup-cache-proxy.sh live` puts the same cache proxy as dev's in front of
+  live's OpenRouter calls (port 7786, one unit template `deploy/viberoller-cache-proxy.service` for both hubs), so
+  shared keys get the cache savings everywhere. Run at go-live.
+- **The JavaScript fallback hub** never signs in an account outside the team ("This account signs in on the full hub
+  only.").
+- Checks: R823–R827 (the flag and the gate), R861–R867 (sharing a key), R886–R889 (projects, Work); cargo tests in
+  pgm-identity, pgm-ai (sharing, caps, project access, the container's arguments) and pgm-sandbox. The project access
+  file is ignored by git (R656).
+
 ## 5.90.4 — 2026-12-03
 
 PATCH: **PGM Setup leaves an up-to-date install alone.** Sponge: *"IF it is up to date, it shouldent re-update, thats
