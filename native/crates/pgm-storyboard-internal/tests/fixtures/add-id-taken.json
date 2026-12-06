@@ -1,0 +1,6 @@
+{
+  "about": "add: an explicit id that is in use is refused",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "add", "kind": "card", "id": "c1", "x": 0, "y": 0 }],
+  "expect": { "error": "id already used: c1", "index": 0 }
+}

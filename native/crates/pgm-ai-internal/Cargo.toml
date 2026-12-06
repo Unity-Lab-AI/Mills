@@ -25,6 +25,8 @@ pgm-context-internal = { path = "../pgm-context-internal" }
 pgm-plan-internal = { path = "../pgm-plan-internal" }
 # T-460: Work runs of accounts outside the team go into a foreground container (pgm_sandbox_internal::Foreground)
 pgm-sandbox-internal = { path = "../pgm-sandbox-internal" }
+# T-461: the storyboard_* Work tools run the storyboard library over the session's worktree
+pgm-storyboard-internal = { path = "../pgm-storyboard-internal" }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 http-body-util = "0.1.5"

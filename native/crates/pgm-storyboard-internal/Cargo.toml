@@ -1,0 +1,17 @@
+[package]
+name = "pgm-storyboard-internal"
+description = "PGM_Storyboard_Internal (PsyGraphMediaStoryboardInternal): a shared thinking surface over a folder of files, for people and AI (T-461): the board document (the editor core's format: cards, images, frames, threads, stickies, outlines, typed links), its commands (one JSON format for the UI, a model and a patch), proposals (ghosts) with accept / reject, the diffable .storyboard/<name>.board.json file, a folder's files behind a safe path, layout helpers, the outline text and search, export to a Hyper Workflow or markdown, the model prompt, one HTTP-agnostic service and the tool set"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+pgm-core-internal = { path = "../pgm-core-internal" }
+pgm-workflow-internal = { path = "../pgm-workflow-internal" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }

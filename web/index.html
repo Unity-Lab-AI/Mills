@@ -307,6 +307,7 @@
   .calNum { font-size: .75rem; font-weight: 700; align-self: flex-start; }
   .calTask { font-size: .72rem; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; padding: .05rem .3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .calTask.s-done { opacity: .5; text-decoration: line-through; } .calTask.overdue { background: color-mix(in srgb, #ff6b6b 18%, var(--panel)); }
+  #story { display: flex; flex-direction: column; } #storyBody { flex: 1; min-height: 0; display: flex; } #storyBody .sb { height: auto; }
   #tasks { display: flex; flex-direction: column; } #taskPaneBody { flex: 1; min-height: 0; overflow-y: auto; padding: .5rem; display: flex; flex-direction: column; gap: .4rem; }
   .tpHead { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-top: .4rem; }
   .tpNone { font-size: .78rem; color: var(--muted); }
@@ -1076,6 +1077,7 @@
 </style>
 <!-- the finish: depth, surfaces, tiles, rail, cards and badges, all built from the theme's variables (loaded last, so it wins) -->
 <link rel="stylesheet" href="polish.css">
+<link rel="stylesheet" href="storyboard.css">
 </head>
 <body>
 <!-- VibeRoller icon set: one sprite of custom line icons (24×24 grid, round 1.9 px strokes in the text colour,
@@ -1748,6 +1750,7 @@
       <button type="button" data-pane="edit" title="Show / minimize the file editor"><i><svg class="ic"><use href="#i-code"/></svg></i><span class="lbl">Editor</span></button>
       <button type="button" data-pane="chat" title="Show / minimize the Claude chat"><i><svg class="ic"><use href="#i-bot"/></svg></i><span class="lbl">Claude</span></button>
       <button type="button" data-pane="tasks" title="Show / minimize your board tasks"><i><svg class="ic"><use href="#i-tasks"/></svg></i><span class="lbl">Tasks</span></button>
+      <button type="button" data-pane="story" title="Show / minimize the Storyboard: cards, files, threads and arrows over this session's worktree, for you and the AI together"><i><svg class="ic"><use href="#i-board"/></svg></i><span class="lbl">Storyboard</span></button>
       <button type="button" data-pane="roomPane" title="Show / minimize the team chat"><i><svg class="ic"><use href="#i-chat"/></svg></i><span class="lbl">Team chat</span><span class="badge" id="railRoomBadge" hidden></span></button>
       <span class="grow"></span>
       <button type="button" data-downloads title="Download: Vibe Roller Desktop and Vibe Roller AI Host, for Windows and Linux"><i><svg class="ic"><use href="#i-download"/></svg></i><span class="lbl">Download</span></button>
@@ -1841,6 +1844,12 @@
         <button class="ghost" id="tpOpenBoard" title="Open the full board">Board</button>
         <button class="ghost min" data-min="tasks" title="Minimize">—</button></div>
       <div id="taskPaneBody"></div>
+    </section>
+    <!-- PGM Storyboard (T-461): web/storyboard-ui.js on the editor foundation, over the session's worktree (/api/storyboard/) -->
+    <section id="story" hidden>
+      <div class="bar"><span><svg class="ic lead"><use href="#i-board"/></svg>Storyboard</span><span class="grow"></span>
+        <button class="ghost min" data-min="story" title="Minimize">—</button></div>
+      <div id="storyBody"></div>
     </section>
     <section id="roomPane" hidden>
       <div class="bar"><span>Team chat</span>
@@ -2098,7 +2107,7 @@ const cacheable = (res) => { const cc = (res.headers.get('cache-control') || '')
 // The Work session on screen ('' = the first one, as older pages and hubs know it): the calls that belong to one
 // session carry ?session=<id> (T-238: Start work opens a new session of its own).
 let SESSION = '';
-const SESSION_PATHS = /^\/api\/(chat|stop|model|workspace|archive\/(save|open)|work\/(current|queue|attach|git|share|draft|enhance|history))(\/|\?|$)/;
+const SESSION_PATHS = /^\/api\/(chat|stop|model|workspace|archive\/(save|open)|storyboard|work\/(current|queue|attach|git|share|draft|enhance|history))(\/|\?|$)/;
 const withSession = (path) => (SESSION && SESSION_PATHS.test(path) && !/[?&]session=/.test(path) ? path + (path.includes('?') ? '&' : '?') + 'session=' + encodeURIComponent(SESSION) : path);
 // Planner mode (T-275): the id of the planner session open here ('' = the normal Work session). Its requests name it (?session=).
 const PLAN_KEY = NS + 'vr.planSession';
@@ -3578,6 +3587,7 @@ const SLASH = [
   { cmd: '/sessions', desc: 'Open your sessions: ongoing and saved, with search', local: () => SESSIONS.show(true) },
   { cmd: '/board', desc: 'Open the team board', local: () => showScreen('board') },
   { cmd: '/tasks', desc: 'Show / hide the Tasks pane', local: () => togglePane('tasks') },
+  { cmd: '/storyboard', desc: 'Show / hide the Storyboard pane: cards, files, threads and arrows over this worktree, for you and the AI (/storyboard <name> opens that board)', args: '[name]', local: (a) => { if (!layout.show.story) togglePane('story'); else if (!a) return togglePane('story'); if (a && typeof STORYBOARD !== 'undefined') setTimeout(() => STORYBOARD.open(String(a).trim()), 50); } },
   { cmd: '/chat', desc: 'Show / hide the team chat pane', local: () => togglePane('roomPane') },
   { cmd: '/settings', desc: 'Open Settings', local: () => openSettings() },
   { cmd: '/review', desc: 'Ask Claude to review the pending changes', args: '[what]' },
@@ -4027,7 +4037,7 @@ async function openWorkSession(id) {
     if (currentDirty || curRun) await saveCurrent(); else clearTimeout(currentSaveTimer);
     SESSION = id === L.primary ? '' : id;
     planSession = s.mode === 'planner' ? id : ''; try { if (planSession) sessionStorage.setItem(PLAN_KEY, planSession); else sessionStorage.removeItem(PLAN_KEY); } catch {}
-    paintPlanner();
+    paintPlanner(); storyOnSession();
     await SESSIONS.release(id); // the list stops following it in the background (its conversation is saved first)
     log.innerHTML = ''; queue.length = 0; sendNowMessage = null; queuePanel.render(); transcript = []; transcriptFrom = 0; archiveId = null; archiveTitle = null; savedLen = 0; lastSaveAt = 0;
     curRun = null; runEnded = false; fresh = false; slotWait = false; hideThinking(); setBusy(false);
@@ -5447,9 +5457,25 @@ $('roomInput').addEventListener('keydown', (e) => {
 function sysRoom(t) { const d = document.createElement('div'); d.className = 'sys bad'; d.append(ic('warn', 'lead'), t); $('roomLog').append(d); scrollNew($('roomLog'), true); } // a problem with what you just did: you see it
 
 // ── Work layout: left bar, resizable / minimizable panes, team chat docked or floating ──
-const PANES = ['files', 'edit', 'chat', 'tasks', 'roomPane'];
-const PANE_WIDTH = { files: 240, edit: 440, chat: 440, tasks: 300, roomPane: 360 };
-const defaultLayout = () => ({ show: { files: true, edit: true, chat: true, tasks: false, roomPane: false }, size: {}, roomMode: 'dock', float: { x: 120, y: 120, w: 420, h: 520 }, railOpen: false });
+const PANES = ['files', 'edit', 'chat', 'tasks', 'story', 'roomPane'];
+const PANE_WIDTH = { files: 240, edit: 440, chat: 440, tasks: 300, story: 760, roomPane: 360 };
+const defaultLayout = () => ({ show: { files: true, edit: true, chat: true, tasks: false, story: false, roomPane: false }, size: {}, roomMode: 'dock', float: { x: 120, y: 120, w: 420, h: 520 }, railOpen: false });
+// The Storyboard pane (T-461): web/storyboard-ui.js is mounted the first time the pane shows, over the session's worktree
+// through the hub's /api/storyboard/ (the page's api() signs the calls); the AI side panel asks /api/storyboard/ask.
+let storyMounted = false;
+function storyShow() {
+  if (storyMounted || typeof STORYBOARD === 'undefined' || !$('storyBody')) return; storyMounted = true;
+  const ask = async (q) => { const res = await api('/api/storyboard/ask', { method: 'POST', body: JSON.stringify(q) }); const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data.error || (res.status === 404 ? 'This hub has no AI for the storyboard yet.' : 'The hub answered ' + res.status + '.')); return data; };
+  STORYBOARD.mount($('storyBody'), { base: '/api/storyboard/', api, by: (me && me.username) || USER_NAME || 'you', icon: ic, ask });
+  storyOnSession();
+}
+// the pane follows the session on screen (api() adds ?session= to /api/storyboard/*): its boards are the session's worktree's,
+// and the first one opens by itself
+function storyOnSession() {
+  const c = storyMounted && typeof STORYBOARD !== 'undefined' ? STORYBOARD.current : null; if (!c) return;
+  c.state.watchGen++; c.state.name = null;
+  Promise.resolve(c.listBoards()).then(() => { const b = c.state.boards && c.state.boards[0]; if (b) c.open(b.name); else c.editor.load({ schema: 1, seq: 0, items: {}, links: {}, meta: {} }); }).catch(() => {});
+}
 let layout = defaultLayout();
 const layoutKey = () => 'mills.layout.' + (me ? me.username : '');
 function loadLayout() {
@@ -5471,6 +5497,7 @@ function applyLayout() {
     if (!last) { const s = document.createElement('div'); s.className = 'split'; s.title = 'Drag to resize'; el.after(s); bindSplit(s, el, $(vis[i + 1])); }
   });
   $('panesEmpty').hidden = vis.length > 0;
+  if (inWork && vis.includes('story')) storyShow();
   const win = $('roomFloat');
   win.hidden = !(inWork && layout.show.roomPane && layout.roomMode === 'float');
   if (!win.hidden) {
@@ -6782,6 +6809,8 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 <script src="editor/kinds-workflow.js"></script>
 <script src="editor/kinds-boxes.js"></script>
 <script src="editor/workflows-ui.js"></script>
+<script src="editor/kinds-storyboard.js"></script>
+<script src="storyboard-ui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

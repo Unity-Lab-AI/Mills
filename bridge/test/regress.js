@@ -15351,6 +15351,115 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     check('R451', L447.R451, ec.R451.ok && hub451.ok, ec.R451.detail + hub451.detail);
   }
   });
+  await block('storyboard-hub', async () => {
+  // R895 to R899 (T-461, the hub's part): PGM Storyboard on the Rust hub. /api/storyboard/* mounts the library (pgm-storyboard-internal)
+  // on the Work session's worktree, so a board is <worktree>/.storyboard/<name>.board.json; a Work run's model reaches the same boards
+  // through the storyboard_* team tools (the fake Claude's STORYBOARD script); the watch long-polls the file; ask runs the person's
+  // AI (the fake Claude answers the library's prompt) and only dry-runs what it proposes. The frozen JavaScript hub has none of it.
+  {
+    const L895 = {
+      R895: 'a Work session\'s worktree gets a storyboard: boards/new makes it, board answers the document with its etag, apply with that etag changes it and stamps the account as by, a stale etag is refused (409) with the current document, and the file .storyboard/<name>.board.json sits in the worktree with each item and link on one line; no session named means the first one, an unknown session is 404, nobody signed out gets in (401)',
+      R896: 'the storyboard\'s files are the worktree\'s: files?q= lists them (never .git), GET file reads a text file with its kind in x-sb-kind, POST file writes one into the worktree; a path with .., an absolute path, one that climbs out of the worktree and one under .storyboard/ are refused (400) and nothing lands outside',
+      R897: 'a Work run\'s model changes the storyboard through the team tools: storyboard_add lands as a proposal (ghost) by "<harness>:<model>@<provider>", storyboard_read shows the outline with ids and the proposal, storyboard_accept clears the ghost, storyboard_list names the board; GET tools gives the library\'s tool set and both team MCP servers (team-mcp.js over stdio, the native host\'s mcp-tools.json) offer every one of them',
+      R898: 'board/watch answers changed: true (with the new etag) within 25 s when the board is written meanwhile, and changed: false when its short max passes with nothing',
+      R899: 'ask: the person\'s AI answers a question about a selection with text and commands that dry-run clean on the board (by names the model; nothing is written, the etag stands), an unknown board is 404 and an empty question 400; an account outside the team has its own boards in its own scratch folder and, with no AI of its own, is told noAi',
+    };
+    const sb = (p, tok, body, hdr) => call('/api/storyboard/' + p, tok, body, hdr);
+    const wtA = path.join(SCRATCH, 'worktrees', 't-admin');
+    const boardFile = (name) => path.join(wtA, '.storyboard', name + '.board.json');
+    // R895
+    const mk = await sb('boards/new', A, { name: 'r895-plan', title: 'R895 plan' }), e1 = (mk.data || {}).etag || '';
+    const got = await sb('board?name=r895-plan', A);
+    const ap = await sb('board/apply', A, { name: 'r895-plan', etag: e1, commands: [{ type: 'add', kind: 'card', id: 'c1', x: 0, y: 0, props: { title: 'First idea', text: 'r895' } }, { type: 'add', kind: 'card', id: 'c2', x: 300, y: 0, props: { title: 'Second idea' } }, { type: 'connect', from: 'c1', to: 'c2', props: { kind: 'flow' } }] });
+    const stale = await sb('board/apply', A, { name: 'r895-plan', etag: e1, commands: [{ type: 'delete', ids: ['c1'] }] });
+    const after = await sb('board?name=r895-plan', A), file895 = (() => { try { return fs.readFileSync(boardFile('r895-plan'), 'utf8'); } catch { return ''; } })();
+    const items = ((after.data || {}).doc || {}).items || {}, links = ((after.data || {}).doc || {}).links || {}, link = Object.values(links)[0] || {};
+    // the file: 2-space JSON whose items and links are one `    "<id>": { ... }` line each (so a diff shows one changed card as one line)
+    const entryLines = file895.split('\n').filter((l) => /^    "[a-z]+\d+": \{.*\},?$/.test(l)), entries = Object.keys(items).length + Object.keys(links).length;
+    const primary = ((await call('/api/work/sessions', A)).data || {}).primary || '';
+    const named = await sb('boards?session=' + encodeURIComponent(primary), A), noSess = await sb('board?name=r895-plan&session=s-no-such-r895', A), anon = await sb('boards');
+    check('R895', L895.R895, mk.status === 200 && !!e1 && got.status === 200 && got.data.etag === e1 && got.data.doc.meta.storyboard.by === 't-admin' && ap.status === 200 && !!ap.data.etag && ap.data.etag !== e1
+      && stale.status === 409 && stale.data.etag === ap.data.etag && ((stale.data.doc || {}).items || {}).c1 && after.data.etag === ap.data.etag && items.c1 && items.c1.by === 't-admin' && items.c2 && Object.keys(links).length === 1 && link.by === 't-admin' && link.from && link.from.item === 'c1'
+      && !!file895 && entries === 3 && entryLines.length === entries && named.status === 200 && (named.data.boards || []).some((b) => b.name === 'r895-plan') && noSess.status === 404 && anon.status === 401,
+      `new ${mk.status} etag ${e1.slice(0, 8)}; board ${got.status} by ${got.data.doc && got.data.doc.meta.storyboard.by}; apply ${ap.status} -> ${(ap.data.etag || '').slice(0, 8)}; stale ${stale.status} (doc with c1: ${!!((stale.data.doc || {}).items || {}).c1}); items ${Object.keys(items).join(',')} by ${items.c1 && items.c1.by}, links ${Object.keys(links).join(',')} by ${link.by}; file ${file895.length} bytes, ${entryLines.length} entry lines of ${entries}; by session id ${named.status}, unknown session ${noSess.status}, signed out ${anon.status}`);
+    // R896
+    const fl = await sb('files?q=LAWS', A), all896 = await sb('files?limit=500', A);
+    const paths = (d) => ((d.data || {}).files || []).map((f) => f.path);
+    const rd = await fetch(H + '/api/storyboard/file?path=LAWS.md', { headers: { Authorization: 'Bearer ' + A } }).then(async (r) => ({ status: r.status, kind: r.headers.get('x-sb-kind'), cache: r.headers.get('cache-control'), text: await r.text() })).catch((e) => ({ status: 0, text: e.message }));
+    const wr = await sb('file', A, { path: 'r896/note.md', text: '# r896\nhello' });
+    const written = (() => { try { return fs.readFileSync(path.join(wtA, 'r896', 'note.md'), 'utf8'); } catch { return ''; } })();
+    const bad = [{ path: '../r896-out.md', text: 'x' }, { path: path.join(SCRATCH, 'r896-abs.md'), text: 'x' }, { path: 'r896/../../r896-out2.md', text: 'x' }, { path: '.storyboard/r896.board.json', text: '{}' }];
+    const refused = []; for (const b of bad) refused.push((await sb('file', A, b)).status);
+    const landed = ['r896-out.md', 'r896-abs.md', 'r896-out2.md'].filter((f) => fs.existsSync(path.join(SCRATCH, f)) || fs.existsSync(path.join(SCRATCH, 'worktrees', f))).concat(fs.existsSync(boardFile('r896')) ? ['.storyboard/r896.board.json'] : []);
+    fs.rmSync(path.join(wtA, 'r896'), { recursive: true, force: true });
+    check('R896', L895.R896, fl.status === 200 && paths(fl).includes('LAWS.md') && paths(all896).length > 10 && paths(all896).every((p) => !/^\.git(\/|$)/.test(p)) && rd.status === 200 && rd.kind === 'markdown' && /no-store/.test(rd.cache || '') && /^# VibeRoller team laws/.test(rd.text)
+      && wr.status === 200 && written === '# r896\nhello' && refused.every((s) => s === 400) && landed.length === 0,
+      `files?q=LAWS ${fl.status} ${JSON.stringify(paths(fl)).slice(0, 80)}; ${paths(all896).length} files, .git listed ${paths(all896).some((p) => /^\.git(\/|$)/.test(p))}; read ${rd.status} kind ${rd.kind} cache ${rd.cache}; write ${wr.status} (${JSON.stringify(written)}); refused ${refused.join('/')}; landed outside: ${landed.join(',') || 'nothing'}`);
+    // R897: the fake Claude's STORYBOARD script (bridge/test/fake-claude.js) through the team relay, as the run's own model
+    const mk897 = await sb('boards/new', A, { name: 'r897-run', title: 'R897' });
+    const t897 = await chat(A, 'STORYBOARD r897-run', { fresh: true }), o897 = JSON.parse((texts(t897.events).match(/SB:(\{.*\})/) || [])[1] || '{}');
+    const b897 = (await sb('board?name=r897-run', A)).data || {}, added = o897.add && o897.add.id ? ((b897.doc || {}).items || {})[o897.add.id] : null;
+    const tools = await sb('tools', A), toolNames = ((tools.data || {}).tools || []).map((t) => t.name);
+    const mcpList = (cmd, args) => new Promise((done) => {
+      const c = spawn(cmd, args, { env: { ...process.env, MILLS_BRIDGE: 'http://127.0.0.1:1', MILLS_INTERNAL: 'x', MILLS_ACCOUNT: 't-user', MILLS_CONTEXT_FETCH: '' }, windowsHide: true });
+      let o = ''; const t = setTimeout(() => c.kill(), 15000);
+      c.stdout.on('data', (d) => { o += d; if (o.split('\n').slice(0, -1).some((l) => /"id":2[,}]/.test(l))) c.kill(); });
+      c.on('error', () => {}); c.on('close', () => { clearTimeout(t); try { done(o.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools); } catch { done([]); } });
+      c.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'regress', version: '1' } } }) + '\n');
+      c.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    });
+    const jsTools = await mcpList(process.execPath, [path.join(BRIDGE, 'team-mcp.js')]), natTools = (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team; } catch { return []; } })();
+    const sameAs = (list) => toolNames.length > 0 && toolNames.every((n) => list.some((t) => t.name === n && t.description === ((tools.data.tools.find((x) => x.name === n) || {}).description || '').replace(/\{USER\}/g, 'x')));
+    const proposedBy = (o897.outline || '').match(/\(proposed by ([^)]+)\)/), byModel = (s) => /^claude:[^@\s:]+@[^@\s]+$/.test(s || '');
+    check('R897', L895.R897, mk897.status === 200 && o897.add && o897.add.proposed === true && /^c\d+$/.test(o897.add.id || '') && !!proposedBy && byModel(proposedBy[1]) && (o897.outline || '').includes(`${o897.add.id} card "From the model"`)
+      && o897.accepted === true && !!added && added.ghost === undefined && byModel(added.by) && added.by === proposedBy[1] && (o897.boards || []).includes('r897-run')
+      && tools.status === 200 && toolNames.length >= 12 && toolNames.includes('storyboard_add') && sameAs(jsTools) && sameAs(natTools),
+      `add ${JSON.stringify(o897.add || o897).slice(0, 120)}; outline says ${proposedBy ? proposedBy[0] : 'no proposal (' + String(o897.outline).slice(0, 100) + ')'}; accepted ${o897.accepted} ${o897.acceptError || ''}; on the board: ${added ? `by ${added.by}, ghost ${JSON.stringify(added.ghost)}` : 'not there'}; boards ${JSON.stringify(o897.boards)}; tools ${toolNames.length}, team-mcp.js has them all ${sameAs(jsTools)}, mcp-tools.json ${sameAs(natTools)}`);
+    // R898
+    const cur = ((await sb('board?name=r895-plan', A)).data || {}).etag || '';
+    const t0 = Date.now(), watching = sb('board/watch?name=r895-plan&etag=' + encodeURIComponent(cur) + '&max=20000', A);
+    await sleep(700);
+    const ap2 = await sb('board/apply', A, { name: 'r895-plan', etag: cur, commands: [{ type: 'add', kind: 'sticky', x: 0, y: 300, props: { text: 'r898 woke the watch' } }] });
+    const woke = await watching, dt = Date.now() - t0;
+    const q0 = Date.now(), quiet = await sb('board/watch?name=r895-plan&etag=' + encodeURIComponent((woke.data || {}).etag || '') + '&max=700', A), qdt = Date.now() - q0;
+    check('R898', L895.R898, ap2.status === 200 && woke.status === 200 && woke.data.changed === true && woke.data.etag === ap2.data.etag && dt < 25000 && quiet.status === 200 && quiet.data.changed === false && quiet.data.etag === ap2.data.etag && qdt >= 600 && qdt < 10000,
+      `apply ${ap2.status}; watch ${woke.status} changed ${woke.data && woke.data.changed} after ${dt} ms (etag matches ${woke.data && woke.data.etag === ap2.data.etag}); quiet watch changed ${quiet.data && quiet.data.changed} after ${qdt} ms`);
+    // R899: the fake Claude answers the library's prompt (fake-claude.js); an account outside the team has no AI at all
+    const before899 = ((await sb('board?name=r895-plan', A)).data || {}).etag || '';
+    const asked = await sb('ask', A, { name: 'r895-plan', selection: ['c1'], message: 'add one more idea next to it r899' }), dry = asked.data || {};
+    const after899 = ((await sb('board?name=r895-plan', A)).data || {}).etag || '';
+    const noBoard = await sb('ask', A, { name: 'r899-none', message: 'x' }), noMsg = await sb('ask', A, { name: 'r895-plan' });
+    const O899 = 't-out899';
+    fs.mkdirSync(path.join(SB, 'profiles', O899), { recursive: true });
+    fs.writeFileSync(path.join(SB, 'profiles', O899, 'config.json'), JSON.stringify({ user: 'Tout899', team: false }));
+    spawnSync(process.execPath, [path.join(SB, 'set-password.js'), '--profile', O899, 'pw-t-out899-0001'], { cwd: SB, encoding: 'utf8' });
+    const O = ((await login(O899, 'pw-t-out899-0001', 'device-out899-aaaaaaaa')).data || {}).token || '';
+    const oMk = await sb('boards/new', O, { name: 'r899-out', title: 'Outside' }), oList = await sb('boards', O), oAsk = await sb('ask', O, { name: 'r899-out', message: 'hello' });
+    const oFolder = (oList.data || {}).folder || '', oFile = !!oFolder && fs.existsSync(path.join(oFolder, '.storyboard', 'r899-out.board.json'));
+    check('R899', L895.R899, asked.status === 200 && typeof dry.text === 'string' && dry.text.length > 0 && Array.isArray(dry.commands) && dry.commands.length >= 1 && dry.commands[0].type === 'add' && Array.isArray(dry.problems) && dry.problems.length === 0 && byModel(dry.by) && dry.etag === before899 && after899 === before899
+      && noBoard.status === 404 && noMsg.status === 400 && !!O && oMk.status === 200 && oList.status === 200 && /_scratch/.test(oFolder) && oFile && oAsk.status === 200 && oAsk.data.noAi === true && Array.isArray(oAsk.data.commands) && oAsk.data.commands.length === 0,
+      `ask ${asked.status} text ${JSON.stringify(dry.text).slice(0, 60)} commands ${JSON.stringify(dry.commands).slice(0, 100)} problems ${JSON.stringify(dry.problems).slice(0, 100)} by ${dry.by}; etag kept ${after899 === before899}; no board ${noBoard.status}, no message ${noMsg.status}; outside: signed in ${!!O}, new ${oMk.status}, folder ${oFolder.slice(-40)} file ${oFile}, ask ${oAsk.status} noAi ${oAsk.data && oAsk.data.noAi} (${JSON.stringify((oAsk.data || {}).text || (oAsk.data || {}).error).slice(0, 80)})`);
+    // the boards were the test's: the worktree goes back to how it was
+    fs.rmSync(path.join(wtA, '.storyboard'), { recursive: true, force: true });
+  }
+  });
+  await block('storyboard-editor', async () => {
+  // R890 to R894 (T-461, phases 1 to 3, the visible part): PGM Storyboard on the editor foundation. No hub route is touched
+  // here (the hub's /api/storyboard/* and the Rust library's own tests come with their own block): the core's extensions,
+  // the fixtures both implementations must pass, the kinds in the fake DOM, the screen in a vm on a stub service, and the
+  // standalone page; all in bridge/test/editor-check.js.
+  {
+    const L890 = {
+      R890: 'storyboard core (web/editor/core.js, backwards compatible): a frame is a container whose members keep relative coordinates and are hit, selected and linked at their absolute place; a link keeps its props and refuses a kind outside the schema; setLinkProp, reorder, setGhost (never changes who made it) and attach (keeps the absolute place, refuses a cycle) behave; paste keeps link props and by / at, drops the ghost mark, gives fresh ids; by / at are stamped only when the editor has a by; a thread draws its own replies, a collapsed frame hides its members, every kind has the universal edge ports; the workflow editor is unchanged (R447 to R452 still pass)',
+      R891: 'the shared storyboard fixtures (native/crates/pgm-storyboard-internal/tests/fixtures/*.json: { doc, commands, expect }): the JavaScript core applies each patch and ends with the expected document (canonical JSON) or the expected refusal; "no fixtures yet" passes until the Rust library writes them',
+      R892: 'the storyboard kinds (web/editor/kinds-storyboard.js) drawn by the view in a fake DOM: every kind fills an HTML body; a card shows title, status pill, pin, markdown, tags and a by · when footer; a sticky inside a frame sits at its absolute place in its colour; an image shows the file through the url hook; an outline is a nested checklist; a thread hangs off its item with a tether and stacks its replies (no items of their own); a proposal is dashed with a "proposed by" chip and accept / reject marks; links go edge to edge styled per kind with arrowheads and a label pill; presence rings, the minimap and the zoom controls are there; search and activity work',
+      R893: 'the Storyboard screen (web/storyboard-ui.js in a vm on a stub service): opening a board loads it; three quick edits become one board/apply with etag, by and plain commands; a 409 reloads the board and puts the local change back on top, softly said; a watch answer with a new etag refreshes and highlights what is new; the Files tab lists the folder\'s files and dropping one on the canvas makes a card (an image file an image); the AI tab\'s answer lands as ghosts signed by the AI and saved as setGhost, Accept all clears them and saves that; an undo or paste is sent as plain commands in a safe order',
+      R894: 'the standalone web/storyboard.html references only relative assets that exist, loads the scripts in order with both stylesheets, asks the service at api/ with "you" as the fallback name; sw.js caches the new files; index.html has the Storyboard pane, its rail button, its /storyboard command and loads the scripts after the workflow screen; every storyboard script passes node --check; storyboard.css is built on the theme tokens',
+    };
+    const ec = await require('./editor-check.js').run(Object.keys(L890));
+    for (const id of Object.keys(L890)) check(id, L890[id], ec[id].ok, ec[id].detail);
+  }
+  });
   await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });

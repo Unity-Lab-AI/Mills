@@ -1,0 +1,6 @@
+{
+  "about": "connect: an item cannot link to itself",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "connect", "from": "c1", "to": "c1" }],
+  "expect": { "error": "an item cannot connect to itself", "index": 0 }
+}

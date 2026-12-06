@@ -4202,6 +4202,7 @@ dependencies = [
  "pgm-plan-internal",
  "pgm-platform-internal",
  "pgm-sandbox-internal",
+ "pgm-storyboard-internal",
  "regex",
  "reqwest",
  "serde",
@@ -4376,6 +4377,16 @@ name = "pgm-sandbox-internal"
 version = "0.1.0"
 dependencies = [
  "pgm-core-internal",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pgm-storyboard-internal"
+version = "0.1.0"
+dependencies = [
+ "pgm-core-internal",
+ "pgm-workflow-internal",
  "serde",
  "serde_json",
 ]
@@ -7313,6 +7324,7 @@ dependencies = [
  "pgm-platform-internal",
  "pgm-rag-internal",
  "pgm-sandbox-internal",
+ "pgm-storyboard-internal",
  "pgm-sync-internal",
  "pgm-workflow-engine-internal",
  "regex",

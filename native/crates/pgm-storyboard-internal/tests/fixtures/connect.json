@@ -1,0 +1,15 @@
+{
+  "about": "connect: ends as an id, as item.port or as an object; the kind defaults to flow; links are l<seq>",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 }, "c2": { "kind": "card", "x": 300, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [
+    { "type": "connect", "from": "c1", "to": "c2", "props": { "label": "then" } },
+    { "type": "connect", "from": "c2.out", "to": { "item": "c1", "port": "in" }, "props": { "kind": "depends" } }
+  ],
+  "expect": { "schema": 1, "seq": 4, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160, "parent": null, "props": {} },
+    "c2": { "id": "c2", "kind": "card", "x": 300, "y": 0, "w": 240, "h": 160, "parent": null, "props": {} } },
+    "links": {
+    "l3": { "id": "l3", "from": { "item": "c1", "port": "out" }, "to": { "item": "c2", "port": "in" }, "props": { "kind": "flow", "label": "then" } },
+    "l4": { "id": "l4", "from": { "item": "c2", "port": "out" }, "to": { "item": "c1", "port": "in" }, "props": { "kind": "depends" } } },
+    "meta": {} }
+}

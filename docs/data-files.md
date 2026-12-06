@@ -111,6 +111,12 @@ In `<root>` for the default account, in `<root>/profiles/<name>/` for the others
 | `Docs/scaffolded.json` | Which projects' wikis were already scaffolded, once per project. | `vr-hub/src/modules/docs.rs` | no |
 | `Mcp/connectors.json` | MCP connectors (T-412), secrets kept as hashes; config can move the folder. | `vr-hub/src/modules/connectors.rs` | no |
 
+Not the hub's data at all: a PGM Storyboard (T-461) is `.storyboard/<name>.board.json` **in the Work session's worktree**
+(`<worktreeRoot>/<project>/<user>[.<id>]/`, or the scratch folder of a session with no project), next to the files its
+cards talk about, written by `pgm-storyboard-internal` alone (one line per item and link, so it diffs; the Rust hub's
+`/api/storyboard/*` and the `storyboard_*` Work tools mount the library there). It travels with the worktree, not with
+the hub's files above, and the JavaScript hub never reads it.
+
 ## AI host files (on the host machine)
 
 These live in the host's own folder, not on the hub (`native/crates/pgm-ai-internal/src/host/folder.rs`):

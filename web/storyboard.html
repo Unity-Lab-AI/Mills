@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Storyboard</title>
+<!-- PGM Storyboard, standalone (T-461): the same editor foundation and screen as VibeRoller's Work pane, over any folder
+     through `jcodepgm storyboard serve <folder>` (the service at /api/, no hub). Every asset path is relative: this file is
+     embedded by the serve command as it is. The theme tokens below are the page's own (VibeRoller's default dark theme,
+     and a light one when the system asks for it); polish.css derives the rest from them. -->
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
+    --accent: #7c9cff; --me: #23304f; --me-text: var(--text); --on-accent: #0b0d12; --bad: #ff6b6b; --good: #4fd18b; --warn: #e6a14f;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f7f7f9; --panel: #ffffff; --line: #dfe3ea; --text: #1d2130; --muted: #6b7384; --accent: #3b63d8; --on-accent: #ffffff; --bad: #c62828; --good: #1e8449; --warn: #b8740f; color-scheme: light; }
+  }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { flex: 1; min-height: 0; display: flex; }
+  .ic { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.15em; }
+  .ic.lead { margin-right: .35rem; }
+  #offline { position: fixed; inset: auto 12px 12px auto; padding: 8px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  #offline[hidden] { display: none; }
+</style>
+<link rel="stylesheet" href="polish.css">
+<link rel="stylesheet" href="storyboard.css">
+</head>
+<body>
+<!-- the icons the screen uses (the same symbols as VibeRoller's sprite) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9.2 4v16M14.8 4v16M5.6 7.5h1.6M11.2 7.5h1.6M11.2 10.5h1.6M16.8 7.5h1.6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 18l-6-6 6-6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.5H15"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h10"/></symbol>
+  <symbol id="i-flow" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="5" rx="1.5"/><rect x="14" y="15" width="7" height="5" rx="1.5"/><path d="M10 6.5h4a3 3 0 0 1 3 3V15"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4.5 4.5v12.5h-12z"/><path d="M13.5 3.5V8.5h5M9.5 13h5M9.5 16.5h5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.7"/><path d="M20.5 15.5l-4.8-4.5-9.2 8"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7.5L3.5 12 8 16.5M16 7.5l4.5 4.5-4.5 4.5M13.5 5l-3 14"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.2 13.8a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.1 1.1M13.8 10.2a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.1-1.1"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3.5h6l-1 5.2 3.5 3.3H6.5L10 8.7z"/><path d="M12 12v8.5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 5.5h15a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H10l-5.5 4v-4h0a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z"/><path d="M8 10h8M8 13h5"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 6.5L4 12l5.5 5.5"/><path d="M4.5 12h9a6 6 0 0 1 6 6v.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5z"/><path d="M14 6.8l3.2 3.2M4.5 19.5h15"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M4 6.5l1.6 1.6L8.5 5M4 12.5l1.6 1.6 2.9-3.1M4 18.5l1.6 1.6 2.9-3.1M11.5 6.5h8.5M11.5 12.5h8.5M11.5 18.5h6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5L3.5 10.6l6.6 3.3 3.3 6.6z"/><path d="M10.1 13.9l4.2-4.2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.8l4.4 4.2L19 7.2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.2 5.1 1.8-5.1 1.9L12 17.6l-1.9-5.2L5 10.5l5.1-1.8z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M10.3 4.3a2 2 0 0 1 3.4 0l7.2 12.6a2 2 0 0 1-1.7 3H4.8a2 2 0 0 1-1.7-3z"/><path d="M12 9.5v4.5"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/></symbol>
+</svg>
+<div id="app"></div>
+<div id="offline" hidden role="status"></div>
+<script src="editor/core.js"></script>
+<script src="editor/view.js"></script>
+<script src="editor/kinds-storyboard.js"></script>
+<script src="md.js"></script>
+<script src="storyboard-ui.js"></script>
+<script>
+// no hub here: the service sits at /api/ next to this page; who you are comes from GET /api/me, else "you"
+(async () => {
+  const token = new URLSearchParams(location.search).get('token') || '';
+  let by = 'you';
+  try { const r = await fetch('api/me', { headers: token ? { Authorization: 'Bearer ' + token } : {} }); if (r.ok) { const j = await r.json(); by = j.who || j.username || j.name || by; } } catch { /* no /api/me: "you" */ }
+  const sb = STORYBOARD.mount(document.getElementById('app'), { base: 'api/', token, by });
+  const want = new URLSearchParams(location.search).get('board');
+  try {
+    const list = await sb.client.boards(); const boards = list.boards || [];
+    const name = want && boards.some((b) => b.name === want) ? want : boards.length ? boards[0].name : null;
+    if (name) await sb.open(name); else { const r = await sb.client.newBoard('ideas', 'Ideas'); await sb.listBoards(); await sb.open(r.name || 'ideas'); }
+  } catch (e) { const o = document.getElementById('offline'); o.textContent = 'The storyboard service is not answering: ' + e.message; o.hidden = false; }
+})();
+</script>
+</body>
+</html>

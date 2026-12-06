@@ -1,0 +1,6 @@
+{
+  "about": "accept / reject only act on proposals",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "reject", "ids": ["c1"] }],
+  "expect": { "error": "c1 is not a proposal", "index": 0 }
+}

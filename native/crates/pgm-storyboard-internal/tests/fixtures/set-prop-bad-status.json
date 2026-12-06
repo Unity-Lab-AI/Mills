@@ -1,0 +1,6 @@
+{
+  "about": "setProp: the kind's schema is checked; the error names the property",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "setProp", "ids": ["c1"], "key": "status", "value": "maybe" }],
+  "expect": { "error": "Status must be one of: idea, doing, decided, dropped", "index": 0, "path": "status" }
+}

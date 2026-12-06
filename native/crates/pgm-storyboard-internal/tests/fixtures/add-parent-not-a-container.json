@@ -1,0 +1,6 @@
+{
+  "about": "container rules: only a frame or thread holds items",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "add", "kind": "sticky", "x": 0, "y": 0, "parent": "c1" }],
+  "expect": { "error": "parent is not a frame or thread: c1", "index": 0 }
+}

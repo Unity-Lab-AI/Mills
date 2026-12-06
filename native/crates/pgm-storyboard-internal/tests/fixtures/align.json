@@ -1,0 +1,13 @@
+{
+  "about": "align: top, then distribute-h (equal gaps between the outermost two)",
+  "doc": { "items": {
+    "c1": { "kind": "card", "x": 0, "y": 0, "w": 100, "h": 50 },
+    "c2": { "kind": "card", "x": 200, "y": 30, "w": 100, "h": 50 },
+    "c3": { "kind": "card", "x": 500, "y": 10, "w": 100, "h": 50 } } },
+  "commands": [{ "type": "align", "ids": ["c1", "c2", "c3"], "mode": "top" }, { "type": "align", "ids": ["c1", "c2", "c3"], "mode": "distribute-h" }],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 0, "y": 0, "w": 100, "h": 50, "parent": null, "props": {} },
+    "c2": { "id": "c2", "kind": "card", "x": 250, "y": 0, "w": 100, "h": 50, "parent": null, "props": {} },
+    "c3": { "id": "c3", "kind": "card", "x": 500, "y": 0, "w": 100, "h": 50, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}

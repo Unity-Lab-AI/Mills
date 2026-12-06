@@ -1,0 +1,13 @@
+{
+  "about": "attach: into a frame and out of one, keeping the place on the board (coordinates convert)",
+  "doc": { "items": {
+    "f1": { "kind": "frame", "x": 100, "y": 100, "w": 480, "h": 320 },
+    "c2": { "kind": "card", "x": 150, "y": 180, "w": 240, "h": 160 },
+    "c3": { "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160, "parent": "f1" } } },
+  "commands": [{ "type": "attach", "id": "c2", "parent": "f1" }, { "type": "attach", "id": "c3", "parent": null }],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "f1": { "id": "f1", "kind": "frame", "x": 100, "y": 100, "w": 480, "h": 320, "parent": null, "props": {} },
+    "c2": { "id": "c2", "kind": "card", "x": 50, "y": 80, "w": 240, "h": 160, "parent": "f1", "props": {} },
+    "c3": { "id": "c3", "kind": "card", "x": 110, "y": 110, "w": 240, "h": 160, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}

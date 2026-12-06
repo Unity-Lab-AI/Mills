@@ -1,0 +1,8 @@
+{
+  "about": "resize: only the given sides change",
+  "doc": { "items": { "c1": { "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "resize", "id": "c1", "w": 300, "h": 200 }],
+  "expect": { "schema": 1, "seq": 1, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 10, "y": 10, "w": 300, "h": 200, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}

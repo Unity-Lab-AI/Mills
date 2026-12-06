@@ -1,0 +1,9 @@
+{
+  "about": "place: absolute positions, what a drag sends",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 }, "s2": { "kind": "sticky", "x": 0, "y": 0, "w": 160, "h": 120 } } },
+  "commands": [{ "type": "place", "positions": { "c1": [40, 80], "s2": [300, 12.5] } }],
+  "expect": { "schema": 1, "seq": 2, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 40, "y": 80, "w": 240, "h": 160, "parent": null, "props": {} },
+    "s2": { "id": "s2", "kind": "sticky", "x": 300, "y": 12.5, "w": 160, "h": 120, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}
