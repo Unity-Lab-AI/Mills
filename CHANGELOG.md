@@ -7,6 +7,13 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.91.1 — 2026-12-06
+
+PATCH: the nightly of 2026-12-05 was red on one cargo test, `pgm-platform-internal`'s
+`a_local_server_answers_and_a_closed_port_does_not`: it bound a free port, let it go and expected nothing to answer
+there, and a scratch hub of the suite running beside it took that port in between. It now asks port 1 (only root binds
+below 1024), so nothing a test run starts can answer there. Test only; pgm-libs 5.39.1 carries the same.
+
 ## 5.91.0 — 2026-12-05
 
 MINOR: **Accounts outside the team** (T-460). Sponge: *"it is just not an account that is in the team, it is a buddy who
