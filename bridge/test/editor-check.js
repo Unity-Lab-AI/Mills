@@ -1,8 +1,9 @@
 'use strict';
 // The editor foundation's logic checks (T-205, R447 to R452): web/editor/core.js in Node, with no DOM and no tool but the
-// small ones made here, then the same core with the two real plugins; and PGM Storyboard's (T-461, R890 to R894): the
+// small ones made here, then the same core with the two real plugins; and PGM Storyboard's (T-461, R890 to R894, R901): the
 // core's extensions, the shared fixtures, the storyboard kinds in the fake DOM, the screen on a stub service, the
-// standalone page. Used by regress.js (the editor block, the storyboard-editor block) and runnable alone:
+// standalone page, the persistent AI chat / Save as a file / board task and the Storyboard screen of index.html (5.93.0).
+// Used by regress.js (the editor block, the storyboard-editor block) and runnable alone:
 // node bridge/test/editor-check.js [R890 R893 ...]
 const fs = require('fs');
 const path = require('path');
@@ -466,6 +467,80 @@ async function r893() {
   return out;
 }
 
+// 5.93.0 (R901): the AI panel is one continuing conversation per board, kept by the service (its picker saved with it);
+// a board-only note is saved as a file; a card becomes a board task; and index.html's Storyboard screen (the tile next to
+// Work, the screen with its project picker, the routing to it)
+async function r901() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  fakeDom(); const View = require(path.join(WEB, 'view.js')).VrEditorView, SB = require(SB_PATH);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < (ms || 3000)) await sleep(5); return f(); };
+  const mk = (items) => ({ schema: 1, seq: 10, items, links: {}, meta: { storyboard: { name: 'demo', title: 'Demo', by: 'sam', created: 1, aiProposes: true, folder: '.' } } });
+  const card = (id, title, x, props) => ({ id, kind: 'card', x, y: 0, w: 240, h: 160, parent: null, props: Object.assign({ title, status: 'idea' }, props || {}), by: 'sam', at: 1 });
+  const serverDoc = mk({ i1: card('i1', 'First', 0, { file: 'notes/a.md' }), i2: card('i2', 'Note', 300, { text: 'body of the note' }) });
+  let etag = 'e1', n = 1; const chat = { ai: { provider: 'p1', model: 'm1' }, messages: [{ who: 'me', text: 'earlier question', by: 'sam', at: 1 }, { who: 'ai', text: 'earlier answer', by: 'claude:opus@host', at: 2, proposed: 1 }] };
+  const chatPosts = [], puts = [], tasks = [], asks = [], watchers = [];
+  const reply = (status, data) => ({ status, ok: status < 300, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+  const api = async (p, o) => {
+    o = o || {}; const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined, rel = p.replace('/api/storyboard/', '');
+    if (rel === 'boards') return reply(200, { folder: '/srv/demo/proj', boards: [{ name: 'demo', title: 'Demo', items: 2, links: 0, updatedAt: 1 }] });
+    if (rel.startsWith('board?name=demo')) return reply(200, { doc: serverDoc, etag, files: { 'notes/a.md': { kind: 'markdown', size: 120, mtime: 1 } } });
+    if (rel === 'board/apply') { etag = 'e' + (++n); return reply(200, { etag, problems: [] }); }
+    if (rel.startsWith('board/watch')) return new Promise((res) => watchers.push(res));
+    if (rel === 'chat?name=demo') return reply(200, chat);
+    if (rel === 'chat' && method === 'POST') { chatPosts.push(body); if (body.clear) chat.messages = []; if ('ai' in body) chat.ai = body.ai || {}; for (const m of [].concat(body.add || [])) chat.messages.push(Object.assign({ by: 'sam', at: 9 }, m)); return reply(200, chat); }
+    if (rel === 'file' && method === 'POST') { puts.push(body); return reply(200, { path: body.path, kind: 'markdown', size: 1, mtime: 1 }); }
+    if (rel.startsWith('file?path=')) return reply(200, '# A note');
+    if (rel.startsWith('files?')) return reply(200, { files: [] });
+    return reply(404, { error: 'no such route' });
+  };
+  // the host's ask: keeps the turn as the hub does (the whole conversation comes back as `messages`)
+  const ask = async (q) => { asks.push(q); chat.messages = chat.messages.concat([{ who: 'me', text: q.message, by: 'sam', at: 3 }, { who: 'ai', text: 'Kept answer.', by: 'claude:' + (q.model || 'default') + '@' + (q.provider || 'host'), at: 4, proposed: 1 }]); return { text: 'Kept answer.', commands: [{ type: 'add', kind: 'card', id: 'g' + asks.length, x: 0, y: 400, props: { title: 'G' } }], by: 'claude:opus@p1', messages: chat.messages }; };
+  const toTask = async (c) => { tasks.push(c); return { id: 'T-77' }; };
+  const aiChoices = () => [{ value: '|opus', label: 'Claude · Opus' }, { value: 'p1|m1', label: 'OpenRouter · m1' }];
+  const ctx = { console, document: global.document, setTimeout, clearTimeout, setImmediate, Promise, JSON, Math, Date, Array, Object, String, Number, Set, Map, Error, isFinite, encodeURIComponent, VrEditorCore: core, VrEditorView: View, VrKindsStoryboard: SB, fetch: api, navigator: {}, URL: undefined };
+  vm.createContext(ctx); ctx.window = ctx; ctx.self = ctx;
+  vm.runInContext(fs.readFileSync(SB_UI, 'utf8'), ctx);
+  const host = new N('div'), inst = ctx.STORYBOARD.mount(host, { base: '/api/storyboard/', api, by: 'sam', ask, aiChoices, toTask, saveDelay: 10 });
+  const ed = inst.editor; const text = () => host.textContent;
+  await inst.open('demo'); await until(() => inst.state.chatKept === true); inst.showPane('ai');
+  t('opening a board loads its conversation so far from the service and shows it, signed and with its proposals', inst.state.chat.length === 2 && /earlier question/.test(text()) && /earlier answer/.test(text()) && /opus \(AI\)/.test(text()) && /1 proposal/.test(text()), text().slice(-300));
+  const sel = () => host.find((x) => x.tag === 'select' && x.attrs['aria-label'] === 'Which AI answers on this board')[0];
+  t('the picker offers Default and the page\'s choices, and shows the board\'s saved choice', !!sel() && sel().children.length === 3 && sel().value === 'p1|m1', sel() && sel().value);
+  const ta = () => host.find((x) => x.tag === 'textarea' && x.attrs['aria-label'] === 'Message to the AI')[0];
+  ta().value = 'and now?'; ta().onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} }); await until(() => !inst.state.busy && asks.length === 1);
+  t('a question carries the board\'s AI choice (provider, model) and the service\'s whole conversation replaces the screen\'s, with the proposals counted on the answer', asks[0].provider === 'p1' && asks[0].model === 'm1' && inst.state.chat.length === 4 && inst.state.chat[3].text === 'Kept answer.' && inst.state.chat[3].added === 1 && !!ed.item('g1') && !!ed.item('g1').ghost, JSON.stringify([asks[0].provider, asks[0].model, inst.state.chat.length]));
+  sel().value = '|opus'; await sel().onchange(); await sleep(5);
+  ta().value = 'again'; ta().onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} }); await until(() => !inst.state.busy && asks.length === 2);
+  t('changing the picker saves the choice with the board (chat POST ai) and the next question goes to that AI', chatPosts.some((b) => b.ai && b.ai.provider === '' && b.ai.model === 'opus') && asks[1] && asks[1].provider === '' && asks[1].model === 'opus' && inst.state.chat[5] && inst.state.chat[5].by === 'claude:opus@host', JSON.stringify([chatPosts, asks[1] && [asks[1].provider, asks[1].model], inst.state.chat.length, inst.state.chat[5]]).slice(0, 300));
+  const clear = host.find((x) => x.tag === 'button' && x.attrs.title === 'Forget this conversation (the board stays)')[0]; await clear.onclick({ stopPropagation() {} }); await sleep(5);
+  t('Forget clears the conversation on the service and on screen; the board is untouched', chatPosts.some((b) => b.clear === true) && chat.messages.length === 0 && inst.state.chat.length === 0 && !!ed.item('g1') && !!ed.item('i1'));
+  // a board-only note becomes a file; a file card does not offer it
+  const labels = (id) => inst.menu({ item: id }).map((e) => e.label);
+  t('a note offers "Save as a file…"; a card that shows a file does not; both offer "Make a board task"', labels('i2').includes('Save as a file…') && !labels('i1').includes('Save as a file…') && labels('i1').includes('Make a board task') && labels('i2').includes('Make a board task'), labels('i1').join(' | '));
+  const saveAction = inst.menu({ item: 'i2' }).find((e) => e.label === 'Save as a file…').action; saveAction();
+  await until(() => host.find((x) => x.tag === 'input' && x.attrs['aria-label'] === 'A path in the folder (markdown)').length === 1);
+  const pathIn = host.find((x) => x.tag === 'input' && x.attrs['aria-label'] === 'A path in the folder (markdown)')[0], okBtn = host.find((x) => x.tag === 'button' && x.textContent.trim() === 'OK')[0];
+  const suggested = pathIn.value; okBtn.onclick({ stopPropagation() {} }); await until(() => puts.length === 1 && ed.item('i2').props.file === 'notes/note.md');
+  t('Save as a file suggests notes/<slug>.md, writes the note as markdown with its title as the heading, and the card shows the file now (its text gone)', suggested === 'notes/note.md' && puts[0] && puts[0].path === 'notes/note.md' && puts[0].text === '# Note\n\nbody of the note' && ed.item('i2').props.file === 'notes/note.md' && ed.item('i2').props.text === undefined, JSON.stringify(puts[0]));
+  await inst.menu({ item: 'i1' }).find((e) => e.label === 'Make a board task').action(); await sleep(10);
+  t('Make a board task hands the card to the page (title, text with the file and the board) and the card keeps the task\'s id, drawn as a chip; the menu then names the task', tasks.length === 1 && tasks[0].title === 'First' && /File: notes\/a\.md/.test(tasks[0].body) && tasks[0].board === 'demo' && tasks[0].id === 'i1' && ed.item('i1').props.task === 'T-77' && host.find((x) => x.className && x.className.includes('sb-task')).length === 1 && labels('i1').includes('Board task T-77'), JSON.stringify(tasks[0]).slice(0, 160));
+  t('the Files tab names the folder by its last segment (the whole path as the tooltip)', (() => { inst.showPane('files'); const h4 = host.find((x) => x.tag === 'h4' && /^Files/.test(x.textContent))[0]; return h4 && h4.textContent.trim() === 'Files · proj' && h4.attrs.title === '/srv/demo/proj'; })());
+  t('an empty board hides the minimap (sb-blank on the canvas) and a board with items shows it', (() => { const c = host.find((x) => x.className && x.className.split(' ').includes('sb-canvas'))[0]; const withItems = !c.className.includes('sb-blank'); ed.load({ schema: 1, seq: 0, items: {}, links: {}, meta: {} }); return withItems && c.className.includes('sb-blank'); })());
+  inst.destroy(); delete global.document;
+  // index.html: the screen and its wiring
+  const index = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'index.html'), 'utf8');
+  t('index.html has the Storyboard tile next to Work, the screen with its project picker, New project and Open in Work, and routes to it (showScreen, SCREENS, presence, sign-out, #storyboard/<project>/<board>)',
+    /id="goStory" class="tile"/.test(index) && index.indexOf('id="goStory"') > index.indexOf('id="goWork"') && index.indexOf('id="goStory"') < index.indexOf('id="goChat"') && /<div id="storyboard" class="screen" hidden>/.test(index) && /id="sbProject"/.test(index) && /id="sbNewProject"/.test(index) && /id="sbOpenWork"/.test(index) && /id="sbScreenBody"/.test(index)
+    && /\$\('goStory'\)\.onclick = \(\) => showScreen\('storyboard'\)/.test(index) && /const SCREENS = \[[^\]]*'storyboard'\]/.test(index) && /if \(name === 'storyboard'\) STORYSCREEN\.show\(\)/.test(index) && /storyboard: 'goStory'/.test(index) && /#\\\/\?storyboard\\b/.test(index)
+    && (index.match(/'workflows', 'storyboard'\]/g) || []).length >= 3);
+  const screenJs = index.slice(index.indexOf('const STORYSCREEN = '), index.indexOf('})();', index.indexOf('const STORYSCREEN = ')));
+  t('the screen asks the hub by project (?project=), remembers the project, makes the first board "ideas" of a project that has none, makes a project through /api/projects/create, and opens Work on the project (the first session switched when idle, a new one when busy)',
+    /'project=' \+ encodeURIComponent\(project\)/.test(screenJs) && /localStorage\.setItem\(KEY\(\), project\)/.test(screenJs) && /newBoard\('ideas', 'Ideas'\)/.test(screenJs) && /\/api\/projects\/create/.test(screenJs) && /\/api\/workspace\?session=/.test(screenJs) && /startSession\(\{ project \}\)/.test(screenJs) && /togglePane\('story'\)/.test(screenJs));
+  t('both the pane and the screen give the storyboard the same AI choices as Work (storyAiChoices: the host\'s models and every provider\'s, those not for Work included) and the board task maker (storyToTask → /api/board/create, labelled storyboard)',
+    (index.match(/aiChoices: storyAiChoices, toTask: storyToTask/g) || []).length === 2 && /function storyAiChoices\(\)/.test(index) && /for \(const p of provs\.filter\(\(x\) => x\.id !== 'host'\)\)/.test(index) && /async function storyToTask\(c\) \{ const r = await json\('\/api\/board\/create'/.test(index) && /labels: \['storyboard'\]/.test(index) && /storyInst = STORYBOARD\.mount/.test(index) && /const c = storyInst;/.test(index));
+  return out;
+}
+
 // the standalone page and the shell: relative assets only, every referenced file exists, sw.js caches the new files
 function r894() {
   const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
@@ -490,7 +565,8 @@ async function run(ids) {
   const want = new Set(ids || ['R447', 'R448', 'R449', 'R450', 'R451', 'R452']), res = {};
   let uiRowsDone = []; if (want.has('R451')) { try { uiRowsDone = await uiRows(); } catch (e) { uiRowsDone = [['the Workflows screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; } }
   let sbUi = []; if (want.has('R893')) { try { sbUi = await r893(); } catch (e) { sbUi = [['the Storyboard screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
-  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452, R890: r890, R891: r891, R892: r892, R893: () => sbUi, R894: r894 };
+  let sbChat = []; if (want.has('R901')) { try { sbChat = await r901(); } catch (e) { sbChat = [['the Storyboard screen (chat, files, tasks) threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
+  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452, R890: r890, R891: r891, R892: r892, R893: () => sbUi, R894: r894, R901: () => sbChat };
   for (const id of Object.keys(groups)) {
     if (!want.has(id)) continue;
     let rows; try { rows = groups[id](); } catch (e) { rows = [['threw: ' + e.message, false, e.stack.split('\n').slice(0, 3).join(' ')]]; }
@@ -501,4 +577,4 @@ async function run(ids) {
 }
 
 module.exports = { run };
-if (require.main === module) { const ids = process.argv.slice(2).filter((a) => /^R\d+$/.test(a)); run(ids.length ? ids : ['R447', 'R448', 'R449', 'R450', 'R451', 'R452', 'R890', 'R891', 'R892', 'R893', 'R894']).then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); }); }
+if (require.main === module) { const ids = process.argv.slice(2).filter((a) => /^R\d+$/.test(a)); run(ids.length ? ids : ['R447', 'R448', 'R449', 'R450', 'R451', 'R452', 'R890', 'R891', 'R892', 'R893', 'R894', 'R901']).then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); }); }

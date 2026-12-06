@@ -9,6 +9,7 @@
 // What a kind's render.html gets (ctx): editor, exec(cmd), selected, zoom, by, now(), md(el, text) (markdown into an
 // element; MD.render when the page has it), fileText(path) -> text | undefined (loading) | null (not readable),
 // fileUrl(path) -> url | null, icon(name) -> element, reply(threadItem, text), open(item), say(text).
+
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -114,7 +115,14 @@
     }
     body.append(h('div', 'sb-fade'));
     el.append(body);
-    if (Array.isArray(p.tags) && p.tags.length) { const t = h('div', 'sb-tags'); for (const tag of p.tags.slice(0, 8)) t.append(h('span', 'sb-tag', tag)); el.append(t); }
+    // tags, the owner (a person or an agent) and the board task the card became (5.93.0), on one row
+    if ((Array.isArray(p.tags) && p.tags.length) || p.owner || p.task) {
+      const t = h('div', 'sb-tags');
+      for (const tag of (p.tags || []).slice(0, 8)) t.append(h('span', 'sb-tag', tag));
+      if (p.owner) { const o = h('span', 'sb-tag sb-owner', ''); o.append(h('span', 'sb-avatar', initials(p.owner)), who(p.owner)); o.title = 'Owner: ' + who(p.owner); t.append(o); }
+      if (p.task) { const k = h('span', 'sb-tag sb-task', ''); k.append(icon(ctx, 'tasks'), p.task); k.title = 'Board task ' + p.task; t.append(k); }
+      el.append(t);
+    }
     el.append(footer(it, ctx));
   }
   function renderImage(it, el, ctx) {
@@ -198,7 +206,7 @@
   // ids are <prefix><seq> per kind (c1, f2, s3 …; links l<seq>), one counter for the board, as the Rust library's fixtures say
   const KINDS = [
     { id: 'card', title: 'Card', category: 'Storyboard', idPrefix: 'c', size: [240, 160], minSize: [80, 40], ports: 'edge',
-      schema: { type: 'object', properties: { title: S('Title', { maxLength: 200 }), text: text('Text'), file: S('File', { maxLength: 500 }), url: S('Link', { maxLength: 2000 }), tags: { type: 'array', title: 'Tags', maxItems: 20 }, status: S('Status', { enum: STATUS }), owner: S('Owner', { maxLength: 80 }), color: colour(), pinned: { type: 'boolean', title: 'Pinned' } } },
+      schema: { type: 'object', properties: { title: S('Title', { maxLength: 200 }), text: text('Text'), file: S('File', { maxLength: 500 }), url: S('Link', { maxLength: 2000 }), tags: { type: 'array', title: 'Tags', maxItems: 20 }, status: S('Status', { enum: STATUS }), owner: S('Owner', { maxLength: 80 }), color: colour(), pinned: { type: 'boolean', title: 'Pinned' }, task: S('Board task', { maxLength: 40 }) } },
       defaults: { props: { status: 'idea', tags: [] } }, render: { resizable: true, html: renderCard, radius: 12 } },
     { id: 'image', title: 'Image', category: 'Storyboard', idPrefix: 'i', size: [240, 180], minSize: [80, 40], ports: 'edge',
       schema: { type: 'object', properties: { file: S('File', { maxLength: 500 }), url: S('Address', { maxLength: 2000 }), caption: S('Caption', { maxLength: 300 }) } },

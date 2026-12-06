@@ -36,7 +36,9 @@ process.stdin.on('end', async () => {
   // real model would, with one command any board takes (a card with its own id) and the person's words as its text
   if (/^You work on a storyboard/.test(opt('--append-system-prompt'))) {
     const said = ((input.match(/The person says:\n([\s\S]*)$/) || [])[1] || 'asked').trim().slice(0, 80);
-    const answer = { text: 'One more card, as asked.', commands: [{ type: 'add', kind: 'card', id: 'ai1', x: 400, y: 0, props: { title: 'From the fake AI', text: said } }] };
+    // 5.93.0 (R900): the earlier turns of the board's chat come before the message; the fake says how many it saw
+    const earlier = ((input.match(/Earlier in this conversation[^\n]*\n([\s\S]*?)\n\nThe person says:/) || [])[1] || '').split('\n').filter((l) => /^(Person|AI): /.test(l)).length;
+    const answer = { text: 'One more card, as asked.' + (earlier ? ' (after ' + earlier + ' earlier turns)' : ''), commands: [{ type: 'add', kind: 'card', id: 'ai1', x: 400, y: 0, props: { title: 'From the fake AI', text: said } }] };
     out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: 'Here is one idea.\n```json\n' + JSON.stringify(answer) + '\n```\n' }] } });
     out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: session, uuid: crypto.randomUUID(), result: 'storyboard answer' });
     return;

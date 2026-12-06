@@ -344,7 +344,8 @@ fn card_schema() -> Value {
         "title": text("Title", 200), "text": text("Text", 100000), "file": text("File", 1000), "url": text("Link", 2000),
         "tags": { "type": "array", "title": "Tags", "maxItems": 50 },
         "status": { "type": "string", "title": "Status", "enum": ["idea", "doing", "decided", "dropped"] },
-        "owner": text("Owner", 120), "color": colour(), "pinned": { "type": "boolean", "title": "Pinned" } } })
+        "owner": text("Owner", 120), "color": colour(), "pinned": { "type": "boolean", "title": "Pinned" },
+        "task": text("Board task", 40) } })
 }
 fn image_schema() -> Value { json!({ "type": "object", "properties": { "file": text("File", 1000), "url": text("Link", 2000), "caption": text("Caption", 500) } }) }
 fn frame_schema() -> Value { json!({ "type": "object", "properties": { "title": text("Title", 200), "color": colour(), "collapsed": { "type": "boolean", "title": "Collapsed" } } }) }

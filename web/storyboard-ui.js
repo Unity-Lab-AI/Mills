@@ -1,13 +1,18 @@
 // The Storyboard screen (T-461): core.js + view.js + the storyboard plugin (kinds-storyboard.js) over the storyboard
 // service (plans/storyboard-contract.md § 4). The same file runs in VibeRoller Work (the #story pane, service at
 // /api/storyboard/, the page's api()) and standalone (web/storyboard.html, service at /api/, a Bearer token or nothing).
-//   window.STORYBOARD = { mount(host, { base, token, api, ask, by, files, saveDelay, icon }), open(name), destroy(), client }
+//   window.STORYBOARD = { mount(host, { base, token, api, ask, by, files, saveDelay, icon, aiChoices, toTask }), open(name), destroy(), client }
 // The screen: a top bar (board picker + new board, a search with live hits that pan to the item, an Add split button with
 // Break down, undo / redo, fit, the side panel toggle, help, a `by` chip), the canvas, a side panel (Properties / Files /
 // Activity / AI). Every exec becomes commands for `board/apply` (debounced, batched into one patch, with `by`); a 409 reloads
 // the board and says so softly; `board/watch` keeps it live (others' and the AI's edits appear with a brief highlight);
 // an image dropped from the OS is written under .storyboard/assets/ and becomes an image item; double-click edits inline;
 // Ctrl+K is the command palette; ? the keyboard help. All text goes in through textContent; nothing is assigned as HTML.
+// The AI panel (5.93.0) is one continuing conversation per board: the service keeps it (`chat`, next to the board file) and
+// `ask` gets the earlier turns; `aiChoices()` gives the picker's options ([{ value: 'provider|model' | '', label }], the
+// same choices Work offers) and the choice is saved with the board's chat, so everyone on the board sees which AI it uses.
+// `toTask({ title, body, board, id })` (when given) makes a board task of a card and answers { id }: the card keeps it.
+
 (function (root) {
   'use strict';
   const core = () => root.VrEditorCore, View = () => root.VrEditorView, SB = () => root.VrKindsStoryboard;
@@ -51,6 +56,8 @@
       outline: (name, ids) => request('GET', 'outline?name=' + enc(name) + (ids && ids.length ? '&ids=' + enc(ids.join(',')) : '')),
       exportWorkflow: (name, ids) => request('POST', 'export/workflow', { name, ids }),
       exportMarkdown: (name, id) => request('POST', 'export/markdown', { name, id }),
+      chat: (name) => request('GET', 'chat?name=' + enc(name)),
+      chatPost: (name, body) => request('POST', 'chat', Object.assign({ name }, body || {})),
     };
   }
 
@@ -98,7 +105,7 @@
     opts = opts || {};
     const C = core(), K = SB(), cl = client(opts), by = opts.by || 'you', saveDelay = opts.saveDelay === undefined ? 400 : opts.saveDelay;
     const icon = (name) => { if (opts.icon) return opts.icon(name); const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); s.setAttribute('class', 'ic'); s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
-    const S = { name: null, etag: null, synced: null, saving: null, again: false, dirty: false, timer: null, watchGen: 0, files: {}, cache: {}, urls: [], boards: [], chat: [], busy: false, ask: opts.ask || null, now: opts.now || (() => Date.now()) };
+    const S = { name: null, etag: null, synced: null, saving: null, again: false, dirty: false, timer: null, watchGen: 0, files: {}, cache: {}, urls: [], boards: [], chat: [], ai: {}, chatKept: null, busy: false, ask: opts.ask || null, now: opts.now || (() => Date.now()) };
     const reg = C.createRegistry(); K.install(reg);
     const ed = C.createEditor({ registry: reg, grid: 8, idPrefix: 'i', linkPrefix: 'l', rootLabel: 'Board', by, now: S.now });
 
@@ -208,7 +215,15 @@
       let r; try { r = await cl.board(name); } catch (e) { say(e.message, true); paintState('not open', 'bad'); return false; }
       S.name = name; S.etag = r.etag; S.files = r.files || {}; ed.load(r.doc); S.synced = C.clone(r.doc); S.dirty = false; boardSel.value = name;
       const meta = ed.meta('storyboard') || {}; if (meta.view && typeof meta.view.zoom === 'number') ed.setView({ zoom: meta.view.zoom, pan: { x: meta.view.x || 0, y: meta.view.y || 0 } }); else view.fit();
-      drawAll(); paintState('saved'); watchLoop(); return true;
+      S.chat = []; S.ai = {}; S.chatKept = null;
+      drawAll(); paintState('saved'); watchLoop(); loadChat(name); return true;
+    }
+    // the board's conversation with the AI so far (the service keeps it next to the board; an older service has none: 404,
+    // the chat then lives on screen only)
+    async function loadChat(name) {
+      try { const r = await cl.chat(name); if (S.name !== name) return; S.chat = Array.isArray(r.messages) ? r.messages.slice() : []; S.ai = r.ai && typeof r.ai === 'object' ? r.ai : {}; S.chatKept = true; }
+      catch (e) { if (S.name !== name) return; S.chatKept = false; }
+      drawChat();
     }
 
     // -- adding, linking, threads, frames, proposals
@@ -287,6 +302,11 @@
         if (it.kind === 'card') { for (const s of K.STATUS) out.push({ label: ((it.props || {}).status === s ? '● ' : '○ ') + s, action: () => run({ type: 'setProp', ids: sel.length ? sel : [it.id], key: 'status', value: s }) }); out.push({ label: (it.props || {}).pinned ? 'Unpin' : 'Pin', action: () => run({ type: 'setProp', ids: [it.id], key: 'pinned', value: !(it.props || {}).pinned }) }, { label: 'Break down…', action: () => { ed.select([it.id]); breakDown(); } }); }
         if (it.kind === 'sticky') for (const c of K.NOTE_COLORS) out.push({ label: ((it.props || {}).color === c ? '● ' : '○ ') + c, action: () => run({ type: 'setProp', ids: [it.id], key: 'color', value: c }) });
         if (it.kind === 'frame') { for (const c of K.COLORS) out.push({ label: ((it.props || {}).color === c ? '● ' : '○ ') + c, action: () => run({ type: 'setProp', ids: [it.id], key: 'color', value: c }) }); out.push({ label: 'Export as markdown', action: () => exportIt('markdown', it.id) }); }
+        if (it.kind === 'card') {
+          out.push({ sep: true });
+          if (!(it.props || {}).file && !(it.props || {}).url) out.push({ label: 'Save as a file…', action: () => saveAsFile(it.id) }); // a board-only note becomes a file of the folder
+          if (opts.toTask) out.push({ label: (it.props || {}).task ? 'Board task ' + it.props.task : 'Make a board task', action: () => toTask(it.id), disabled: !!(it.props || {}).task });
+        }
         out.push({ sep: true }, { label: 'Start a thread', action: () => startThread(it.id) }, { label: 'Duplicate', action: () => ed.duplicate(sel.length ? sel : [it.id]) });
         if (it.parent && ed.item(it.parent)) out.push({ label: 'Take out of ' + (ed.item(it.parent).kind === 'thread' ? 'the thread' : 'the frame'), action: () => run({ type: 'attach', id: it.id, parent: ed.item(it.parent).parent || null }) });
         if (sel.length > 1) out.push({ label: 'Export selection as a workflow', action: () => exportIt('workflow', sel) });
@@ -298,6 +318,25 @@
       out.push({ sep: true }, { label: 'Paste', action: () => { const c = ed.copy(); if (c && c.items.length) ed.paste(c, { dx: 24, dy: 24 }); }, disabled: !ed.selection().length }, { label: 'Fit everything', action: () => view.fit() });
       if (ghostIds().length) out.push({ sep: true }, { label: 'Accept all proposals', action: () => settle(ghostIds(), true) }, { label: 'Reject all proposals', action: () => settle(ghostIds(), false), danger: true });
       return out;
+    }
+    // a board-only note is promoted to a file of the folder (5.93.0): the text goes into the file, the card points at it
+    async function saveAsFile(id) {
+      const it = ed.item(id); if (!it || it.kind !== 'card') return; const p = it.props || {};
+      const slug = String(p.title || 'note').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'note';
+      const path = await askText('Save as a file', 'A path in the folder (markdown)', 'notes/' + slug + '.md'); if (path === null) return;
+      const rel = String(path).trim().replace(/^\/+/, ''); if (!rel) return;
+      const text = (p.title ? '# ' + p.title + '\n\n' : '') + (p.text || '');
+      try { await cl.putFile(rel, text); forget(rel); S.files[rel] = { kind: K.fileKind(rel), size: text.length, mtime: S.now() }; }
+      catch (e) { return say(e.message, true); }
+      const r = run({ type: 'setProp', ids: [id], props: { file: rel, text: null } }); if (r.ok) say(K.baseName(rel) + ' written; the card shows the file now.');
+    }
+    // a card becomes a board task (the page makes it: toTask answers { id }); the card keeps the task's id
+    async function toTask(id) {
+      const it = ed.item(id); if (!it || !opts.toTask) return; const p = it.props || {};
+      if (p.task) return say('This card is board task ' + p.task + ' already.');
+      const title = K.titleOf(it) || 'Storyboard card'; const body = (p.text || '') + (p.file ? '\n\nFile: ' + p.file : '') + '\n\n_From the storyboard ' + (S.name || '') + ', card ' + id + '._';
+      try { const r = await opts.toTask({ title, body: body.trim(), board: S.name, id }); if (r && r.id) { run({ type: 'setProp', ids: [id], key: 'task', value: String(r.id) }); say('Board task ' + r.id + ' made.'); } else if (r !== null) say('No task came back.', true); }
+      catch (e) { say('The task was not made: ' + e.message, true); }
     }
     async function exportIt(what, ids) {
       await flush();
@@ -341,7 +380,8 @@
     async function drawFiles() {
       const P = filesPane; P.textContent = '';
       const q = h('input', { type: 'search', placeholder: 'Search the folder\'s files', 'aria-label': 'Search files' }); q.value = fileQ;
-      P.append(h('h4', { text: 'Files' + (S.folder ? ' · ' + S.folder : '') }), q, h('p', { class: 'sb-hint', text: 'Click to look at a file; drag one onto the board to make a card (or an image).' }));
+      const head = h('h4', { text: 'Files' + (S.folder ? ' · ' + (String(S.folder).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || S.folder) : ''), title: S.folder || null });
+      P.append(head, q, h('p', { class: 'sb-hint', text: 'Click to look at a file; drag one onto the board to make a card (or an image).' }));
       const list = h('div', { class: 'sb-filelist' }); P.append(list); if (fileViewer) P.append(fileViewer);
       let files = Object.keys(S.files || {}).map((p) => Object.assign({ path: p }, S.files[p]));
       if (fileQ.trim() || !files.length) { try { const r = await cl.files(fileQ.trim(), 300); files = r.files || files; } catch { /* the board's own list */ } }
@@ -368,26 +408,51 @@
       P.append(h('h4', { text: 'Activity' })); if (!rows.length) P.append(h('p', { class: 'sb-hint', text: 'Nothing has been changed on this board yet.' }));
       for (const r of rows.slice(0, 200)) { const row = h('div', { class: 'sb-act', role: 'button', tabindex: '0' }, [avatar(r.by), h('b', { text: K.who(r.by) + (r.ghost ? ' proposed ' : ' changed ') + (r.what === 'link' ? 'a ' + r.kind + ' link' : 'the ' + r.kind + ' "' + (r.title || r.id) + '"') }), h('small', { text: K.ago(r.at, S.now()) + ' · ' + r.id })]); row.onclick = () => { if (r.what === 'item') { ed.select([r.id]); view.panTo(r.id); } }; P.append(row); }
     }
+    // which AI answers on this board: '' = the person's default (what Work uses), else 'provider|model' from aiChoices()
+    const aiValue = () => (S.ai && (S.ai.provider || S.ai.model) ? (S.ai.provider || '') + '|' + (S.ai.model || '') : '');
+    const aiParts = (v) => { const i = String(v || '').indexOf('|'); return i < 0 ? { provider: '', model: String(v || '') } : { provider: String(v).slice(0, i), model: String(v).slice(i + 1) }; };
     function drawChat() {
       if (!aiPane) return; const P = aiPane; P.textContent = '';
       const log = h('div', { class: 'sb-chatlog' }), ta = h('textarea', { placeholder: 'Ask about the board, or ask for cards, links, a breakdown… New items come as proposals you accept.', 'aria-label': 'Message to the AI' }), n = ghostIds().length;
-      if (!S.chat.length) log.append(h('p', { class: 'sb-hint', text: 'The AI reads this board (and your selection) and answers here. What it adds appears dashed until you accept it.' }));
-      for (const m of S.chat) { const d = h('div', { class: 'sb-msg' + (m.who === 'me' ? ' me' : '') }, [h('small', { text: m.who === 'me' ? K.who(by) : 'AI' }), m.text || (m.error ? 'Could not ask: ' + m.error : '')]); if (m.added) d.append(h('div', { class: 'sb-hint', text: m.added + (m.added === 1 ? ' proposal' : ' proposals') + (m.refused ? ' · refused: ' + m.refused : '') })); log.append(d); }
+      // the picker: the same choices as Work's model picker (the page gives them); the choice is the board's, kept with its chat
+      let pick = null;
+      const choices = typeof opts.aiChoices === 'function' ? (opts.aiChoices() || []) : [];
+      if (choices.length) {
+        const sel = h('select', { 'aria-label': 'Which AI answers on this board', title: 'Which AI answers on this board (saved with the board, for everyone on it)' });
+        sel.append(h('option', { value: '', text: 'Default (what Work uses)' }));
+        for (const c of choices) if (c && c.value) { const o = h('option', { value: c.value, text: c.label || c.value }); if (c.disabled) o.disabled = true; sel.append(o); }
+        sel.value = aiValue(); if (sel.selectedIndex < 0) { const cur = aiValue(); sel.append(h('option', { value: cur, text: cur.replace('|', ' · ') + ' (not yours)' })); sel.value = cur; }
+        sel.onchange = async () => { const p = sel.value ? aiParts(sel.value) : {}; S.ai = p; if (S.name && S.chatKept !== false) { try { const r = await cl.chatPost(S.name, { ai: sel.value ? p : null }); if (r && r.ai) S.ai = r.ai; } catch (e) { say('The choice was not saved: ' + e.message, true); } } say(sel.value ? 'This board asks ' + (((sel.options && sel.options[sel.selectedIndex]) || {}).text || sel.value) + '.' : 'This board asks your default AI.'); };
+        pick = h('div', { class: 'sb-ai-pick' }, [icon('sparkle'), sel]);
+      }
+      if (!S.chat.length) log.append(h('p', { class: 'sb-hint', text: 'The AI reads this board (and your selection) and answers here. What it adds appears dashed until you accept it.' + (S.chatKept === false ? ' This conversation is kept on screen only.' : ' The conversation is kept with the board, for everyone on it.') }));
+      for (const m of S.chat) {
+        const d = h('div', { class: 'sb-msg' + (m.who === 'me' ? ' me' : '') }, [h('small', { text: (m.who === 'me' ? K.who(m.by || by) : m.by ? K.who(m.by) + ' (AI)' : 'AI') + (m.at ? ' · ' + K.ago(m.at, S.now()) : '') }), m.text || (m.error ? 'Could not ask: ' + m.error : '')]);
+        const added = m.added !== undefined ? m.added : m.proposed;
+        if (added || m.refused) d.append(h('span', { class: 'sb-meta', text: (added ? added + (added === 1 ? ' proposal' : ' proposals') : '') + (m.refused ? (added ? ' · ' : '') + 'refused: ' + m.refused : '') }));
+        log.append(d);
+      }
       if (S.busy) log.append(h('p', { class: 'sb-hint', text: 'Thinking…' }));
       const send = async () => { const t = String(ta.value || '').trim(); if (!t || S.busy) return; ta.value = ''; await askAi(t); };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
       const bar = ghostBar(n); bar.hidden = !n;
-      P.append(h('div', { class: 'sb-chat' }, [log, bar, ta, h('div', { class: 'sb-row' }, [btn('Send', 'Enter sends, Shift+Enter makes a new line', send, 'primary', 'send'), h('span', { class: 'sb-hint', text: 'Answers are signed by the AI.' })])]));
+      const clear = btn('', 'Forget this conversation (the board stays)', async () => { if (!S.name) return; S.chat = []; if (S.chatKept !== false) { try { await cl.chatPost(S.name, { clear: true }); } catch (e) { say(e.message, true); } } drawChat(); }, 'icon', 'close'); clear.disabled = !S.chat.length || S.busy;
+      P.append(h('div', { class: 'sb-chat' }, [pick, log, bar, ta, h('div', { class: 'sb-row' }, [btn('Send', 'Enter sends, Shift+Enter makes a new line', send, 'primary', 'send'), h('span', { class: 'sb-hint', text: 'Answers are signed by the AI.' }), h('span', { class: 'grow' }), clear])]));
       log.scrollTop = 1e9;
     }
     async function askAi(message) {
-      S.chat.push({ who: 'me', text: message }); S.busy = true; drawChat(); await flush();
+      const mine = { who: 'me', text: message, by, at: S.now() }; S.chat.push(mine); S.busy = true; drawChat(); await flush();
+      const name = S.name;
       try {
-        const a = await S.ask({ name: S.name, doc: ed.toJSON(), selection: ed.selection(), message }) || {};
-        const m = { who: 'ai', text: a.text || '' }; const cmds = Array.isArray(a.commands) ? a.commands : Array.isArray(a.patch) ? a.patch : [];
+        const q = { name, doc: ed.toJSON(), selection: ed.selection(), message }; const p = aiValue() ? aiParts(aiValue()) : null; if (p) { q.provider = p.provider; q.model = p.model; }
+        const a = await S.ask(q) || {};
+        if (S.name !== name) return;
+        const m = { who: 'ai', text: a.text || '', by: a.by || 'ai', at: S.now() }; const cmds = Array.isArray(a.commands) ? a.commands : Array.isArray(a.patch) ? a.patch : [];
         if (cmds.length) { const r = proposeLocal(cmds, a.by || 'ai'); if (r.ok) m.added = ghostIds().length; else m.refused = 'command ' + ((r.index || 0) + 1) + ': ' + r.error; }
-        S.chat.push(m);
-      } catch (e) { S.chat.push({ who: 'ai', error: e.message }); }
+        // the service kept the turn (ask answers the whole conversation); else it stays on screen
+        if (Array.isArray(a.messages) && a.messages.length) { S.chat = a.messages.slice(); S.chatKept = true; const last = S.chat[S.chat.length - 1]; if (last && last.who === 'ai') { if (m.added !== undefined) last.added = m.added; if (m.refused) last.refused = m.refused; } }
+        else S.chat.push(m);
+      } catch (e) { if (S.name === name) S.chat.push({ who: 'ai', error: e.message, at: S.now() }); }
       finally { S.busy = false; drawChat(); }
     }
 
@@ -488,11 +553,11 @@
     });
 
     // -- wiring
-    const drawAll = () => { empty.hidden = !!ed.shown().length; drawProps(); const on = [...tabs.children].find((b) => b.className.includes('on')); if (on && on.dataset.tab === 'activity') drawActivity(); if (on && on.dataset.tab === 'ai') drawChat(); bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; breakBtn.disabled = !(ed.selection().length === 1 && ed.item(ed.selection()[0]) && ed.item(ed.selection()[0]).kind === 'card'); };
+    const drawAll = () => { const blank = !ed.shown().length; empty.hidden = !blank; canvasHost.classList.toggle('sb-blank', blank); drawProps(); const on = [...tabs.children].find((b) => b.className.includes('on')); if (on && on.dataset.tab === 'activity') drawActivity(); if (on && on.dataset.tab === 'ai') drawChat(); bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; breakBtn.disabled = !(ed.selection().length === 1 && ed.item(ed.selection()[0]) && ed.item(ed.selection()[0]).kind === 'card'); };
     const offs = [ed.on('change', (ev) => { if (ev && ev.kind !== 'load') schedule(); drawAll(); }), ed.on('select', drawAll), ed.on('history', () => { bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; })];
     showPane('props'); drawAll(); listBoards();
     const inst = {
-      editor: ed, view, client: cl, element: rootEl, state: S, say, open, flush, reload, commandsFor, settle, showPane, listBoards,
+      editor: ed, view, client: cl, element: rootEl, state: S, say, open, flush, reload, commandsFor, settle, showPane, listBoards, menu: menuFor, saveAsFile, toTask, loadChat,
       destroy() { S.watchGen++; S.name = null; clearTimeout(S.timer); for (const f of offs) f(); view.destroy(); for (const u of S.urls) { try { URL.revokeObjectURL(u); } catch { /* gone */ } } rootEl.remove(); if (current === inst) current = null; },
     };
     current = inst; return inst;
