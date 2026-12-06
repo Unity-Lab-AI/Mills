@@ -479,6 +479,10 @@ impl Connectors {
         if let Some(j) = self.tool_copy() { mounts.push(Mount { src: j, dst: "/opt/jcodepgm/jcodepgm".into(), read_only: true }); }
         let extra = Extra { mounts, env: vec![("HOME".into(), "/work/home".into()), ("JCODE_NO_AUTO_UPDATE".into(), "1".into())] };
         let s = self.mgr.start_with(&who, &format!("MCP connector {}", c.name), &StartOpts { network: c.network, image: None }, extra).map_err(|e| e.msg)?;
+        // the connector may have been deleted while its container was starting (an AI site's initialize starts it off
+        // the request; the delete found nothing to stop yet): that container is nobody's, stop it now rather than leave
+        // it behind (5.93.0, R678 saw the orphan counted as a second running copy)
+        if self.get(&c.id).is_none() { let _ = self.mgr.stop(&who, &s.id); return Err("The connector was deleted meanwhile.".into()); }
         match s.state {
             // used first, then known: the housekeeping must never see a copy it knows with no use yet (it took it for
             // idle and stopped it while its first call was starting: two containers, one left behind, R678)
@@ -553,6 +557,8 @@ impl Connectors {
             let st = self.mgr.status(&sid).ok().map(|s| s.state);
             let idle = t.saturating_sub(lock(&self.used).get(&cid).copied().unwrap_or(0)) >= self.idle_ms;
             if !matches!(st, Some(State::Running) | Some(State::Queued) | Some(State::Starting)) { let mut c = lock(&self.copies); if c.get(&cid) == Some(&sid) { c.remove(&cid); } }
+            // a copy of a connector that no longer exists (deleted in the moment its container registered): stopped at once
+            else if self.get(&cid).is_none() { println!("[vr-hub] MCP connector {cid} is gone: its container is stopped"); self.stop_this_copy(&cid, &sid); }
             else if idle && st == Some(State::Running) && !self.busy(&cid) { println!("[vr-hub] MCP connector {cid}: idle for {} minutes, its container is stopped (the next call starts it again)", self.idle_ms / 60_000); self.stop_this_copy(&cid, &sid); }
         }
         let used = lock(&self.used).clone();

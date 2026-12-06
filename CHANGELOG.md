@@ -7,6 +7,45 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.93.0 — 2026-12-06
+
+MINOR: **The Storyboard is its own thing** (T-461, Sponge after the first look: *"I would like to use this as its own thing
+I can click on, on the main menu. But I do need to somewhat tie this into projects, and to be able to make new projects
+in work where the main thing is the storyboard, and the AI part acts as a persistent thing, with model selections (or
+re-using the existing one from work)"*).
+- **A Storyboard tile on the home menu** (next to Work) and its screen: a project picker in the header (every project
+  of yours), the boards of your own worktree of that project, the same canvas and side panel as the Work pane. The hub
+  takes `?project=<name>` on every `/api/storyboard/*` route (the person's `work/<username>` worktree, made when
+  missing; no Work session needed; a project not shared with an outside account is 403), else the session as before.
+  `#storyboard/<project>/<board>` opens one.
+- **A project can be a storyboard first.** **New project** in the screen's header makes one (private on Forgejo and
+  here, as Work's start panel does) and opens it; a project with no board gets its first one, *Ideas*, by itself.
+  **Open in Work** opens Work on the project: the first session is switched to it when idle (the same worktree, the same
+  boards, the Storyboard pane open there), or a new session is started when it is busy.
+- **The AI on a board is persistent.** The conversation is kept next to the board (`.storyboard/<name>.chat.json`, one
+  message per line, the last 400 kept) by the library's new `chat` routes; the hub's `ask` carries the earlier turns
+  into the prompt (`ask::prompt_parts_with`, the last 24, bounded) and appends the question and the answer, so it goes on
+  across sessions and people, and the panel shows it on opening the board (signed, timed, with the proposals counted).
+  **Forget** clears it. The chat follows a rename and goes with a delete.
+- **Model selection on the board:** the AI panel's picker offers the same choices as Work's (the host's Claude models,
+  every provider's models, the ones not for Work too: the storyboard's AI answers plain text), *Default* = what Work
+  uses. The choice is saved with the board's chat (`chat.ai`), so everyone on the board sees which AI it asks; a request's
+  own `provider` / `model` wins over it.
+- **Filled from the spec:** a card's **owner** and its **board task** are drawn as chips; **Save as a file…** promotes a
+  board-only note to a markdown file of the project (title as the heading; the card shows the file from then on);
+  **Make a board task** turns a card into a team-board task (labelled `storyboard`) and the card keeps the id.
+- **Look:** the empty state wraps on a narrow pane, the Files tab names the folder by its last segment (the whole path
+  as the tooltip), an empty board hides the minimap.
+- **Fix (MCP connectors):** a server connector deleted while its container was still starting (an AI site's
+  `initialize` starts it off the request) left that container behind: the start registers the container after the
+  delete looked, and nothing stopped it. The start now re-checks the connector exists and stops the fresh container when
+  it does not; the housekeeping stops any copy whose connector is gone. R678 caught it in this change's merge gate (the
+  orphan counted as a second running copy).
+- Checks: R900 (the hub: by project, the chat, the choice; the fake Claude says how many earlier turns it saw), R901
+  (the screen on a stub service: the chat loads, the picker, the question carries the choice, Forget, Save as a file,
+  Make a board task, the Files header, the minimap; index.html's screen and wiring), R634's menu layout; the library's
+  tests for the chat file and the bounded history. The impact map gets the `storyboard-hub` block (it had none).
+
 ## 5.92.0 — 2026-12-06
 
 MINOR: **PGM Storyboard** (T-461, phases 1–3; spec plans/storyboard-and-company.md, contract plans/storyboard-contract.md).

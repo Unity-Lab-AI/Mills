@@ -58,7 +58,7 @@ pub fn write_board(root: &Path, name: &str, doc: &Doc) -> Result<()> {
 pub fn delete_board(root: &Path, name: &str) -> Result<()> {
     valid_name(name)?;
     match std::fs::remove_file(board_path(root, name)) {
-        Ok(()) => Ok(()),
+        Ok(()) => { let _ = std::fs::remove_file(chat_path(root, name)); Ok(()) } // its chat goes with it
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::status(404, format!("no such board: {name}"))),
         Err(e) => Err(Error::status(500, format!("the board {name} cannot be deleted: {e}"))),
     }
@@ -71,8 +71,60 @@ pub fn rename_board(root: &Path, name: &str, to: &str) -> Result<Doc> {
     if board_path(root, to).exists() { return Err(Error::status(409, format!("there is already a board named {to}"))); }
     if let Some(m) = doc.meta.get_mut("storyboard").and_then(Value::as_object_mut) { m.insert("name".into(), Value::String(to.to_string())); }
     write_board(root, to, &doc)?;
+    let chat = read_chat(root, name);
     delete_board(root, name)?;
+    if !chat.messages.is_empty() || !chat.ai.is_empty() { write_chat(root, to, &chat)?; } // the chat follows the board
     Ok(doc)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the chat next to a board (5.93.0): the AI panel's conversation, persistent, so the AI on a board is one continuing
+// talk rather than a question at a time; and which AI the board uses (`ai`: a provider and a model, empty = the
+// person's default). `.storyboard/<name>.chat.json`, one message per line, kept to the last `CHAT_KEEP` messages.
+
+/// How many messages a chat file keeps (the oldest go first).
+pub const CHAT_KEEP: usize = 400;
+
+/// A board's chat: which AI it uses and the messages so far (`{ who: "me" | "ai", text, by, at, added?, refused? }`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Chat { pub ai: Map<String, Value>, pub messages: Vec<Value> }
+
+impl Chat {
+    /// The chat as JSON: `{ schema, ai, messages }`.
+    pub fn to_value(&self) -> Value { serde_json::json!({ "schema": 1, "ai": self.ai, "messages": self.messages }) }
+    /// The last `n` turns as `(who, text)` pairs for a prompt (a message with no text is skipped).
+    pub fn turns(&self, n: usize) -> Vec<(String, String)> {
+        let start = self.messages.len().saturating_sub(n);
+        self.messages[start..].iter().filter_map(|m| { let t = m["text"].as_str().unwrap_or("").trim(); if t.is_empty() { None } else { Some((m["who"].as_str().unwrap_or("me").to_string(), t.to_string())) } }).collect()
+    }
+}
+
+/// `<root>/.storyboard/<name>.chat.json`.
+pub fn chat_path(root: &Path, name: &str) -> PathBuf { root.join(BOARD_DIR).join(format!("{name}.chat.json")) }
+
+/// A board's chat from disk (empty when there is none or the file is broken: a chat is never worth refusing a board for).
+pub fn read_chat(root: &Path, name: &str) -> Chat {
+    if valid_name(name).is_err() { return Chat::default(); }
+    let Ok(text) = std::fs::read_to_string(chat_path(root, name)) else { return Chat::default() };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return Chat::default() };
+    Chat { ai: v["ai"].as_object().cloned().unwrap_or_default(), messages: v["messages"].as_array().cloned().unwrap_or_default().into_iter().filter(Value::is_object).collect() }
+}
+
+/// Writes a board's chat atomically, one message per line, the last [`CHAT_KEEP`] kept; refused for a board that does
+/// not exist (404), so a chat never outlives its board.
+pub fn write_chat(root: &Path, name: &str, chat: &Chat) -> Result<()> {
+    valid_name(name)?;
+    if !board_path(root, name).exists() { return Err(Error::status(404, format!("no such board: {name}"))); }
+    let keep = &chat.messages[chat.messages.len().saturating_sub(CHAT_KEEP)..];
+    let mut out = String::from("{\n  \"schema\": 1,\n  \"ai\": ");
+    pretty(&Value::Object(chat.ai.clone()), 1, &mut out);
+    out.push_str(",\n  \"messages\": [");
+    for (i, m) in keep.iter().enumerate() { out.push_str(if i == 0 { "\n" } else { ",\n" }); out.push_str("    "); out.push_str(&canon(m)); }
+    out.push_str(if keep.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" });
+    let p = chat_path(root, name);
+    let tmp = root.join(BOARD_DIR).join(format!("{name}.chat.json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, out).map_err(|e| Error::status(500, format!("the chat of {name} cannot be written: {e}")))?;
+    std::fs::rename(&tmp, &p).map_err(|e| { let _ = std::fs::remove_file(&tmp); Error::status(500, format!("the chat of {name} cannot be written: {e}")) })
 }
 
 /// What `GET boards` lists about one board.

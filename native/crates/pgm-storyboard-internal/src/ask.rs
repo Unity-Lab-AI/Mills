@@ -6,8 +6,18 @@ use crate::model::{Doc, KINDS, LINK_KINDS};
 use crate::ops::COMMANDS;
 use serde_json::Value;
 
-/// The system and the user text, separately (hosts that take a system prompt).
-pub fn prompt_parts(doc: &Doc, selection: &[String], message: &str) -> (String, String) {
+/// How many earlier turns of the board's chat a prompt carries, and how much of each.
+pub const HISTORY_TURNS: usize = 24;
+const TURN_CHARS: usize = 1500;
+
+/// The system and the user text, separately (hosts that take a system prompt), with no earlier turns.
+pub fn prompt_parts(doc: &Doc, selection: &[String], message: &str) -> (String, String) { prompt_parts_with(doc, selection, &[], message) }
+
+/// The same with the board's chat so far (5.93.0): `history` is `(who, text)` pairs, oldest first, `who` "me" (the person)
+/// or "ai"; the last [`HISTORY_TURNS`] go into the user text before the new message, each cut to a bounded length, so the
+/// AI on a board is one continuing conversation whichever model answers it (the turns are plain text, never a second
+/// system prompt). The board itself is always given as it is now, never as it was.
+pub fn prompt_parts_with(doc: &Doc, selection: &[String], history: &[(String, String)], message: &str) -> (String, String) {
     let mut sys = String::from("You work on a storyboard with a person: one canvas of cards (ideas, often a file in the folder), images, frames (areas that hold items), threads of replies about an item, stickies and outlines, with typed links between them. You answer with JSON only.\n\nItem kinds and their props:\n");
     for k in KINDS {
         let props: Vec<String> = (k.schema)().get("properties").and_then(Value::as_object).map(|p| p.keys().cloned().collect()).unwrap_or_default();
@@ -33,6 +43,14 @@ pub fn prompt_parts(doc: &Doc, selection: &[String], message: &str) -> (String, 
         user.push_str(&format!("\nSelected: {}\n", selection.join(", ")));
         let part = crate::outline::outline(doc, Some(selection));
         user.push_str(&part.lines().skip(1).map(|l| format!("{l}\n")).collect::<String>());
+    }
+    let turns = &history[history.len().saturating_sub(HISTORY_TURNS)..];
+    if !turns.is_empty() {
+        user.push_str("\nEarlier in this conversation (oldest first; what you proposed then is on the board above only if the person accepted it):\n");
+        for (who, text) in turns {
+            let t: String = text.trim().chars().take(TURN_CHARS).collect();
+            user.push_str(&format!("{}: {}{}\n", if who == "ai" { "AI" } else { "Person" }, t.replace('\n', " "), if text.trim().chars().count() > TURN_CHARS { " …" } else { "" }));
+        }
     }
     user.push_str(&format!("\nThe person says:\n{}\n", message.trim()));
     (sys, user)
@@ -114,5 +132,20 @@ mod tests {
         assert!(s.contains("- card (id prefix c") && s.contains("setLinkProp") && s.contains("\"commands\""));
         assert!(u.contains("- c1 card \"Idea\"") && u.contains("Selected: c1") && u.ends_with("break this down\n"), "{u}");
         assert!(prompt(&d, &[], "x").contains("The person says:"));
+    }
+
+    #[test]
+    fn the_prompt_carries_the_chat_so_far_bounded() {
+        let d = crate::model::normalize(&json!({ "items": {} })).unwrap();
+        let long = "x".repeat(2000);
+        let mut hist: Vec<(String, String)> = (0..30).map(|i| (if i % 2 == 0 { "me" } else { "ai" }.to_string(), format!("turn {i}"))).collect();
+        hist.push(("me".into(), long.clone()));
+        let (_, u) = prompt_parts_with(&d, &[], &hist, "and now?");
+        assert!(u.contains("Earlier in this conversation"), "{u}");
+        assert!(!u.contains("Person: turn 0\n") && u.contains("AI: turn 29\n"), "only the last turns: {u}");
+        assert!(!u.contains(&long) && u.contains(&format!("{} …", "x".repeat(1500))), "a long turn is cut");
+        assert!(u.ends_with("The person says:\nand now?\n"));
+        let (_, u0) = prompt_parts(&d, &[], "fresh");
+        assert!(!u0.contains("Earlier in this conversation"));
     }
 }

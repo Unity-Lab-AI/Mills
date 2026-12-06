@@ -1,5 +1,5 @@
 {
-  "project": "5.92.0",
+  "project": "5.93.0",
   "modules": {
     "bridge/ai-node.js": "3.4.2",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -53,14 +53,14 @@
     "web/docs.js": "1.0.0",
     "web/editor/core.js": "1.1.0",
     "web/editor/kinds-boxes.js": "1.0.0",
-    "web/editor/kinds-storyboard.js": "1.0.0",
+    "web/editor/kinds-storyboard.js": "1.0.1",
     "web/editor/kinds-workflow.js": "1.1.0",
     "web/editor/view.js": "1.1.1",
     "web/editor/workflows-ui.js": "1.0.0",
     "web/guild-settings.js": "1.1.2",
     "web/guilds.js": "1.2.0",
     "web/hyperwork.js": "1.0.0",
-    "web/index.html": "1.63.0",
+    "web/index.html": "1.64.0",
     "web/library.js": "1.2.0",
     "web/localai.js": "1.0.1",
     "web/machines.js": "1.0.0",
@@ -75,8 +75,8 @@
     "web/rules.js": "1.1.0",
     "web/sessions.js": "1.2.2",
     "web/siteadmin.js": "1.0.0",
-    "web/storyboard-ui.js": "1.0.0",
-    "web/storyboard.css": "1.0.0",
+    "web/storyboard-ui.js": "1.1.0",
+    "web/storyboard.css": "1.0.1",
     "web/sw.js": "1.0.16",
     "web/tools.js": "1.0.0"
   }

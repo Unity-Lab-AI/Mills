@@ -313,8 +313,10 @@
   .tpNone { font-size: .78rem; color: var(--muted); }
   .tpItem { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .4rem .5rem; display: flex; flex-direction: column; gap: .25rem; }
   .tpActs { display: flex; gap: .3rem; } .tpActs button { font-size: .75rem; padding: .15rem .45rem; }
-  #board, #cal, #notes, #workflows { overflow: hidden; }
-  #wfBody { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  #board, #cal, #notes, #workflows, #storyboard { overflow: hidden; }
+  #wfBody, #sbScreenBody { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  #storyboard header select { max-width: 220px; }
+  #storyboard header .status.bad { color: var(--bad); }
   /* ── My day planner (web/board.js) ── */
   #myDay .box { width: min(680px, 94vw); }
   .mdSect { font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-top: .4rem; display: flex; justify-content: space-between; }
@@ -1185,6 +1187,7 @@
       <h2>Productivity</h2>
       <div class="choices">
         <button id="goWork" class="tile"><svg class="ic lead"><use href="#i-code"/></svg>Work<small>Claude, your files and the team, side by side</small></button>
+        <button id="goStory" class="tile"><svg class="ic lead"><use href="#i-board"/></svg>Storyboard<small>One canvas per project: cards, files, threads and arrows, with an AI that remembers</small></button>
         <button id="goChat" class="tile"><svg class="ic lead"><use href="#i-chat"/></svg>Chat<small>Servers, channels, groups and calls, end-to-end encrypted</small><span class="badge" id="chatBadge" hidden></span></button>
         <button id="goBoard" class="tile"><svg class="ic lead"><use href="#i-board"/></svg>Board<small>The team's tasks, claimed by people and Claude</small><span class="badge" id="boardBadge" hidden></span></button>
         <button id="goCal" class="tile"><svg class="ic lead"><use href="#i-calendar"/></svg>Calendar<small>Everything with a due date</small></button>
@@ -1608,6 +1611,20 @@
   <div id="wfBody"></div>
 </div>
 
+<!-- The Storyboard screen (T-461, 5.93.0): the home-menu tile. web/storyboard-ui.js over the person's own worktree of the
+     project picked here (/api/storyboard/*?project=<name>; no Work session needed), so a project can be a storyboard first. -->
+<div id="storyboard" class="screen" hidden>
+  <header>
+    <button class="ghost back" data-back><svg class="ic lead"><use href="#i-back"/></svg>Menu</button>
+    <b>Storyboard</b>
+    <select id="sbProject" title="Which project's boards (your own worktree of it)" aria-label="Project"></select>
+    <button type="button" class="ghost" id="sbNewProject" title="A new project, private on Forgejo and here, whose first content is its storyboard"><svg class="ic lead"><use href="#i-plus"/></svg>New project</button>
+    <button type="button" class="ghost" id="sbOpenWork" title="Open this project in Work (the same worktree, the same boards)"><svg class="ic lead"><use href="#i-code"/></svg>Open in Work</button>
+    <span id="sbMsg" class="status"></span>
+  </header>
+  <div id="sbScreenBody"></div>
+</div>
+
 <div id="assist" class="screen" hidden>
   <header>
     <button class="ghost back" data-back><svg class="ic lead"><use href="#i-back"/></svg>Menu</button>
@@ -1957,7 +1974,7 @@ let USER_NAME = 'you';       // display name of whoever is signed in
 if (PRODUCT) { // a product's page: its name, only its screens on the menu, no Downloads / AI / Connections (those are the hub's)
   document.title = PRODUCT.name; $('title').textContent = PRODUCT.name;
   $('loginHint').textContent = 'Sign in with your VibeRoller username and password. The first time, your ' + PRODUCT.name + ' account is made from it; after that it is its own.';
-  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', docs: 'goDocs', rules: 'goRules', mcp: 'goMcp', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
+  for (const [s, id] of Object.entries({ shell: 'goWork', room: 'goChat', board: 'goBoard', cal: 'goCal', notes: 'goNotes', docs: 'goDocs', rules: 'goRules', mcp: 'goMcp', library: 'goFiles', assist: 'goAssist', workflows: 'goWorkflows', storyboard: 'goStory' })) if (!PRODUCT.screens.includes(s)) $(id).hidden = true;
   $('goDownloads').hidden = true; $('goAiAdmin').hidden = true; // the AI is the hub's (T-379)
   for (const t of ['ai', 'connections']) { const b = document.querySelector(`[data-settab="${t}"]`); if (b) b.hidden = true; }
 } else if ('__MILLS_SERVED__' === 'hub') $('menuProducts').hidden = false; // the hub's own page (the hub fills this in; SERVED_BY_HUB is defined further down): the products it serves
@@ -2520,13 +2537,15 @@ async function enter() {
   if (typeof MCP !== 'undefined' && MCP.fromHash()) showScreen('mcp'); // an AI site's OAuth sign-in for a connector (T-412): #mcp-authorize=<id>, after signing in if it had to
   if (/^#\/?work\/s-[0-9a-f]{12}$/.test(location.hash) && !PRODUCT) { history.replaceState(history.state, '', location.pathname + location.search); showScreen('shell'); } // a session's link ("Copy link" in the session list): Work opens it
   if (/^#\/?(workflows|hyperwork)\b/.test(location.hash) && $('workflows')) { const m = /^#\/?(?:workflows|hyperwork)\/([^/?]+)/.exec(location.hash); openWorkflows(m ? decodeURIComponent(m[1]) : ''); } // #workflows, #hyperwork, #workflows/<name>
+  if (/^#\/?storyboard\b/.test(location.hash) && $('storyboard')) { const m = /^#\/?storyboard\/([^/?]+)(?:\/([^/?]+))?/.exec(location.hash); showScreen('storyboard'); if (m) STORYSCREEN.open(decodeURIComponent(m[1]), m[2] ? decodeURIComponent(m[2]) : ''); } // #storyboard, #storyboard/<project>, #storyboard/<project>/<board>
 }
 // Screens: login → menu → work (#shell) / chat (#room) / admin. "← Menu" goes back.
 let workStarted = false;
 function showScreen(name) {
   if (PRODUCT && !['menu', 'admin', 'settingsPage', ...PRODUCT.screens].includes(name)) name = 'menu'; // a product has only its own screens
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows', 'storyboard']) $(id).hidden = true;
   $(name).hidden = false;
+  if (name === 'storyboard') STORYSCREEN.show(); // the Storyboard screen (T-461, 5.93.0), below
   if (name === 'board' || name === 'cal') BOARD.show(name); // web/board.js
   if (name === 'notes') NOTES.show(); // web/notes.js
   if (name === 'docs' && typeof DOCS !== 'undefined') DOCS.show(); // web/docs.js (T-423)
@@ -2553,6 +2572,7 @@ $('goRules').onclick = () => showScreen('rules');
 $('goMcp').onclick = () => showScreen('mcp');
 $('goFiles').onclick = () => showScreen('library');
 $('goWorkflows').onclick = () => showScreen('workflows');
+$('goStory').onclick = () => showScreen('storyboard');
 // the desktop app's Tools window (its own page, which may use this computer; the hub's page never can)
 if (PGMD) { $('goPgmMenu').hidden = false; $('goPgmMenu').onclick = () => { try { PGMD.exitToMenu(); } catch {} }; document.body.classList.add('pgmDesktop'); }
 if (NATIVE) { $('goTools').hidden = false; $('goTools').onclick = () => NATIVE.call('open_tools').catch((e) => sys(String(e), true)); document.body.classList.add('native'); }
@@ -2564,7 +2584,7 @@ function signOut() {
   if (NATIVE && token) NATIVE.call('set_session', { token: '' }).catch(() => {});
   token = null; me = null; sessionStorage.removeItem(TOKEN_KEY); appForget(); sentIdle = null; sentScreen = ''; presenceMap = {};
   stopRoomPolling(); chatPriv = null; chatPubJwk = null; resetRoomData(); ttsStop(); stopClip(true); leaveCall(true); callInit = false; call.state = {};
-  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows']) $(id).hidden = true;
+  for (const id of ['menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'settings', 'downloads', 'roomFloat', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows', 'storyboard']) $(id).hidden = true;
   BOARD.stop(); NOTES.stop(); if (typeof DOCS !== 'undefined') DOCS.stop(); if (typeof RULES !== 'undefined') RULES.stop(); if (typeof MCP !== 'undefined') MCP.stop(); agentsPanel.stop(); if (typeof COVIEW !== 'undefined') COVIEW.stop(); if (typeof PRESENCE !== 'undefined') PRESENCE.reset();
   clearInterval(assistTimer); assistTimer = null; assistLoaded = false; $('assistLog').textContent = '';
   for (const o of [...watching.keys()]) closeWatch(o);
@@ -5362,7 +5382,7 @@ function postPresence(body) { if (me && token && base) json('/api/presence', { m
 function presenceTick() {
   if (!me) return;
   const idle = document.visibilityState === 'hidden' || Date.now() - lastInput > IDLE_MS;
-  const screen = ['menu', 'shell', 'room', 'board', 'cal', 'admin', 'notes', 'docs', 'rules', 'assist', 'workflows'].find((id) => !$(id).hidden) || '';
+  const screen = ['menu', 'shell', 'room', 'board', 'cal', 'admin', 'notes', 'docs', 'rules', 'assist', 'workflows', 'storyboard'].find((id) => !$(id).hidden) || '';
   const active = inputSince && Date.now() - sentActive >= 60000; // time accounting (plans/presence.md § 6): input since the last report, at most once a minute
   if (idle !== sentIdle || screen !== sentScreen || active) { sentIdle = idle; sentScreen = screen; const body = { screen, idle }; if (active) { body.active = true; inputSince = false; sentActive = Date.now(); } postPresence(body); }
 }
@@ -5462,20 +5482,105 @@ const PANE_WIDTH = { files: 240, edit: 440, chat: 440, tasks: 300, story: 760, r
 const defaultLayout = () => ({ show: { files: true, edit: true, chat: true, tasks: false, story: false, roomPane: false }, size: {}, roomMode: 'dock', float: { x: 120, y: 120, w: 420, h: 520 }, railOpen: false });
 // The Storyboard pane (T-461): web/storyboard-ui.js is mounted the first time the pane shows, over the session's worktree
 // through the hub's /api/storyboard/ (the page's api() signs the calls); the AI side panel asks /api/storyboard/ask.
-let storyMounted = false;
+let storyMounted = false, storyInst = null; // the pane's own instance (the Storyboard screen has another: STORYSCREEN)
+const storyAskError = (res, data) => data.error || (res.status === 404 ? 'This hub has no AI for the storyboard yet.' : 'The hub answered ' + res.status + '.');
 function storyShow() {
   if (storyMounted || typeof STORYBOARD === 'undefined' || !$('storyBody')) return; storyMounted = true;
-  const ask = async (q) => { const res = await api('/api/storyboard/ask', { method: 'POST', body: JSON.stringify(q) }); const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data.error || (res.status === 404 ? 'This hub has no AI for the storyboard yet.' : 'The hub answered ' + res.status + '.')); return data; };
-  STORYBOARD.mount($('storyBody'), { base: '/api/storyboard/', api, by: (me && me.username) || USER_NAME || 'you', icon: ic, ask });
+  const ask = async (q) => { const res = await api('/api/storyboard/ask', { method: 'POST', body: JSON.stringify(q) }); const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(storyAskError(res, data)); return data; };
+  storyInst = STORYBOARD.mount($('storyBody'), { base: '/api/storyboard/', api, by: (me && me.username) || USER_NAME || 'you', icon: ic, ask, aiChoices: storyAiChoices, toTask: storyToTask });
   storyOnSession();
 }
 // the pane follows the session on screen (api() adds ?session= to /api/storyboard/*): its boards are the session's worktree's,
 // and the first one opens by itself
 function storyOnSession() {
-  const c = storyMounted && typeof STORYBOARD !== 'undefined' ? STORYBOARD.current : null; if (!c) return;
+  const c = storyInst; if (!c) return;
   c.state.watchGen++; c.state.name = null;
   Promise.resolve(c.listBoards()).then(() => { const b = c.state.boards && c.state.boards[0]; if (b) c.open(b.name); else c.editor.load({ schema: 1, seq: 0, items: {}, links: {}, meta: {} }); }).catch(() => {});
 }
+// The AI choices for a storyboard's picker (5.93.0): the same providers and models as Work's picker, as [{ value, label,
+// disabled }] (value '' = the default; '|<model>' = the host's Claude with that model; '<provider>|<model>' = that provider).
+// Unlike Work, a provider that is not for Work (ChatGPT, Codex, a local model) is offered too: the storyboard's AI answers in
+// plain text and needs no coding harness.
+function storyAiChoices() {
+  if (!me || !Array.isArray(me.models)) return [];
+  const out = [], provs = me.providers || [];
+  if (me.hubClaude !== false) for (const m of me.models) out.push({ value: '|' + m.id, label: 'Claude · ' + (m.label || modelName(m.id)) });
+  for (const p of provs.filter((x) => x.id !== 'host')) {
+    const pairLabel = Object.fromEntries((p.pairs || []).map((x) => [x.id, x.label || x.id])), pn = (p.nickname ? p.nickname + ' · ' : '') + (p.label || p.id) + (p.owner && p.owner !== me.username ? ' (' + nickOf(p.owner) + ')' : '');
+    for (const m of p.models || []) out.push({ value: p.id + '|' + m, label: pn + ' · ' + (pairLabel[m] || modelName(m)), disabled: p.online === false });
+  }
+  return out;
+}
+// A storyboard card becomes a task on the team board (5.93.0): labelled storyboard, in To do, nobody's yet; the card keeps its id.
+async function storyToTask(c) { const r = await json('/api/board/create', { method: 'POST', body: JSON.stringify({ title: c.title, body: c.body, labels: ['storyboard'] }) }); return r && r.task && r.task.id ? { id: r.task.id } : null; }
+// The Storyboard screen (T-461, 5.93.0): the home-menu tile. The same web/storyboard-ui.js as the Work pane, over the person's
+// own worktree of the project picked in the header (/api/storyboard/*?project=<name>: no Work session needed), so a project can
+// be a storyboard first: "New project" makes one on Forgejo and here (as Work's start panel does) and opens its first board;
+// "Open in Work" opens Work on it (the first session switched to the project when it is idle: the same worktree, the same
+// boards; or a new session when it is busy). The AI panel is the board's own persistent conversation with the model picked there.
+const STORYSCREEN = (() => {
+  let inst = null, project = '', gen = 0;
+  const KEY = () => NS + 'vr.storyProject.' + (me ? me.username : '');
+  const projects = () => (me && Array.isArray(me.projects) ? me.projects : []);
+  const msg = (t, bad) => { const m = $('sbMsg'); if (!m) return; m.textContent = t || ''; m.classList.toggle('bad', !!bad); };
+  function fill() {
+    const sel = $('sbProject'); sel.textContent = '';
+    for (const p of projects()) { const o = document.createElement('option'); o.value = p.name; o.textContent = p.name; o.title = p.dir || ''; sel.append(o); }
+    if (!projects().length) { const o = document.createElement('option'); o.value = ''; o.textContent = 'No project yet'; sel.append(o); }
+    if (project && projects().some((p) => p.name === project)) sel.value = project; else project = sel.value || '';
+    $('sbOpenWork').disabled = !project;
+  }
+  // every call names the project (the hub prefers it over the session on screen)
+  const apiFor = (url, init) => api(url + (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(project), init);
+  function mount() {
+    if (inst || typeof STORYBOARD === 'undefined' || !$('sbScreenBody')) return;
+    const ask = async (q) => { const res = await apiFor('/api/storyboard/ask', { method: 'POST', body: JSON.stringify(Object.assign({ project }, q)) }); const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(storyAskError(res, data)); return data; };
+    inst = STORYBOARD.mount($('sbScreenBody'), { base: '/api/storyboard/', api: apiFor, by: (me && me.username) || USER_NAME || 'you', icon: ic, ask, aiChoices: storyAiChoices, toTask: storyToTask });
+  }
+  async function openProject(name, boardName) {
+    const g = ++gen; project = name || ''; try { localStorage.setItem(KEY(), project); } catch {}
+    fill(); mount(); if (!inst) return;
+    inst.state.watchGen++; inst.state.name = null; inst.editor.load({ schema: 1, seq: 0, items: {}, links: {}, meta: {} });
+    if (!project) { msg('Make a project to start a storyboard: its boards live in the project, next to its files.'); inst.state.boards = []; await inst.listBoards().catch(() => {}); return; }
+    msg('Opening ' + project + '…');
+    try { await inst.listBoards(); } catch (e) { msg(e.message, true); return; }
+    if (g !== gen) return;
+    const boards = inst.state.boards || [];
+    if (boardName && boards.some((b) => b.name === boardName)) { await inst.open(boardName); msg(''); return; }
+    if (boards.length) { await inst.open(boards[0].name); msg(''); return; }
+    // a project with no board yet gets its first one: the storyboard is what the project is about
+    try { const r = await inst.client.newBoard('ideas', 'Ideas'); await inst.listBoards(); if (g !== gen) return; await inst.open(r.name || 'ideas'); msg('The first board of ' + project + ' is made: Ideas. It is saved in the project as .storyboard/ideas.board.json.'); }
+    catch (e) { msg(e.status === 404 ? 'This hub has no storyboard service yet.' : e.message, true); }
+  }
+  async function newProject() {
+    const name = (prompt('A name for the new project (letters, digits, dots, dashes, underscores). It is made private on Forgejo and here; its storyboard is its first content.', '') || '').trim(); if (!name) return;
+    msg('Making ' + name + ' on Forgejo (private) and here…');
+    try { const made = await json('/api/projects/create', { method: 'POST', body: JSON.stringify({ name }) }); me.projects = made.projects; if (typeof renderProjects === 'function') renderProjects(); await openProject(made.project); }
+    catch (e) { msg(e.message, true); }
+  }
+  // Work on this project: the first session switched to it when it is idle (the same worktree, so the same boards; the
+  // Storyboard pane opens there); when it is busy, a new session on the project instead
+  async function openWork() {
+    if (!project) return msg('Pick a project first.', true);
+    showScreen('shell');
+    try {
+      const d = await json('/api/work/sessions'), primary = d.primary || '', ps = (d.sessions || []).find((s) => s.id === primary) || {};
+      if (ps.project !== project || ps.noProject) await json('/api/workspace?session=' + encodeURIComponent(primary), { method: 'POST', body: JSON.stringify({ project, session: primary }) });
+      await SESSIONS.refresh(); await openWorkSession(primary); if (typeof renderProjects === 'function') renderProjects(); gitRefresh();
+      if (!layout.show.story) togglePane('story'); else storyOnSession();
+    } catch (e) {
+      if (e.message && /Wait for the current reply/.test(e.message)) { sys('Your first session is busy; opening ' + project + ' in a new session instead.'); await startSession({ project }); if (!layout.show.story) togglePane('story'); }
+      else sys(e.message, true);
+    }
+  }
+  function show() {
+    if (!project) { try { project = localStorage.getItem(KEY()) || ''; } catch {} }
+    if (!project || !projects().some((p) => p.name === project)) project = (projects()[0] || {}).name || '';
+    fill(); openProject(project);
+  }
+  if ($('sbProject')) { $('sbProject').onchange = () => openProject($('sbProject').value); $('sbNewProject').onclick = newProject; $('sbOpenWork').onclick = openWork; }
+  return { show, open: (p, b) => (p ? openProject(p, b) : show()), get project() { return project; }, get instance() { return inst; } };
+})();
 let layout = defaultLayout();
 const layoutKey = () => 'mills.layout.' + (me ? me.username : '');
 function loadLayout() {
@@ -6763,7 +6868,7 @@ $('adminClearChat').replaceWith(confirmButton('Clear chat history', () => adminC
 // (api() signs out then); any other failure keeps it and shows the sign-in page with what went wrong.
 // Never a black page: when no screen at all is showing and something failed (or opening takes over 20 s), the sign-in
 // form comes back and says what went wrong (the session is kept; it is also in the browser console).
-const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows'];
+const SCREENS = ['login', 'menu', 'shell', 'room', 'admin', 'aiAdmin', 'settingsPage', 'board', 'cal', 'assist', 'notes', 'docs', 'rules', 'mcp', 'library', 'workflows', 'storyboard'];
 function nothingShown() { return SCREENS.every((id) => !$(id) || $(id).hidden); }
 function bootTrouble(msg) {
   if (!nothingShown()) return;

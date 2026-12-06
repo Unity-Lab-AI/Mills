@@ -3,7 +3,8 @@
 //! code. Paths are relative to the mount (`boards`, `board/apply`, `file` ...). `who` is the account or OS user: the
 //! default `by` of a change. Every write checks the etag it was given (409 with the current document when stale).
 //! `board/watch` blocks for up to 25 s ([`crate::file::watch`]): an async host calls `handle` for it on a blocking
-//! thread (tokio's `spawn_blocking`), or calls [`Service::watch`] itself.
+//! thread (tokio's `spawn_blocking`), or calls [`Service::watch`] itself. `chat` (GET / POST, 5.93.0) is the board's
+//! persistent AI conversation and which AI it uses ([`crate::file::Chat`]); the model call itself is the host's.
 use crate::file;
 use crate::model::{etag, Doc, Problem};
 use crate::ops::{self, Stamp};
@@ -179,6 +180,8 @@ impl Service {
             ("GET", "outline") => self.outline(&q),
             ("POST", "export/workflow") => self.export_workflow(body),
             ("POST", "export/markdown") => self.export_markdown(body),
+            ("GET", "chat") => self.chat_get(&q),
+            ("POST", "chat") => self.chat_post(body, who),
             _ => Err(Reply::error(404, format!("no such route: {} {}", method.to_ascii_uppercase(), path))),
         };
         match r { Ok(r) | Err(r) => r }
@@ -293,6 +296,46 @@ impl Service {
         Ok(Reply::ok(json!({ "doc": pgm_workflow_internal::doc::to_value(&w) })))
     }
 
+    /// `GET chat?name=`: the board's AI chat (5.93.0): `{ ai: { provider, model }, messages: [...] }` (empty for a board
+    /// with no chat yet; 404 for no such board).
+    fn chat_get(&self, q: &BTreeMap<String, String>) -> R {
+        let name = q.get("name").filter(|n| !n.is_empty()).ok_or_else(|| Reply::error(400, "`name` is required"))?;
+        self.read(name).map_err(err_reply)?;
+        let c = file::read_chat(&self.root, name);
+        Ok(Reply::ok(json!({ "ai": c.ai, "messages": c.messages })))
+    }
+
+    /// `POST chat { name, add?: message | [messages], ai?: { provider, model }, clear?: true }`: appends messages (each
+    /// `{ who: "me" | "ai", text, ... }`; `by` and `at` are stamped when missing), sets which AI the board uses (an empty
+    /// object or `null` = the person's default), or clears the chat; answers the chat as it is now.
+    fn chat_post(&self, body: &[u8], who: &str) -> R {
+        let b = body_json(body)?;
+        let name = need(&b, "name")?;
+        self.read(&name).map_err(err_reply)?;
+        let mut c = file::read_chat(&self.root, &name);
+        if b["clear"] == json!(true) { c.messages.clear(); }
+        match b.get("ai") {
+            Some(Value::Object(o)) => { c.ai = o.iter().filter(|(k, v)| ["provider", "model"].contains(&k.as_str()) && v.is_string()).map(|(k, v)| (k.clone(), v.clone())).collect(); }
+            Some(Value::Null) => c.ai.clear(),
+            Some(_) => return Err(Reply::error(400, "`ai` is an object { provider, model } or null")),
+            None => {}
+        }
+        let add: Vec<Value> = match b.get("add") { Some(Value::Array(a)) => a.clone(), Some(Value::Object(_)) => vec![b["add"].clone()], Some(Value::Null) | None => vec![], Some(_) => return Err(Reply::error(400, "`add` is a message or a list of messages")) };
+        let now = now_ms();
+        for mut m in add {
+            let Some(o) = m.as_object_mut() else { return Err(Reply::error(400, "a message is an object { who, text }")) };
+            let whom = o.get("who").and_then(Value::as_str).unwrap_or("me");
+            if !["me", "ai"].contains(&whom) { return Err(Reply::error(400, "a message's `who` is \"me\" or \"ai\"")); }
+            o.insert("who".into(), json!(whom));
+            if !o.get("by").map(Value::is_string).unwrap_or(false) { o.insert("by".into(), json!(who.trim())); }
+            if !o.get("at").map(Value::is_number).unwrap_or(false) { o.insert("at".into(), json!(now)); }
+            c.messages.push(m);
+        }
+        file::write_chat(&self.root, &name, &c).map_err(err_reply)?;
+        let c = file::read_chat(&self.root, &name);
+        Ok(Reply::ok(json!({ "ai": c.ai, "messages": c.messages })))
+    }
+
     fn export_markdown(&self, body: &[u8]) -> R {
         let b = body_json(body)?;
         let name = need(&b, "name")?;
@@ -398,6 +441,37 @@ mod tests {
         let l = get(&s, "files", "q=md");
         assert_eq!(l.json()["files"][0]["path"], "docs/a.md");
         assert_eq!(url_decode("a%20b+c%2F%C3%BC%zz"), "a b c/ü%zz");
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+
+    #[test]
+    fn a_boards_chat_persists_follows_a_rename_and_goes_with_a_delete() {
+        let s = svc("chat");
+        assert_eq!(get(&s, "chat", "name=none").status(), 404);
+        post(&s, "boards/new", json!({ "name": "plan", "title": "Plan" }), "sponge");
+        let empty = get(&s, "chat", "name=plan");
+        assert_eq!((empty.status(), empty.json()["messages"].as_array().map(Vec::len)), (200, Some(0)));
+        let r = post(&s, "chat", json!({ "name": "plan", "add": [{ "who": "me", "text": "hello" }, { "who": "ai", "text": "hi", "by": "claude:x@host", "added": 1 }], "ai": { "provider": "p1", "model": "m1", "junk": 1 } }), "sponge");
+        assert_eq!(r.status(), 200, "{r:?}");
+        let ms = r.json()["messages"].as_array().unwrap().clone();
+        assert_eq!((ms.len(), ms[0]["by"].as_str(), ms[1]["by"].as_str(), ms[1]["added"].as_i64()), (2, Some("sponge"), Some("claude:x@host"), Some(1)));
+        assert!(ms[0]["at"].is_number());
+        assert_eq!(r.json()["ai"], json!({ "provider": "p1", "model": "m1" }));
+        // the file: one message per line
+        let text = std::fs::read_to_string(file::chat_path(&s.root, "plan")).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with("    {\"")).count(), 2, "{text}");
+        assert_eq!(post(&s, "chat", json!({ "name": "plan", "add": [{ "who": "them", "text": "x" }] }), "sponge").status(), 400);
+        assert_eq!(post(&s, "chat", json!({ "name": "plan", "ai": "x" }), "sponge").status(), 400);
+        let c = file::read_chat(&s.root, "plan");
+        assert_eq!(c.turns(1), vec![("ai".to_string(), "hi".to_string())]);
+        // the chat follows a rename, and a clear empties it but keeps the AI choice
+        post(&s, "boards/rename", json!({ "name": "plan", "to": "plan2" }), "sponge");
+        assert_eq!(get(&s, "chat", "name=plan2").json()["messages"].as_array().map(Vec::len), Some(2));
+        assert!(!file::chat_path(&s.root, "plan").exists());
+        let cleared = post(&s, "chat", json!({ "name": "plan2", "clear": true, "ai": null }), "sponge");
+        assert_eq!((cleared.json()["messages"].as_array().map(Vec::len), cleared.json()["ai"].as_object().map(|o| o.len())), (Some(0), Some(0)));
+        post(&s, "boards/delete", json!({ "name": "plan2" }), "sponge");
+        assert!(!file::chat_path(&s.root, "plan2").exists());
         let _ = std::fs::remove_dir_all(&s.root);
     }
 }
