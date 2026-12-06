@@ -118,6 +118,7 @@
     ai.appendChild(el('p', { text: 'The AI chat is not connected for this tool.', style: 'padding:8px;color:var(--muted,#8b93a7)' }));
 
     const btn = (text, title, fn) => { const b = el('button', { text, title, type: 'button' }); b.onclick = fn; bar.insertBefore(b, crumb); return b; };
+    let dead = false; const timers = new Set(); // the view's own timers, dropped by destroy
     const say = (t) => { if (o.say) return o.say(t); msg.textContent = t || ''; if (t) { clearTimeout(say.t); say.t = setTimeout(() => { msg.textContent = ''; }, 6000); } };
     const run = (cmd, opt) => { const r = ed.exec(cmd, opt); if (!r.ok) say(r.error); return r; };
     const sel = () => ed.selection();
@@ -433,10 +434,11 @@
       setMarks: (m) => { marks = m || {}; draw(); },
       setPreview: (p) => { preview = p || null; drawPreview(); },
       setPresence: (list) => { presence = Array.isArray(list) ? list : []; draw(); },
-      highlight: (ids, ms) => { for (const id of ids || []) flashed.add(id); draw(); setTimeout(() => { for (const id of ids || []) flashed.delete(id); draw(); }, ms || 1400); },
+      // (the fade timer is dropped by destroy: a draw after the view is gone has no document to draw into)
+      highlight: (ids, ms) => { for (const id of ids || []) flashed.add(id); draw(); timers.add(setTimeout(() => { if (dead) return; for (const id of ids || []) flashed.delete(id); draw(); }, ms || 1400)); },
       selectedLink: () => selLink,
       redraw: () => { drawPalette(); refresh(); drawProps(); },
-      destroy() { for (const f of offs) f(); if (ro) ro.disconnect(); closeMenu(); root_.remove(); },
+      destroy() { dead = true; for (const t of timers) clearTimeout(t); timers.clear(); clearTimeout(say.t); for (const f of offs) f(); if (ro) ro.disconnect(); closeMenu(); root_.remove(); },
     };
     ed.setView({ pan: { x: 40, y: 40 }, zoom: 1 }); drawPalette(); drawProps(); refresh(); applyView();
     return api;
