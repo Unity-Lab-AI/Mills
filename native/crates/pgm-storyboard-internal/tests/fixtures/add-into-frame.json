@@ -1,0 +1,14 @@
+{
+  "about": "add: a frame (no x, y: 0, 0), a sticky inside it with its own size, an outline; one seq counter, a prefix per kind",
+  "doc": { "schema": 1, "seq": 0, "items": {}, "links": {}, "meta": {} },
+  "commands": [
+    { "type": "add", "kind": "frame" },
+    { "type": "add", "kind": "sticky", "x": 20, "y": 30, "w": 200, "h": 100, "parent": "f1", "props": { "text": "hi" } },
+    { "type": "add", "kind": "outline", "x": 600, "y": 0, "props": { "title": "Todo" } }
+  ],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "f1": { "id": "f1", "kind": "frame", "x": 0, "y": 0, "w": 480, "h": 320, "parent": null, "props": { "title": "Frame" } },
+    "s2": { "id": "s2", "kind": "sticky", "x": 20, "y": 30, "w": 200, "h": 100, "parent": "f1", "props": { "text": "hi" } },
+    "o3": { "id": "o3", "kind": "outline", "x": 600, "y": 0, "w": 280, "h": 240, "parent": null, "props": { "items": [], "title": "Todo" } } },
+    "links": {}, "meta": {} }
+}

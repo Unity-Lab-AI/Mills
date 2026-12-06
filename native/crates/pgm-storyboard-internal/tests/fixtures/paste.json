@@ -1,0 +1,20 @@
+{
+  "about": "paste: fresh ids (one counter, kind prefixes), top items shifted by dx / dy, nested items keep their parent (mapped) and place, link props and by / at kept, ghost dropped, a link to something outside the clip dropped",
+  "doc": { "items": { "c1": { "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160, "props": { "title": "A" }, "by": "sponge", "at": 5 } } },
+  "commands": [{ "type": "paste", "dx": 100, "dy": 50, "clip": { "format": "vr-editor-clip", "v": 1, "origin": { "x": 10, "y": 0 },
+    "items": [
+      { "id": "c1", "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160, "parent": null, "props": { "title": "A" }, "by": "sponge", "at": 5, "ghost": { "by": "jcode:x@y", "at": 6 } },
+      { "id": "f2", "kind": "frame", "x": 300, "y": 0, "w": 480, "h": 320, "parent": null, "props": { "title": "F" } },
+      { "id": "c3", "kind": "card", "x": 20, "y": 40, "w": 240, "h": 160, "parent": "f2", "props": { "title": "B" } } ],
+    "links": [
+      { "id": "l4", "from": { "item": "c1", "port": "out" }, "to": { "item": "c3", "port": "in" }, "props": { "kind": "splits", "label": "x" }, "by": "mills", "at": 7, "ghost": { "by": "jcode:x@y", "at": 8 } },
+      { "id": "l5", "from": { "item": "c3", "port": "out" }, "to": { "item": "c9", "port": "in" }, "props": { "kind": "flow" } } ] } }],
+  "expect": { "schema": 1, "seq": 5, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160, "parent": null, "props": { "title": "A" }, "by": "sponge", "at": 5 },
+    "c2": { "id": "c2", "kind": "card", "x": 110, "y": 60, "w": 240, "h": 160, "parent": null, "props": { "title": "A" }, "by": "sponge", "at": 5 },
+    "f3": { "id": "f3", "kind": "frame", "x": 400, "y": 50, "w": 480, "h": 320, "parent": null, "props": { "title": "F" } },
+    "c4": { "id": "c4", "kind": "card", "x": 20, "y": 40, "w": 240, "h": 160, "parent": "f3", "props": { "title": "B" } } },
+    "links": {
+    "l5": { "id": "l5", "from": { "item": "c2", "port": "out" }, "to": { "item": "c4", "port": "in" }, "props": { "kind": "splits", "label": "x" }, "by": "mills", "at": 7 } },
+    "meta": {} }
+}

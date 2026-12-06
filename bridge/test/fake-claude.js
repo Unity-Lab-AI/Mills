@@ -31,6 +31,16 @@ process.stdin.on('end', async () => {
   // "DENIEDFIRST" (R484): a turn that ends with a refused tool first (a result with permission_denials, as a real run sends after each
   // turn), then the rest of the run goes on: what this run sends next comes right after a refusal
   if (input.includes('DENIEDFIRST')) { out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, session_id: session, uuid: crypto.randomUUID(), result: '', permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_denied_first', tool_input: { command: 'rm -rf build' } }] }); await sleep(400); }
+  // PGM Storyboard's ask (T-461, R899): the hub asks the person's AI with the library's prompt (its system part, given as
+  // --append-system-prompt, opens "You work on a storyboard"); the fake answers the JSON it asks for, in prose and a fence as a
+  // real model would, with one command any board takes (a card with its own id) and the person's words as its text
+  if (/^You work on a storyboard/.test(opt('--append-system-prompt'))) {
+    const said = ((input.match(/The person says:\n([\s\S]*)$/) || [])[1] || 'asked').trim().slice(0, 80);
+    const answer = { text: 'One more card, as asked.', commands: [{ type: 'add', kind: 'card', id: 'ai1', x: 400, y: 0, props: { title: 'From the fake AI', text: said } }] };
+    out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: 'Here is one idea.\n```json\n' + JSON.stringify(answer) + '\n```\n' }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: session, uuid: crypto.randomUUID(), result: 'storyboard answer' });
+    return;
+  }
   // the prompt enhancer (5.35.0, R497): its own system prompt; it answers with what it was given and how it was started
   if (argv.includes('--system-prompt')) {
     const sys = opt('--system-prompt');
@@ -310,6 +320,18 @@ process.stdin.on('end', async () => {
     const list = await tool('hyperwork_list', { q: hw[1].slice(0, 4) });
     const run = await tool('hyperwork_run', { name: hw[1], prompt: 'sent by the AI', wait: 30 });
     out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'HW:' + JSON.stringify({ listed: list.ok ? list.result.map((w) => w.name) : list.error, ok: run.ok, run: run.ok ? run.result : run.error }) }] } });
+  }
+  // "STORYBOARD <name>" (T-461, R897): a Work run's model on the session worktree's storyboard through the team tools, like
+  // Claude in a Work run: it adds a card (the hub names the model, so it lands as a proposal), reads the board (the outline
+  // shows the proposal with its id), accepts its own card, and lists the boards
+  const sbm = /STORYBOARD (\S+)/.exec(input);
+  if (sbm) {
+    const tool = relayTool();
+    const add = await tool('storyboard_add', { name: sbm[1], kind: 'card', title: 'From the model', text: 'proposed in a Work run' });
+    const read = await tool('storyboard_read', { name: sbm[1] });
+    const acc = add.ok ? await tool('storyboard_accept', { name: sbm[1], ids: [add.result.id] }) : { ok: false, error: 'nothing to accept' };
+    const list = await tool('storyboard_list', {});
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'SB:' + JSON.stringify({ add: add.ok ? add.result : { error: add.error }, outline: read.ok ? read.result.text : 'ERR ' + read.error, accepted: acc.ok === true, acceptError: acc.error, boards: list.ok ? list.result.boards.map((b) => b.name) : list.error, model }) }] } });
   }
   // "NOTIFYTOOL [[name, args], ...] END" (T-264): calls those team tools in order through the team MCP relay and prints
   // "NOTIFY:" + the list of their answers (R250 to R254).

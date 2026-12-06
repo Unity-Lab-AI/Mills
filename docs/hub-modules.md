@@ -112,7 +112,7 @@ them (or `"*"`). On the live hub everything runs. See [[VibeRoller - docs - depl
     `/api/app-signin/authorize`, `machines::route`.
 12. `/api/board*` (`board_http`), `/api/notes*` (`notes_http`), `/api/rules*`, `/api/knowledge/*`, `/api/docs/*`,
     file routes (`files_http`: `/api/room/file*`, `/api/work/file*`, `/api/library*`).
-13. Signed in with an account, tried in this order: `hyperwork::route`, `agents::route`, `work::route`,
+13. Signed in with an account, tried in this order: `hyperwork::route`, `storyboard::route` (T-461), `agents::route`, `work::route`,
     `openai::openrouter_async`, `openai::route`, `/api/admin/room/clear`, `chat::route`, `unity_routes::route`,
     `/api/check`, `siteadmin::route`, `/api/version`, `profile::route`, `admin::route`, `re::route`,
     `connectors::route`, `gateway::admin`, `downloads::route`, `releases::route`, `install::route`,
@@ -254,6 +254,18 @@ calls `guilds.drop_user` when an account is deleted.
 `POST /hooks/hyperwork/<id>` (webhooks), `POST /internal/hyperwork/event` (config `hyperworkEventSecret`). Team tools
 `hyperwork_list` / `hyperwork_run` (`tool`). `HubDir` implements `Directory`, `HubHost` implements `WorkflowHost`.
 Data: `Hyperwork/`. Timers run only when `triggers` is allowed.
+
+### storyboard
+`modules/storyboard.rs` (T-461): PGM Storyboard on the hub over `pgm_storyboard_internal::Service`, mounted per request on
+the Work session's worktree (`?session=` / body `session`, resolved by `sessions::resolve` + `Work::session_wt`; never a
+path from the request). Routes `/api/storyboard/*`: the library's own (`boards`, `boards/new|delete|rename`, `board`,
+`board/apply|propose|accept|reject`, `board/watch` on a blocking thread, `file`, `files`, `breakdown`, `search`,
+`outline`, `export/workflow|markdown`), plus `GET tools` (the tool set) and `POST ask` (the person's AI through
+`openai::answer_for`, the library's prompt and parser; the commands are only dry-run, the answer carries `by` =
+`<harness>:<model>@<provider>`; `noAi` when the person has no AI). Any signed-in account, outside the team too. The Work
+tools `storyboard_*` are dispatched in `pgm-ai-internal` `work.rs` (`tool_inner`) to the library's `call_tool` on the
+run's session worktree, `by` = the run's model (`Work::storyboard_by`). Data: `<worktree>/.storyboard/<name>.board.json`
+(the worktree's, not the hub's).
 
 ### install
 `modules/install.rs`: one-command installs. `POST /api/install/code` (signed in, a single-use code kept as a hash in

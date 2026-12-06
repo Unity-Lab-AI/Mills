@@ -1,0 +1,14 @@
+{
+  "about": "delete: a frame takes what is inside it, and every link touching any of them",
+  "doc": { "items": {
+    "f1": { "kind": "frame", "x": 0, "y": 0, "w": 480, "h": 320 },
+    "c2": { "kind": "card", "x": 20, "y": 20, "w": 240, "h": 160, "parent": "f1" },
+    "c3": { "kind": "card", "x": 600, "y": 0, "w": 240, "h": 160 } },
+    "links": {
+    "l4": { "from": { "item": "c2", "port": "out" }, "to": { "item": "c3", "port": "in" }, "props": { "kind": "flow" } },
+    "l5": { "from": { "item": "c3", "port": "out" }, "to": { "item": "c2", "port": "in" }, "props": { "kind": "relates" } } } },
+  "commands": [{ "type": "delete", "ids": ["f1"] }],
+  "expect": { "schema": 1, "seq": 5, "items": {
+    "c3": { "id": "c3", "kind": "card", "x": 600, "y": 0, "w": 240, "h": 160, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}

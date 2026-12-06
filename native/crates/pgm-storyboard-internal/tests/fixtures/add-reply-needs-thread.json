@@ -1,0 +1,6 @@
+{
+  "about": "container rules: a reply only lives in a thread",
+  "doc": { "schema": 1, "seq": 0, "items": {}, "links": {}, "meta": {} },
+  "commands": [{ "type": "add", "kind": "reply", "x": 0, "y": 0, "props": { "text": "hi" } }],
+  "expect": { "error": "a reply belongs in a thread", "index": 0 }
+}

@@ -1,0 +1,8 @@
+{
+  "about": "add: a card gets the kind's default size and prop defaults, the id c<seq>; snapping is the UI's (x, y arrive as they are)",
+  "doc": { "schema": 1, "seq": 0, "items": {}, "links": {}, "meta": {} },
+  "commands": [{ "type": "add", "kind": "card", "x": 103, "y": 61, "props": { "title": "Idea" } }],
+  "expect": { "schema": 1, "seq": 1, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 103, "y": 61, "w": 240, "h": 160, "parent": null, "props": { "status": "idea", "tags": [], "title": "Idea" } } },
+    "links": {}, "meta": {} }
+}

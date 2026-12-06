@@ -225,6 +225,17 @@ impl Work {
         if run.is_empty() { return None; }
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).values().find(|r| r.id == run).map(|r| r.started_by.clone())
     }
+    /// Who a storyboard tool call is by (T-461): a run's model, named `<harness>:<model>@<provider>` from what the run knows
+    /// (its provider, the session's model or the provider's first, the harness that provider runs), so the library files the
+    /// change as the model's proposal; a call with no run record behind it (the deprecated shared secret) is the person's own.
+    pub fn storyboard_by(&self, hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, run: &str) -> String {
+        let prov = if run.is_empty() { None } else { self.runs.lock().unwrap_or_else(|e| e.into_inner()).values().find(|r| r.id == run).map(|r| r.prov.clone()) };
+        let Some(prov) = prov else { return a.username.clone() };
+        let p = self.effective(hub.ai(), &a.username, &prov);
+        let model = { let m = s(&sessions::sstate(self, a, sx), "model"); if m.is_empty() { p.as_ref().and_then(|p| p["models"][0].as_str()).unwrap_or("").to_string() } else { m } };
+        let harness = p.as_ref().and_then(Work::harness_of).unwrap_or(crate::jcode::CLAUDE_HARNESS);
+        storyboard_by_name(harness, &model, if prov.is_empty() { "host" } else { &prov })
+    }
     /// A run of `account` is sending a call to its linked machine `card` (T-314, plans/linked-machines.md 4.6). The first call of
     /// the run to that machine adds one transcript line, a `bridge_info` that every page shows (an older page as plain text; a newer
     /// one also lights the in-use bar from its `machine` field). Watchers never get it (only text and results are shared).
@@ -577,6 +588,7 @@ impl Work {
             "You may plan with the board and calendar when asked: board_calendar shows tasks by due day, task_create / task_update take due as text (today, tomorrow, +3d, next friday, YYYY-MM-DD, none), task_move puts a task in a column, task_delete removes one (only when asked), board_new makes a board. A task with a due date IS the calendar entry. Done tasks go to the archive by themselves after about 48 hours and are deleted 30 days later: board_archived lists them, task_restore brings one back, task_archive / board_archive_done clean up by hand (only when asked).".into(),
             format!("Beyond chat: hub_status (who is here, calls, shared Work sessions, the host's usage windows), sessions_search ({name}'s past Claude sessions), code_find (look a name or words up in this session's worktree, by an index), my_providers (the AIs available), team_channel_create / team_group_create."),
         ]); }
+        parts.push("The project's storyboards (<worktree>/.storyboard/<name>.board.json, a shared thinking canvas of cards, frames, flow links and threads over this session's worktree): storyboard_list / storyboard_read show them; storyboard_add / storyboard_link / storyboard_reply / storyboard_breakdown / storyboard_edit change them (your changes land as proposals the person accepts unless the board says otherwise); storyboard_search finds items, storyboard_export writes a Hyper Workflow or markdown, storyboard_files / storyboard_file read the folder.".into());
         if self.forgejo_rec(u).map(|r| !s(&r, "token").is_empty()).unwrap_or(false) { parts.push(format!("Forgejo ({}): {name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).", self.forgejo_url())); }
         parts.push("Reverse engineering: re_start gives you a throw-away container with REA and the RE tools; its answer says what to call next. Stop it with re_stop when done.".into());
         if !outside {
@@ -1065,6 +1077,19 @@ pub const OUTSIDE_TEAM: &str = "That is the team's, and this account is not in t
 pub fn outside_refusal(which: &str, name: &str) -> bool {
     which == "board" || (which == "team" && (["notes_", "rules_", "knowledge_", "docs_", "plan_", "agent_"].iter().any(|p| name.starts_with(p)) || name == "agents_list"))
 }
+/// A model's name on a storyboard change (T-461; the contract § 5): `<harness>:<model>@<provider>`, which the library
+/// reads as a model (the colon) so its changes land as proposals. Blanks are trimmed; an empty part is named `default`.
+pub fn storyboard_by_name(harness: &str, model: &str, provider: &str) -> String {
+    let part = |x: &str| { let x = x.trim(); if x.is_empty() { "default".to_string() } else { x.to_string() } };
+    format!("{}:{}@{}", part(harness), part(model), part(provider))
+}
+/// A storyboard tool's answer in the shape every team tool answers (`{ ok, result }` / `{ ok, error }`): the library
+/// answers flat (`{ ok, id, etag, proposed, ... }` or `{ ok: false, error, status }`), so a failure's sentence reaches
+/// the model as the tool's error and a success travels whole as its result.
+pub fn storyboard_result(v: Value) -> Value {
+    if v["ok"] == json!(true) { return json!({ "ok": true, "result": v }); }
+    json!({ "ok": false, "error": v["error"].as_str().unwrap_or("the storyboard tool failed").to_string() })
+}
 /// Asks a process to stop (pgm-platform-internal since 5.0.0).
 pub use pgm_platform_internal::proc::kill_pid;
 
@@ -1413,6 +1438,14 @@ async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Valu
                 if name == "docs_gaps" { if let Some(wd) = &wd { m.insert("_dir".into(), json!(wd.dir.to_string_lossy())); m.insert("_main".into(), json!(wd.main)); } }
             }
             return hub.docs_tool(&name, &args, &a, &project).await;
+        }
+        if name.starts_with("storyboard_") { // T-461: the storyboards of the session's worktree, through the storyboard library's own tools
+            let Some(sx) = sessions::resolve(&a, &s(b, "session")) else { return json!({ "ok": false, "error": "No such session." }) };
+            let wd = match w.session_wt(&a, &sx) { Ok(wd) => wd, Err(e) => return json!({ "ok": false, "error": format!("This session has no worktree to keep a storyboard in: {e}") }) };
+            let by = w.storyboard_by(hub, &a, &sx, &caller.run);
+            let svc = pgm_storyboard_internal::Service::new(wd.dir.clone());
+            let r = tokio::task::spawn_blocking(move || pgm_storyboard_internal::call_tool(&svc, &name, &args, &by, true)).await.unwrap_or_else(|_| json!({ "ok": false, "error": "The storyboard tool failed." }));
+            return storyboard_result(r);
         }
         match name.as_str() {
             "ask_user" => return w.ask(&a, b, &args).await, // T-245: a question series for the person of the run
@@ -2182,6 +2215,21 @@ mod tests {
         assert_eq!(test_started_by(&json!({ "_testStartedBy": "someone-else" })), on.then(|| "someone-else".to_string()));
         let cfg = Config { raw: json!({ "workSecret": "fixed-secret-0123456789abcdef" }).as_object().unwrap().clone(), port: 0 };
         assert_eq!(fixed_work_secret(&cfg), on.then(|| "fixed-secret-0123456789abcdef".to_string()));
+    }
+
+    /// T-461: a storyboard change by a run's model is named `<harness>:<model>@<provider>` (what the library reads as a model,
+    /// so it lands as a proposal); a person's name has no colon; the tool's answer is wrapped the way every team tool answers.
+    #[test]
+    fn storyboard_changes_name_the_model_and_answer_like_a_team_tool() {
+        assert_eq!(storyboard_by_name("claude", "claude-opus-5-5", "host"), "claude:claude-opus-5-5@host");
+        assert_eq!(storyboard_by_name("jcode", " deepseek ", "team-openrouter"), "jcode:deepseek@team-openrouter");
+        assert_eq!(storyboard_by_name("claude", "", ""), "claude:default@default", "an unknown model or provider is named, never left blank");
+        assert!(pgm_storyboard_internal::service::is_ai(&storyboard_by_name("claude", "x", "host")) && !pgm_storyboard_internal::service::is_ai("sponge"));
+        let r = storyboard_result(json!({ "ok": true, "id": "c1", "etag": "e1", "proposed": true }));
+        assert_eq!((r["ok"].as_bool(), r["result"]["id"].as_str(), r["result"]["proposed"].as_bool()), (Some(true), Some("c1"), Some(true)));
+        let r = storyboard_result(json!({ "ok": false, "error": "no such item: zz", "status": 400 }));
+        assert_eq!((r["ok"].as_bool(), r["error"].as_str(), r.get("result").is_none()), (Some(false), Some("no such item: zz"), true));
+        assert_eq!(storyboard_result(json!({ "ok": false }))["error"], "the storyboard tool failed");
     }
 
     fn put_run(w: &Work, key: &str, account: &str, sid: &str, sess_env: &str, secret: &str, id: &str, remote: &str) {

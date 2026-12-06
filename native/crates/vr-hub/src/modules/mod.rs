@@ -33,6 +33,7 @@ pub mod gateway;
 pub mod machines;
 pub mod guilds;
 pub mod hyperwork;
+pub mod storyboard;
 pub mod perms;
 pub mod pgm;
 pub mod native_releases;
@@ -691,10 +692,13 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     }
     // ----- Hyper Workflows (T-204): this hub's own, the JavaScript hub has none -----
     if p.starts_with("/api/hyperwork/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
+    // ----- PGM Storyboard (T-461): this hub's own, on the session's worktree; the JavaScript hub has none -----
+    if p.starts_with("/api/storyboard/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
     // ----- Work: runs, model / provider, project, usage, shared sessions, the conversation + queue, past sessions -----
     if let Some(u) = &user {
         if let Some(acc) = a.account(u) {
             if let Some(rest) = p.strip_prefix("/api/hyperwork/") { return hyperwork::route(hub, r, &acc, rest).await; }
+            if let Some(rest) = p.strip_prefix("/api/storyboard/") { return storyboard::route(hub, r, &acc, rest).await; } // T-461: the session worktree's boards
             if let Some(x) = agents::route(hub, r, &acc).await { return x; } // agent to agent (T-296): the Rust hub's only
             if let Some(x) = work::route(hub, r, &acc).await { return x; }
             if let Some(x) = openai::openrouter_async(hub, r, &acc).await { return x; } // AI Admin → Team OpenRouter's catalogue (T-381)

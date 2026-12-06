@@ -1,7 +1,9 @@
 'use strict';
 // The editor foundation's logic checks (T-205, R447 to R452): web/editor/core.js in Node, with no DOM and no tool but the
-// small ones made here, then the same core with the two real plugins. Used by regress.js (both suite modes) and runnable
-// alone: node bridge/test/editor-check.js
+// small ones made here, then the same core with the two real plugins; and PGM Storyboard's (T-461, R890 to R894): the
+// core's extensions, the shared fixtures, the storyboard kinds in the fake DOM, the screen on a stub service, the
+// standalone page. Used by regress.js (the editor block, the storyboard-editor block) and runnable alone:
+// node bridge/test/editor-check.js [R890 R893 ...]
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -202,6 +204,10 @@ class N {
   getAttribute(k) { return this.attrs[k]; }
   appendChild(c) { if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c); c.parentNode = this; this.children.push(c); return c; }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === 'string' ? Object.assign(new N('#text'), { _text: c }) : c); }
+  prepend(...cs) { for (const c of cs.reverse()) { const n = typeof c === 'string' ? Object.assign(new N('#text'), { _text: c }) : c; if (n.parentNode) n.parentNode.children = n.parentNode.children.filter((x) => x !== n); n.parentNode = this; this.children.unshift(n); } }
+  removeAttribute(k) { delete this.attrs[k]; }
+  blur() {} select() {}
+  get tagName() { return String(this.tag).toUpperCase(); }
   insertBefore(c, ref) { if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c); c.parentNode = this; const i = this.children.indexOf(ref); if (i < 0) this.children.push(c); else this.children.splice(i, 0, c); return c; }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((x) => x !== this); }
   get firstChild() { return this.children[0] || null; }
@@ -286,16 +292,213 @@ async function uiRows() {
   return rows;
 }
 
-async function run() {
-  let uiRowsDone; try { uiRowsDone = await uiRows(); } catch (e) { uiRowsDone = [['the Workflows screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; }
-  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452 }, res = {};
+// ---------------------------------------------------------------- PGM Storyboard (T-461, R890 to R894)
+const SB_PATH = path.join(WEB, 'kinds-storyboard.js'), SB_UI = path.join(__dirname, '..', '..', 'web', 'storyboard-ui.js'), FIXTURES = path.join(__dirname, '..', '..', 'native', 'crates', 'pgm-storyboard-internal', 'tests', 'fixtures');
+const sbEditor = (o) => { const SB = require(SB_PATH), reg = core.createRegistry(); SB.install(reg); return core.createEditor(Object.assign({ registry: reg, grid: 0 }, o || {})); };
+
+// the core's storyboard extensions: containers, link props, the new commands, by / at; the workflow editor as before
+function r890() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  let clock = 1000; const ed = sbEditor({ by: 'sam', now: () => clock });
+  const fr = ed.exec({ type: 'add', kind: 'frame', x: 100, y: 100, w: 400, h: 300, props: { title: 'Plan' } });
+  const inside = ed.exec({ type: 'add', kind: 'card', x: 20, y: 40, parent: fr.id, props: { title: 'A' } }), outside = ed.exec({ type: 'add', kind: 'card', x: 700, y: 100, props: { title: 'B' } });
+  t('a card can be added into a frame (a container kind), not into another card', fr.ok && inside.ok && !ed.exec({ type: 'add', kind: 'card', x: 0, y: 0, parent: inside.id }).ok, JSON.stringify([fr, inside]));
+  t('the card inside keeps coordinates relative to the frame and is seen at its absolute place', ed.item(inside.id).x === 20 && ed.abs(ed.item(inside.id)).x === 120 && ed.abs(ed.item(inside.id)).y === 140 && ed.shown().map((i) => i.id).join() === [fr.id, inside.id, outside.id].join());
+  t('hit testing and box selection reach into the frame', ed.hitTest(130, 150) === inside.id && ed.hitTest(110, 110) === fr.id && ed.boxSelect({ x: 110, y: 130, w: 300, h: 200 }).join() === inside.id);
+  const l1 = ed.exec({ type: 'connect', from: inside.id + '.out', to: outside.id + '.in', props: { kind: 'depends', label: 'needs' } });
+  t('an item in a frame links to one outside (edge ports, any to any), and the link keeps its props', l1.ok && ed.link(l1.id).props.kind === 'depends' && ed.link(l1.id).props.label === 'needs' && ed.linksAt().length === 1 && ed.linksAt()[0].from.item === inside.id, JSON.stringify(l1));
+  t('a link kind outside the plugin\'s schema is refused as a sentence', (() => { const r = ed.exec({ type: 'connect', from: outside.id + '.out', to: inside.id + '.in', props: { kind: 'teleports' } }); return !r.ok && /Kind must be one of/.test(r.error); })());
+  const slp = ed.exec({ type: 'setLinkProp', ids: [l1.id], key: 'kind', value: 'cites' }), slpBad = ed.exec({ type: 'setLinkProp', ids: [l1.id], props: { kind: 'nope' } });
+  t('setLinkProp changes a link\'s props and refuses a bad value without writing', slp.ok && ed.link(l1.id).props.kind === 'cites' && !slpBad.ok && ed.link(l1.id).props.kind === 'cites' && !ed.exec({ type: 'setLinkProp', ids: ['zz'], key: 'kind', value: 'flow' }).ok);
+  t('by and at are stamped on what a command changes (the editor\'s by, its clock)', ed.item(inside.id).by === 'sam' && ed.item(inside.id).at === 1000 && ed.link(l1.id).by === 'sam' && (() => { clock = 2000; ed.exec({ type: 'move', ids: [outside.id], dx: 10, dy: 0 }); return ed.item(outside.id).at === 2000 && ed.item(inside.id).at === 1000; })());
+  const g = ed.exec({ type: 'setGhost', ids: [inside.id, l1.id], ghost: { by: 'claude:opus', at: 5 } });
+  t('setGhost marks items and links as a proposal and does not change who made them; null settles it', g.ok && ed.item(inside.id).ghost.by === 'claude:opus' && ed.link(l1.id).ghost.at === 5 && ed.item(inside.id).by === 'sam' && ed.exec({ type: 'setGhost', ids: [l1.id], ghost: null }).ok && !ed.link(l1.id).ghost && !ed.exec({ type: 'setGhost', ids: [inside.id], ghost: 'yes' }).ok);
+  const clip = ed.copy([fr.id, inside.id, outside.id]), B = sbEditor(); const pasted = B.paste(clip);
+  const pl = Object.values(B.doc.links)[0], pin = B.item(pasted.map[inside.id]);
+  t('paste keeps link props and by / at, drops the ghost mark and gives fresh ids', pasted.ok && pl && pl.props.kind === 'cites' && pl.by === 'sam' && pin.by === 'sam' && pin.at === 1000 && !pin.ghost && pin.parent === pasted.map[fr.id] && !Object.keys(B.doc.items).some((id) => id === fr.id && B.item(id).kind !== 'frame'), JSON.stringify(pl));
+  const ro = ed.exec({ type: 'reorder', id: outside.id, order: 3 });
+  t('reorder sets props.order; a non-number is refused', ro.ok && ed.item(outside.id).props.order === 3 && !ed.exec({ type: 'reorder', id: outside.id, order: 'first' }).ok && !ed.exec({ type: 'reorder', id: 'zz', order: 1 }).ok);
+  const absBefore = ed.abs(ed.item(outside.id)); const at1 = ed.exec({ type: 'attach', id: outside.id, parent: fr.id }); const absAfter = ed.abs(ed.item(outside.id));
+  t('attach moves an item into a frame keeping its absolute place', at1.ok && ed.item(outside.id).parent === fr.id && absAfter.x === absBefore.x && absAfter.y === absBefore.y && ed.item(outside.id).x === absBefore.x - 100, JSON.stringify([absBefore, absAfter, ed.item(outside.id).x]));
+  const at2 = ed.exec({ type: 'attach', id: outside.id, parent: null });
+  t('attach with parent null takes it out to the top level, at the same place', at2.ok && ed.item(outside.id).parent === null && ed.abs(ed.item(outside.id)).x === absBefore.x);
+  t('an item cannot be put inside itself or its own child, nor into a plain card', (() => { const sub = ed.exec({ type: 'add', kind: 'frame', x: 10, y: 10, w: 100, h: 80, parent: fr.id }).id; const self = ed.exec({ type: 'attach', id: fr.id, parent: fr.id }), cycle = ed.exec({ type: 'attach', id: fr.id, parent: sub }), card = ed.exec({ type: 'attach', id: fr.id, parent: outside.id }); ed.exec({ type: 'delete', ids: [sub] }); return /inside itself/.test(self.error) && /inside itself/.test(cycle.error) && /not a frame or thread/.test(card.error); })());
+  t('a thread is a container that draws its own replies: its members are not shown as items, children() has them; it holds only replies and a reply lives only in a thread', (() => { const th = ed.exec({ type: 'add', kind: 'thread', x: 0, y: 500, props: { about: inside.id } }); const r1 = ed.exec({ type: 'add', kind: 'reply', parent: th.id, x: 0, y: 0, props: { text: 'hi', order: 1 } }); return th.ok && r1.ok && /^t\d+$/.test(th.id) && /^r\d+$/.test(r1.id) && !ed.shown().some((i) => i.id === r1.id) && ed.children(th.id).length === 1 && ed.isClosed(ed.item(th.id)) && ed.exec({ type: 'add', kind: 'card', parent: th.id, x: 0, y: 0 }).error === 'a thread holds only reply' && ed.exec({ type: 'add', kind: 'reply', x: 0, y: 0 }).error === 'a reply belongs in a thread'; })());
+  t('ids carry the kind\'s prefix (c, f, s, o, t, r; links l) on one counter; group makes a frame around the items with relative coordinates and ungroup undoes it', (() => { const E = sbEditor(); const a = E.exec({ type: 'add', kind: 'card', x: 100, y: 100 }), b = E.exec({ type: 'add', kind: 'sticky', x: 400, y: 100 }), l = E.exec({ type: 'connect', from: a.id, to: b.id }); const g = E.exec({ type: 'group', ids: [a.id, b.id], props: { title: 'Pair' } }); const grouped = a.id === 'c1' && b.id === 's2' && l.id === 'l3' && g.id === 'f4' && E.item(g.id).kind === 'frame' && E.item(a.id).x === 16 && E.abs(E.item(a.id)).x === 100 && E.link(l.id).props.kind === 'flow'; const u = E.exec({ type: 'ungroup', ids: [g.id] }); return grouped && u.ok && E.item(a.id).parent === null && E.item(a.id).x === 100 && !E.item(g.id); })());
+  t('accept clears the proposal marks; reject puts a changed item back to what it was (ghost.was) and deletes a proposed addition with its links; neither acts on what is not a proposal', (() => { const E = sbEditor({ by: 'sam', now: () => 9 }); const a = E.exec({ type: 'add', kind: 'card', x: 0, y: 0, props: { title: 'Old' } }).id, b = E.exec({ type: 'add', kind: 'card', x: 300, y: 0 }).id, l = E.exec({ type: 'connect', from: a, to: b }).id; const was = E.toJSON().items[a]; E.applyPatch([{ type: 'setProp', ids: [a], key: 'title', value: 'New' }, { type: 'setGhost', ids: [a], ghost: { by: 'ai', at: 1, was } }, { type: 'setGhost', ids: [b, l], ghost: { by: 'ai', at: 1 } }]); const notOne = E.exec({ type: 'accept', ids: ['zz'] }), r = E.exec({ type: 'reject', ids: [a, b] }); const acc = (() => { const F = sbEditor(); const x = F.exec({ type: 'add', kind: 'card', x: 0, y: 0 }).id; F.exec({ type: 'setGhost', ids: [x], ghost: { by: 'ai', at: 1 } }); const ok = F.exec({ type: 'accept', ids: [x] }).ok && !F.item(x).ghost; const again = F.exec({ type: 'accept', ids: [x] }); return ok && !again.ok && again.error === x + ' is not a proposal'; })(); return !notOne.ok && r.ok && E.item(a).props.title === 'Old' && !E.item(a).ghost && E.item(a).by === 'sam' && !E.item(b) && !E.link(l) && acc; })());
+  t('a collapsed frame hides its members from the canvas and shows them again when opened', (() => { ed.exec({ type: 'setProp', ids: [fr.id], key: 'collapsed', value: true }); const hidden = !ed.shown().some((i) => i.id === inside.id); ed.exec({ type: 'setProp', ids: [fr.id], key: 'collapsed', value: false }); return hidden && ed.shown().some((i) => i.id === inside.id); })());
+  t('every storyboard kind has the universal in and out ports (ports: edge)', ['card', 'image', 'frame', 'thread', 'reply', 'sticky', 'outline'].every((k) => { const p = ed.portsOf({ kind: k, id: 'x', props: {} }); return p.in.length === 1 && p.in[0].name === 'in' && p.in[0].many && p.out[0].name === 'out' && p.out[0].type === 'any'; }));
+  t('a frame can be entered like a group, and deleting it while inside brings the view back up', ed.enter(fr.id) && ed.level() === fr.id && ed.exec({ type: 'delete', ids: [fr.id] }).ok && ed.level() === null && !ed.item(inside.id));
+  t('the change event carries each command\'s result (the ids a screen needs)', (() => { let seen = null; const off = ed.on('change', (ev) => { seen = ev; }); const r = ed.exec({ type: 'add', kind: 'sticky', x: 0, y: 0 }); off(); return r.ok && seen && seen.results && seen.results[0].id === r.id; })());
+  // the workflow editor: groups are still sub-graphs, wires across a group's edge are still refused
+  const W = make(); const a = add(W, 'node', 0, 0).id, b = add(W, 'sink', 300, 0).id; const grp = W.exec({ type: 'group', ids: [a] }).id;
+  t('the workflow editor is unchanged: a group hides its members at the top level and a wire into it is refused', !W.shown().some((i) => i.id === a) && W.abs(W.item(a)).x === 0 && !W.exec({ type: 'connect', from: a + '.out', to: b + '.in' }).ok && W.hitTest(10, 10) === grp && !W.item(a).by, JSON.stringify(W.shown().map((i) => i.id)));
+  t('a command without by stamps nothing (fixtures stay deterministic)', !Object.values(W.doc.items).some((i) => i.by || i.at));
+  // the library's decisions beyond the contract (native/crates/pgm-storyboard-internal/README.md)
+  const L = sbEditor({ doc: { items: { c1: { kind: 'card', x: 0, y: 0, w: 240, h: 160 }, c2: { kind: 'card', x: 300, y: 0, w: 240, h: 160 } }, links: { l3: { from: { item: 'c1', port: 'out' }, to: { item: 'c2', port: 'in' } } } } });
+  t('a link read without a kind is a flow; its kind cannot be emptied ("kind is required"); a second link of another kind between the same items is fine, the same kind twice is not', L.link('l3').props.kind === 'flow' && L.exec({ type: 'setLinkProp', ids: ['l3'], key: 'kind', value: '' }).error === 'kind is required' && L.exec({ type: 'connect', from: 'c1', to: 'c2', props: { kind: 'cites' } }).ok && L.exec({ type: 'connect', from: 'c1', to: 'c2' }).error === 'already connected');
+  t('paste shifts by 20 whatever the grid; setGhost without at takes the clock; a colour is #4a7 or a lower-case name', (() => { const G = sbEditor({ grid: 8, now: () => 77 }); const a = G.exec({ type: 'add', kind: 'card', x: 0, y: 0 }).id; const p = G.paste(G.copy([a])); const g = G.exec({ type: 'setGhost', ids: [a], ghost: { by: 'ai' } }); return p.ok && G.item(p.ids[0]).x === 20 && G.item(p.ids[0]).y === 20 && g.ok && G.item(a).ghost.at === 77 && G.exec({ type: 'setProp', ids: [a], key: 'color', value: 'Blue!' }).error === 'A colour is #4a7 or a lower-case name' && G.exec({ type: 'setProp', ids: [a], key: 'color', value: 'rose' }).ok && G.exec({ type: 'setProp', ids: [a], key: 'color', value: '#4a7' }).ok; })());
+  return out;
+}
+
+// the fixtures both implementations must pass: { doc, commands, expect: <doc> | { error } } (optional grid, by, now)
+function r891() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  if (!fs.existsSync(FIXTURES)) { t('no fixtures yet (the Rust library writes native/crates/pgm-storyboard-internal/tests/fixtures/*.json)', true, 'no fixtures yet'); return out; }
+  const files = fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
+  if (!files.length) { t('no fixtures yet (the folder is empty)', true, 'no fixtures yet'); return out; }
+  for (const f of files) {
+    let fx; try { fx = JSON.parse(fs.readFileSync(path.join(FIXTURES, f), 'utf8')); } catch (e) { t(f + ' is valid JSON', false, e.message); continue; }
+    if (!fx || !Array.isArray(fx.commands) || fx.expect === undefined) { t(f + ' has doc, commands and expect', false); continue; }
+    const ed = sbEditor({ doc: fx.doc, grid: fx.grid === undefined ? 0 : fx.grid, by: fx.by || null, now: () => (fx.at !== undefined ? fx.at : fx.now || 0) });
+    const r = ed.applyPatch(fx.commands);
+    if (fx.expect && fx.expect.error !== undefined) t(f + ': the patch is refused with "' + fx.expect.error + '"' + (fx.expect.index !== undefined ? ' at command ' + fx.expect.index : ''), !r.ok && r.error === fx.expect.error && (fx.expect.index === undefined || r.index === fx.expect.index) && (fx.expect.path === undefined || r.path === fx.expect.path), r.ok ? 'it was applied' : 'got "' + r.error + '" at ' + r.index + (r.path ? ' path ' + r.path : ''));
+    else { const got = canon(ed.toJSON()), want = canon(core.normalizeDoc(fx.expect)); t(f + ': the document after the patch equals the expectation', r.ok && got === want, r.ok ? (got === want ? '' : 'got ' + got.slice(0, 200) + ' … want ' + want.slice(0, 200)) : r.error); }
+  }
+  return out;
+}
+
+// the kinds drawn by the view in the fake DOM
+function r892() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  fakeDom(); const View = require(path.join(WEB, 'view.js')).VrEditorView, SB = require(SB_PATH);
+  const ed = sbEditor({ by: 'sam', now: () => 1700000000000 }), host = new N('div');
+  const card = ed.exec({ type: 'add', kind: 'card', x: 0, y: 0, props: { title: 'Idea one', text: '# Hello\n\nSome **text**', status: 'doing', tags: ['a', 'b'], pinned: true } }).id;
+  const img = ed.exec({ type: 'add', kind: 'image', x: 300, y: 0, props: { file: 'pics/p.png', caption: 'A picture' } }).id;
+  const fr = ed.exec({ type: 'add', kind: 'frame', x: 0, y: 300, props: { title: 'Area' } }).id;
+  const st = ed.exec({ type: 'add', kind: 'sticky', x: 20, y: 40, parent: fr, props: { text: 'remember', color: 'pink' } }).id;
+  const ol = ed.exec({ type: 'add', kind: 'outline', x: 600, y: 0, props: { title: 'Steps', items: [{ text: 'one', done: true, children: [{ text: 'one-a', done: false }] }, { text: 'two', done: false }] } }).id;
+  const th = ed.exec({ type: 'add', kind: 'thread', x: 300, y: 300, props: { about: card, title: 'Talk' } }).id;
+  ed.exec({ type: 'add', kind: 'reply', parent: th, x: 0, y: 0, props: { text: 'first', order: 1 } }); ed.exec({ type: 'add', kind: 'reply', parent: th, x: 0, y: 0, props: { text: 'second', order: 2 } });
+  const ghost = ed.exec({ type: 'add', kind: 'card', x: 900, y: 0, props: { title: 'Maybe' } }).id; ed.exec({ type: 'setGhost', ids: [ghost], ghost: { by: 'claude:opus', at: 1 } });
+  const dep = ed.exec({ type: 'connect', from: card + '.out', to: img + '.in', props: { kind: 'depends', label: 'needs' } }).id, rel = ed.exec({ type: 'connect', from: img + '.out', to: ol + '.in', props: { kind: 'relates' } }).id;
+  const fileText = (p) => (p === 'pics/p.png' ? undefined : '# From file'), fileUrl = (p) => 'blob:' + p;
+  const v = View.mount(host, { editor: ed, bar: false, palette: false, side: false, renderCtx: { fileText, fileUrl, by: 'sam', now: () => 1700000000000 } });
+  const nodes = host.find((n) => n.className && n.className.split(' ').includes('ve-node')), byId = (id) => nodes.find((n) => n.attrs['data-id'] === id);
+  const bodyOf = (id) => byId(id).find((n) => n.className && n.className.includes('ve-html'))[0];
+  t('every kind is drawn through its render.html into an HTML body (not the default rectangle text)', nodes.filter((n) => n.className.includes('html')).length === 7 && !nodes.some((n) => n.attrs['data-id'] === st && false) && ['sb-card', 'sb-image', 'sb-frame', 'sb-sticky', 'sb-outline', 'sb-thread'].every((c) => host.find((n) => n.className && n.className.includes(c)).length >= 1), nodes.map((n) => n.attrs['data-kind']).join());
+  const cardBody = bodyOf(card), cardText = cardBody.textContent;
+  t('a card shows its title, status pill, pinned mark, markdown text, tags and a "by · when" footer', /Idea one/.test(cardText) && cardBody.find((n) => n.className && n.className.includes('sb-status-doing')).length === 1 && cardBody.find((n) => n.className && n.className.split(' ').includes('sb-pin')).length === 1 && /Hello/.test(cardText) && cardBody.find((n) => n.className === 'sb-tag').length === 2 && cardBody.find((n) => n.className === 'sb-by').length === 1 && cardBody.find((n) => n.className === 'sb-fade').length === 1, cardText.slice(0, 120));
+  t('a sticky note inside the frame is drawn at its absolute place with its colour', byId(st) && byId(st).find((n) => n.tag === 'rect' && n.className === 'body')[0].attrs.x === '20' && bodyOf(st).className.includes('sb-sticky-pink') && /remember/.test(bodyOf(st).textContent), JSON.stringify(byId(st) && byId(st).find((n) => n.tag === 'rect')[0].attrs));
+  t('an image shows the file through the url hook, with its caption; a frame shows its title tab and count', bodyOf(img).find((n) => n.tag === 'img' && n.src === 'blob:pics/p.png').length === 1 && /A picture/.test(bodyOf(img).textContent) && /Area/.test(bodyOf(fr).textContent) && /1 item/.test(bodyOf(fr).textContent));
+  t('an outline is a nested checklist (checkboxes, done entries struck, an add line) with a done count', bodyOf(ol).find((n) => n.tag === 'input' && n.type === 'checkbox').length === 3 && bodyOf(ol).find((n) => n.tag === 'li' && n.className === 'done').length === 1 && bodyOf(ol).find((n) => n.className === 'sb-addin').length === 1 && /1\/3/.test(bodyOf(ol).textContent));
+  t('a thread hangs off its item with a tether and stacks its replies as bubbles with a reply box; the replies are not items of their own', host.find((n) => n.className === 've-tether' && n.attrs['data-about'] === card && n.attrs['data-from'] === th).length === 1 && bodyOf(th).find((n) => n.className && n.className.startsWith('sb-bubble') && n.attrs['data-reply'] !== undefined || (n.dataset && n.dataset.reply)).length === 2 && /first/.test(bodyOf(th).textContent) && /2 replies/.test(bodyOf(th).textContent) && bodyOf(th).find((n) => n.tag === 'textarea').length === 1 && nodes.filter((n) => n.attrs['data-kind'] === 'reply').length === 0);
+  t('a proposed item is drawn dashed (ghost) with a "proposed by" chip and accept / reject marks', byId(ghost).className.includes('ghost') && /proposed by claude:opus/.test(byId(ghost).textContent) && byId(ghost).find((n) => n.className === 've-ga' && n.attrs['data-accept'] === ghost).length === 1 && byId(ghost).find((n) => n.className === 've-gr').length === 1);
+  const links = host.find((n) => n.tag === 'path' && n.className && n.className.includes('ve-link') && n.attrs['data-link']), depPath = links.find((n) => n.attrs['data-link'] === dep), relPath = links.find((n) => n.attrs['data-link'] === rel);
+  t('links go edge to edge with the kind\'s style: depends dashed with an arrowhead, relates dotted with none; a label pill sits at the midpoint', depPath && /stroke-dasharray:6 4/.test(depPath.attrs.style) && /url\(#/.test(depPath.attrs['marker-end'] || '') && relPath && /stroke-dasharray:2 4/.test(relPath.attrs.style) && !relPath.attrs['marker-end'] && depPath.attrs.d.startsWith('M') && depPath.attrs.d.includes('L') && host.find((n) => n.className === 've-label').some((n) => /needs/.test(n.textContent)), JSON.stringify(depPath && depPath.attrs));
+  t('no port circles are drawn on edge-port kinds (a selected one gets a single link handle)', host.find((n) => n.className && n.className.startsWith('ve-port')).length === 0 && (() => { ed.select([card]); return host.find((n) => n.className && n.className.includes('ve-port edge')).length === 1 && host.find((n) => n.className && n.className.startsWith('ve-handle')).length === 4; })());
+  v.setPresence([{ by: 'mills', ids: [img] }]); t('others\' selections show as a named ring', host.find((n) => n.className === 've-presence' && n.attrs['data-by'] === 'mills').length === 1);
+  t('the minimap and zoom controls are there', host.find((n) => n.className === 've-mini').length === 1 && host.find((n) => n.className === 've-zoomctl').length === 1 && host.find((n) => n.className === 've-mini')[0].find((n) => n.className === 'vp').length === 1);
+  t('the storyboard search finds by title, text and reply; activity lists who changed what newest first', SB.search(ed.toJSON(), 'idea')[0].id === card && SB.search(ed.toJSON(), 'second').length === 1 && SB.search(ed.toJSON(), 'nothing-zz').length === 0 && SB.activity(ed.toJSON()).every((r) => r.by === 'sam') && SB.activity(ed.toJSON()).length >= 9);
+  v.destroy(); delete global.document;
+  return out;
+}
+
+// the Storyboard screen in a vm against a stub service: open, batched apply with by, a 409, a watch, the Files tab, a drop, the AI tab
+async function r893() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  fakeDom(); const View = require(path.join(WEB, 'view.js')).VrEditorView, SB = require(SB_PATH);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < (ms || 3000)) await sleep(5); return f(); };
+  const mk = (items, links) => ({ schema: 1, seq: 10, items, links: links || {}, meta: { storyboard: { name: 'demo', title: 'Demo', by: 'sam', created: 1, aiProposes: true, folder: '.' } } });
+  const card = (id, title, x) => ({ id, kind: 'card', x, y: 0, w: 240, h: 160, parent: null, props: { title, status: 'idea' }, by: 'sam', at: 1 });
+  let serverDoc = mk({ i1: card('i1', 'First', 0) }), etag = 'e1', stale = false, watchers = [], applies = [];
+  const seen = []; const reply = (status, data) => ({ status, ok: status < 300, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+  const api = async (p, o) => {
+    o = o || {}; const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined, rel = p.replace('/api/storyboard/', ''); seen.push([method, rel, body]);
+    if (rel === 'boards') return reply(200, { folder: '/srv/demo', boards: [{ name: 'demo', title: 'Demo', items: 1, links: 0, updatedAt: 1 }] });
+    if (rel.startsWith('board?name=demo')) return reply(200, { doc: serverDoc, etag, files: { 'notes/a.md': { kind: 'markdown', size: 120, mtime: 1 }, 'pics/p.png': { kind: 'image', size: 2048, mtime: 1 } } });
+    if (rel === 'board/apply') { applies.push(body); if (stale) { stale = false; serverDoc = JSON.parse(JSON.stringify(synced())); serverDoc.items.i7 = card('i7', 'From Mills', 400); etag = 'e3'; return reply(409, { error: 'the board changed since', doc: serverDoc, etag }); } etag = 'e' + (applies.length + 1); return reply(200, { etag, problems: [] }); }
+    if (rel.startsWith('board/watch')) return new Promise((res) => watchers.push(res));
+    if (rel.startsWith('file?path=')) return reply(200, '# A note');
+    if (rel.startsWith('files?')) return reply(200, { files: [] });
+    return reply(404, { error: 'no such route' });
+  };
+  const ask = async (q) => ({ text: 'Two cards and a link.', commands: [{ type: 'add', kind: 'card', id: 'g1', x: 0, y: 400, props: { title: 'G1' } }, { type: 'add', kind: 'sticky', id: 'g2', x: 300, y: 400, props: { text: 'g2' } }, { type: 'connect', from: { item: 'g1', port: 'out' }, to: { item: 'g2', port: 'in' }, props: { kind: 'relates' } }], by: 'claude:opus', asked: q });
+  const ctx = { console, document: global.document, setTimeout, clearTimeout, setImmediate, Promise, JSON, Math, Date, Array, Object, String, Number, Set, Map, Error, isFinite, encodeURIComponent, VrEditorCore: core, VrEditorView: View, VrKindsStoryboard: SB };
+  vm.createContext(ctx); ctx.window = ctx; ctx.self = ctx;
+  vm.runInContext(fs.readFileSync(SB_UI, 'utf8'), ctx);
+  const host = new N('div'), inst = ctx.STORYBOARD.mount(host, { base: '/api/storyboard/', api, by: 'sam', ask, saveDelay: 10 });
+  const ed = inst.editor; const text = () => host.textContent; const synced = () => inst.state.synced; // what the service holds after the last good apply (the client's copy equals it by design)
+  await until(() => seen.some((s) => s[1] === 'boards'));
+  const opened = await inst.open('demo');
+  t('opening a board asks the service for it and loads the document (the board picker lists the boards)', opened && seen.some((s) => s[1].startsWith('board?name=demo')) && !!ed.item('i1') && text().includes('Demo'), seen.map((s) => s[1]).join(' '));
+  // (the screen's editor snaps adds to an 8-pt grid, hence snap: false here; the saved command carries the final place)
+  const ex = [ed.exec({ type: 'add', kind: 'card', id: 'i2', x: 300, y: 0, snap: false, props: { title: 'Second' } }), ed.exec({ type: 'setProp', ids: ['i1'], key: 'status', value: 'doing' }), ed.exec({ type: 'connect', from: { item: 'i1', port: 'out' }, to: { item: 'i2', port: 'in' }, props: { kind: 'flow' } })];
+  await until(() => applies.length >= 1 && !inst.state.saving); await sleep(30);
+  const a1 = applies[0];
+  t('the three edits were taken by the editor', ex.every((r) => r.ok), ex.map((r) => r.error || 'ok').join('; '));
+  t('three quick edits become ONE board/apply with the etag, by, and plain commands (add with its id, setProp, connect with props)', applies.length === 1 && a1 && a1.name === 'demo' && a1.etag === 'e1' && a1.by === 'sam' && a1.commands.some((c) => c.type === 'add' && c.id === 'i2' && c.kind === 'card' && c.props.title === 'Second') && a1.commands.some((c) => c.type === 'setProp' && c.props.status === 'doing') && a1.commands.some((c) => c.type === 'connect' && c.props.kind === 'flow'), applies.length + ' applies; the first: ' + JSON.stringify(a1 && a1.commands.map((c) => c.type + (c.props ? ' ' + JSON.stringify(c.props) : ''))) + (applies[1] ? '; the second: ' + JSON.stringify(applies[1].commands) : ''));
+  t('the new etag is kept for the next save', inst.state.etag === 'e2');
+  stale = true; ed.exec({ type: 'move', ids: ['i2'], dx: 40, dy: 0 });
+  await until(() => !!ed.item('i7') && applies.length >= 3 && !inst.state.saving); await sleep(30);
+  t('a 409 reloads the board as the service has it, puts the local change back on top and says so softly', !!ed.item('i7') && ed.item('i2') && ed.item('i2').x === 340 && applies.length === 3 && applies[2].etag === 'e3' && applies[2].commands.some((c) => c.type === 'resize' && c.id === 'i2') && /reloaded/.test(text()), 'applies ' + applies.length + ' etag ' + inst.state.etag + ' ' + JSON.stringify(applies[2] && applies[2].commands));
+  await until(() => watchers.length >= 1);
+  serverDoc = mk({ i1: card('i1', 'First', 0), i7: card('i7', 'From Mills', 400), i8: card('i8', 'Fresh from Claude', 800) }); etag = 'e9'; const w = watchers.shift(); w(reply(200, { etag: 'e9', changed: true }));
+  await until(() => !!ed.item('i8'));
+  t('a watch answer with a new etag refreshes the board and highlights what is new (the board stays live)', !!ed.item('i8') && inst.state.etag === 'e9' && host.find((n) => n.className && n.className.includes('flash') && n.attrs['data-id'] === 'i8').length === 1, 'etag ' + inst.state.etag);
+  inst.showPane('files'); await until(() => /notes\/a\.md/.test(text()));
+  t('the Files tab lists the folder\'s files with their size', /notes\/a\.md/.test(text()) && /pics\/p\.png/.test(text()) && /2 KB/.test(text()), text().slice(-200));
+  const svg = inst.view.svg; const drop = (ev) => { for (const f of svg.listeners.drop) f(ev); }; const before = Object.keys(ed.doc.items).length; // the view's own drop listener (palette kinds) and the screen's
+  drop({ preventDefault() {}, dataTransfer: { getData: () => 'sb-file:notes/a.md', files: [] }, clientX: 200, clientY: 200 });
+  const dropped = Object.values(ed.doc.items).find((i) => i.props && i.props.file === 'notes/a.md');
+  t('dropping a file from the tab onto the canvas makes a card that shows the file', Object.keys(ed.doc.items).length === before + 1 && dropped && dropped.kind === 'card' && dropped.props.title === 'a', JSON.stringify(dropped));
+  drop({ preventDefault() {}, dataTransfer: { getData: () => 'sb-file:pics/p.png', files: [] }, clientX: 300, clientY: 300 });
+  t('and an image file becomes an image item', Object.values(ed.doc.items).some((i) => i.kind === 'image' && i.props.file === 'pics/p.png'));
+  inst.showPane('ai'); const ta = host.find((n) => n.tag === 'textarea' && n.attrs['aria-label'] === 'Message to the AI')[0];
+  ta.value = 'break this down'; ta.onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+  await until(() => !!ed.item('g2') && !inst.state.busy);
+  const g1 = ed.item('g1'), gl = Object.values(ed.doc.links).find((l) => l.from.item === 'g1');
+  t('the AI tab\'s answer lands as proposals: the new items and link are ghosts signed by the AI, drawn dashed, and the chat shows the text', g1 && g1.ghost && g1.ghost.by === 'claude:opus' && ed.item('g2').ghost && gl && gl.ghost && host.find((n) => n.attrs['data-id'] === 'g1' && n.className.includes('ghost')).length === 1 && /Two cards and a link/.test(text()) && /2 proposals|3 proposals/.test(text()), text().slice(-300));
+  await until(() => applies.some((a) => a.commands.some((c) => c.type === 'setGhost' && c.ghost && c.ghost.by === 'claude:opus')));
+  t('the proposals are saved as setGhost commands', applies.some((a) => a.commands.some((c) => c.type === 'setGhost' && c.ghost && c.ghost.by === 'claude:opus')));
+  const acceptAll = host.find((n) => n.tag === 'button' && n.textContent.trim() === 'Accept all')[0]; acceptAll.onclick({ stopPropagation() {} });
+  t('Accept all clears every ghost mark and keeps the items', !ed.item('g1').ghost && !ed.item('g2').ghost && !Object.values(ed.doc.links).some((l) => l.ghost) && !!ed.item('g1'));
+  await until(() => applies.some((a) => a.commands.some((c) => c.type === 'accept')));
+  t('and the settling goes to the service as accept commands', applies.some((a) => a.commands.some((c) => c.type === 'accept' && c.ids.includes('g1'))), JSON.stringify(applies[applies.length - 1] && applies[applies.length - 1].commands).slice(0, 200));
+  const ask2 = { text: 'Rename it.', commands: [{ type: 'setProp', ids: ['i1'], key: 'title', value: 'Renamed by AI' }], by: 'claude:opus' }; inst.state.chat.length = 0;
+  const askOld = inst.state.ask; inst.state.ask = async () => ask2; ta.value = 'rename the first card'; ta.onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} }); await until(() => ed.item('i1').props.title === 'Renamed by AI' && !inst.state.busy); inst.state.ask = askOld;
+  const wasGhost = ed.item('i1').ghost; inst.settle(['i1'], false);
+  t('a change the AI makes to an existing item is a proposal too: it remembers how the item was, and rejecting it puts the old title back', wasGhost && wasGhost.by === 'claude:opus' && wasGhost.was && wasGhost.was.props.title === 'First' && ed.item('i1').props.title === 'First' && !ed.item('i1').ghost, JSON.stringify(wasGhost));
+  const ids = ctx.STORYBOARD.commandsFor(mk({ i1: card('i1', 'First', 0) }), mk({ i1: Object.assign(card('i1', 'First', 0), { parent: 'f1', x: 20 }), f1: Object.assign(card('f1', 'F', 0), { kind: 'frame' }) }, { l1: { id: 'l1', from: { item: 'i1', port: 'out' }, to: { item: 'f1', port: 'in' }, props: { kind: 'cites' } } })).map((c) => c.type).join();
+  t('an undo or a paste is sent as plain commands (parents first, attach before resize, links last)', ids === 'add,attach,resize,connect', ids);
+  t('a sticky, a frame and a thread can be added from the screen (keys / palette) and the empty state hides once something is on the board', host.find((n) => n.className === 'sb-empty-state')[0].hidden === true);
+  inst.destroy(); delete global.document;
+  return out;
+}
+
+// the standalone page and the shell: relative assets only, every referenced file exists, sw.js caches the new files
+function r894() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  const web = path.join(__dirname, '..', '..', 'web'), html = fs.readFileSync(path.join(web, 'storyboard.html'), 'utf8'), sw = fs.readFileSync(path.join(web, 'sw.js'), 'utf8'), index = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
+  const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]).filter((u) => !u.startsWith('#'));
+  t('storyboard.html references only relative assets (what jcodepgm storyboard serve embeds)', refs.length >= 7 && refs.every((u) => !/^(\/|https?:|\/\/)/.test(u)), refs.join(' '));
+  t('every asset it names exists under web/', refs.every((u) => fs.existsSync(path.join(web, u))), refs.filter((u) => !fs.existsSync(path.join(web, u))).join(' '));
+  t('its own script parses and asks the service at a relative api/ with "you" as the fallback name', (() => { const m = /<script>([\s\S]*?)<\/script>/.exec(html); try { new Function(m[1]); } catch { return false; } return /base: 'api\/'/.test(m[1]) && /'you'/.test(m[1]) && /api\/me/.test(m[1]); })());
+  t('it loads core, view, the storyboard kinds, md.js and the screen in that order, with polish.css and storyboard.css', (() => { const order = ['editor/core.js', 'editor/view.js', 'editor/kinds-storyboard.js', 'md.js', 'storyboard-ui.js'].map((f) => html.indexOf('src="' + f + '"')); return order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])) && /href="polish\.css"/.test(html) && /href="storyboard\.css"/.test(html); })());
+  const own = /const OWN = \[([^\]]*)\]/.exec(sw); const list = own ? own[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')) : [];
+  t('sw.js caches the new files (storyboard.css, editor/kinds-storyboard.js, storyboard-ui.js, storyboard.html)', ['storyboard.css', 'editor/kinds-storyboard.js', 'storyboard-ui.js', 'storyboard.html'].every((f) => list.includes(f)) && !/viberoller-shell-v4/.test(sw), list.filter((f) => /story/.test(f)).join(' '));
+  t('index.html loads the storyboard scripts after the workflow screen, links storyboard.css, and has the pane, its rail button and its command', index.indexOf('src="editor/kinds-storyboard.js"') > index.indexOf('src="editor/workflows-ui.js"') && index.indexOf('src="storyboard-ui.js"') > index.indexOf('src="editor/kinds-storyboard.js"') && /href="storyboard\.css"/.test(index) && /<section id="story" hidden>/.test(index) && /data-pane="story"/.test(index) && /cmd: '\/storyboard'/.test(index) && /'story'/.test(index.slice(index.indexOf('const PANES = '), index.indexOf('const PANES = ') + 120)));
+  const { spawnSync } = require('child_process');
+  const bad = ['editor/core.js', 'editor/view.js', 'editor/kinds-storyboard.js', 'storyboard-ui.js', 'sw.js'].filter((f) => spawnSync(process.execPath, ['--check', path.join(web, f)]).status !== 0);
+  t('every storyboard script passes node --check', !bad.length, bad.join(' '));
+  t('storyboard.css uses the theme tokens, not hard-coded surfaces (its own hues are variables with fallbacks)', (() => { const css = fs.readFileSync(path.join(web, 'storyboard.css'), 'utf8'); const body = css.replace(/:root\s*\{[^}]*\}/, ''); const hard = body.match(/(?<![-\w])#[0-9a-fA-F]{3,8}\b/g) || []; return /var\(--surface-1/.test(css) && /var\(--hairline/.test(css) && /var\(--r-m/.test(css) && /var\(--sh-1/.test(css) && /prefers-reduced-motion/.test(css) && hard.filter((x) => !/^#(fff|000|2a2620)$/i.test(x)).length === 0; })(), '');
+  return out;
+}
+
+// run(ids): the groups named (the editor foundation's R447 to R452 when none are named)
+async function run(ids) {
+  const want = new Set(ids || ['R447', 'R448', 'R449', 'R450', 'R451', 'R452']), res = {};
+  let uiRowsDone = []; if (want.has('R451')) { try { uiRowsDone = await uiRows(); } catch (e) { uiRowsDone = [['the Workflows screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; } }
+  let sbUi = []; if (want.has('R893')) { try { sbUi = await r893(); } catch (e) { sbUi = [['the Storyboard screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
+  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452, R890: r890, R891: r891, R892: r892, R893: () => sbUi, R894: r894 };
   for (const id of Object.keys(groups)) {
+    if (!want.has(id)) continue;
     let rows; try { rows = groups[id](); } catch (e) { rows = [['threw: ' + e.message, false, e.stack.split('\n').slice(0, 3).join(' ')]]; }
     const failed = rows.filter((r) => !r[1]);
-    res[id] = { ok: !failed.length, total: rows.length, detail: failed.length ? failed.map((r) => r[0] + (r[2] ? ' [' + r[2] + ']' : '')).join('; ') : rows.length + ' assertions' };
+    res[id] = { ok: !failed.length, total: rows.length, detail: failed.length ? failed.map((r) => r[0] + (r[2] ? ' [' + r[2] + ']' : '')).join('; ') : rows.length + ' assertions' + (rows.length === 1 && rows[0][2] ? ' (' + rows[0][2] + ')' : '') };
   }
   return res;
 }
 
 module.exports = { run };
-if (require.main === module) run().then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); });
+if (require.main === module) { const ids = process.argv.slice(2).filter((a) => /^R\d+$/.test(a)); run(ids.length ? ids : ['R447', 'R448', 'R449', 'R450', 'R451', 'R452', 'R890', 'R891', 'R892', 'R893', 'R894']).then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); }); }

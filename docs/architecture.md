@@ -64,7 +64,7 @@ The server kit itself (request reading, CORS, hardening, the reverse proxy) is `
 Each file under `native/crates/vr-hub/src/modules/` owns its routes and its data files (`modules/mod.rs` header). The
 module list for the supervisors is `native_modules()`: `auth`, `board`, `notes`, `files`, `aihosts`, `work`, `api`,
 `chat`, `unity`, `hyperwork`. Many more files exist (docs, knowledge, rules, forgejo, sync, gateway, re, connectors,
-machines, ...). `modules::start_background` starts the background jobs (among them the Forgejo poll, the files sweep, the AI hosts state push, the board archive
+machines, storyboard (T-461: `/api/storyboard/*` over the session's worktree), ...). `modules::start_background` starts the background jobs (among them the Forgejo poll, the files sweep, the AI hosts state push, the board archive
 sweep, the knowledge index, the notes watch and the docs watch). The
 per-module reference is [[VibeRoller - docs - hub-modules]].
 

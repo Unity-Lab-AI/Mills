@@ -1,0 +1,9 @@
+{
+  "about": "container rules: a thread holds only replies; the first command is fine, the second is refused, nothing is kept",
+  "doc": { "items": { "t1": { "kind": "thread", "x": 0, "y": 0, "w": 260, "h": 120 } } },
+  "commands": [
+    { "type": "add", "kind": "reply", "x": 0, "y": 0, "parent": "t1", "props": { "text": "ok", "order": 1 } },
+    { "type": "add", "kind": "card", "x": 0, "y": 0, "parent": "t1" }
+  ],
+  "expect": { "error": "a thread holds only reply", "index": 1 }
+}
