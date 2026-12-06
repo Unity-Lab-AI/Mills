@@ -7,6 +7,32 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.92.0 — 2026-12-06
+
+MINOR: **PGM Storyboard** (T-461, phases 1–3; spec plans/storyboard-and-company.md, contract plans/storyboard-contract.md).
+Sponge: *"a mixed, multi-view storyboard (All in one view, not seperated views), that helps both the humans and the AI be
+able to brainstorm together and break down ideas … usable standalone with viberoller / jcode PGM"*.
+- **One canvas, every view at once:** cards (an idea, a markdown / text / code / pdf file of the project, a link), images,
+  frames (lanes that hold cards), threads (replies hanging off an item), stickies and outlines, linked by typed arrows
+  (then, blocked by, relates, cites, splits, answers) with labels. The board is `.storyboard/<name>.board.json` in the
+  session's worktree, written one entry per line so it diffs in git; the files are the truth, the board holds the layout.
+- **Humans and the AI on the same board:** every change is signed (`by`, `at`); what a model adds or changes is a
+  **proposal** (dashed, "proposed by …") until a person accepts it, and reject puts a changed item back. The AI side
+  panel asks the person's AI (`POST /api/storyboard/ask`) and lands its answer as proposals.
+- **In Work:** a Storyboard pane (rail button) over the session on screen; the board follows the session. The AI's Work
+  tools `storyboard_list / read / add / link / reply / breakdown / edit / accept / search / export / files / file` (the
+  same twelve in Jcode PGM 1.13.0's plugin and `jcodepgm storyboard serve`). Standalone page `web/storyboard.html`.
+- **The library** `pgm-storyboard-internal` (native/crates; mirrored to pgm-libs 5.40.0 and Jcode PGM `pgm/libs`): the
+  document (the T-205 editor core's format), every command, the file format, the service (`/api/storyboard/*`), the
+  tools, outline text for a model, breakdown layout, export to a Hyper Workflow or markdown, the ask prompt. 31 shared
+  fixtures that the JavaScript editor core passes too (R891), so the two implementations never drift.
+- **The editor foundation** (web/editor/core.js 1.1.0, view.js 1.1.0, backwards compatible): container kinds, link
+  props, `setLinkProp` / `reorder` / `setGhost` / `attach` / `accept` / `reject`, `by` / `at` / `ghost` kept; a kind's
+  own HTML rendering, edge-to-edge styled links with labels, ghosts, four-corner resize, a context menu, a minimap,
+  zoom controls, presence rings.
+- Checks: R890–R894 (the editor side), R895–R899 (the hub: boards and etags, files and safe paths, a run's tools
+  signed by the model, watch, ask); the library's 25 unit tests + fixtures.
+
 ## 5.91.1 — 2026-12-06
 
 PATCH: the nightly of 2026-12-05 was red on one cargo test, `pgm-platform-internal`'s
