@@ -155,8 +155,10 @@ mod tests {
         assert_eq!(answers(port, "/api/status", Duration::from_secs(3)), Ok(()));
         assert_eq!(answers(port, "/api/status", Duration::from_secs(3)), Err("it answered 503".into()));
         t.join().unwrap();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert!(answers(free, "/api/status", Duration::from_secs(1)).unwrap_err().starts_with("nothing answers on port"));
+        // a closed port: 1 (only root may bind below 1024, so nothing a test run starts can answer there; a port bound and let
+        // go again was taken by a scratch hub of the nightly's suite in between, 2026-12-05)
+        let e = answers(1, "/api/status", Duration::from_secs(1)).unwrap_err();
+        assert!(e.starts_with("nothing answers on port 1"), "{e}");
     }
     #[test]
     fn a_pid_file_names_a_live_launcher_only() {
