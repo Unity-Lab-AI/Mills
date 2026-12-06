@@ -202,6 +202,9 @@
   /* ── the agent threads (web/agents.js, T-298): a sidebar like the queue's; per agent pair, both directions, the held card ── */
   #agentsPanel { flex: none; width: 23rem; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: .5rem .6rem; font-size: .8rem; display: flex; flex-direction: column; gap: .45rem; }
   #agentsPanel[hidden], #agentsBtn[hidden], #goAgents[hidden] { display: none; }
+  /* T-460: an account outside the team (/api/check team: false) is not offered the team's things (the hub refuses them anyway) */
+  body.outsideTeam :is(#goBoard, #goCal, #goNotes, #goDocs, #goRules, #goAgents, #agentsBtn, #myHostsSec, #agHosts) { display: none !important; }
+  .teamOut { font-size: .7rem; font-weight: 600; vertical-align: middle; padding: .1rem .45rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
   #agentsPanel .agHead { display: flex; align-items: baseline; gap: .45rem; } #agentsPanel .agSum { flex: 1; color: var(--muted); font-size: .74rem; } #agentsPanel .agX { padding: 0 .3rem; }
   #agentsPanel button { padding: .15rem .5rem; font-size: .74rem; }
   #agentsPanel .agCtl { display: flex; flex-direction: column; gap: .3rem; padding: .35rem .45rem; border: 1px solid var(--line); border-radius: 8px; }
@@ -1660,7 +1663,7 @@
         <div id="orBox" class="apiBox"></div></section>
       <section class="setGroup" id="sgCache"><h3>Prompt cache</h3><p class="setHint">How much of what your AIs read came from the provider's cache, over the last days: per engine, model, session or day. "Expiries" are pauses longer than the cache lives (5 minutes), after which the next request writes it again; "keep-warm" says what pinging during those pauses would have saved or cost (always, or only when your own pauses make it likely to pay). Costs are in input-token equivalents.</p>
         <div id="cacheBox" class="apiBox"></div></section>
-      <section class="setGroup"><h3>My AI hosts</h3><p class="setHint">Your own computers lending their AI to this VibeRoller: your Claude login for Work and the API, local models, Unity's engines. Each host has a nickname and a UUID; make one here, download the AI Host package with its config inside, unzip it on that computer and run it. It connects out; no port opens at home. Only the people you list may use it.</p>
+      <section class="setGroup" id="myHostsSec"><h3>My AI hosts</h3><p class="setHint">Your own computers lending their AI to this VibeRoller: your Claude login for Work and the API, local models, Unity's engines. Each host has a nickname and a UUID; make one here, download the AI Host package with its config inside, unzip it on that computer and run it. It connects out; no port opens at home. Only the people you list may use it.</p>
         <div id="hostBox" class="apiBox"></div></section>
     </div>
   </div>
@@ -1681,7 +1684,7 @@
       <div class="row">
         <input id="newUser" placeholder="new username (a-z, 0-9, -)" autocapitalize="none" spellcheck="false">
         <input id="newDisplay" placeholder="display name">
-        <select id="newRole" aria-label="Their role" hidden></select><label style="font-size:.85rem"><input type="checkbox" id="newAdmin" style="width:auto"> admin</label>
+        <select id="newRole" aria-label="Their role" hidden></select><label style="font-size:.85rem"><input type="checkbox" id="newAdmin" style="width:auto"> admin</label><label style="font-size:.85rem" title="Unticked: a buddy's account outside the team. It uses VibeRoller for itself (Work, files, workflows, connectors, machines) but never sees the team's board, notes, docs, rules, agents, AI hosts or server."><input type="checkbox" id="newTeam" style="width:auto" checked> In the team</label>
         <button id="createUser">Create account</button>
       </div>
       <div id="adminOut">Generated passwords appear here once. Copy them before leaving this page.</div>
@@ -2483,6 +2486,9 @@ async function enter() {
   document.title = `${APP_NAME} · ${me.display}`;
   $('brand').textContent = `${APP_NAME} · ${me.display}`;
   $('menuUser').textContent = me.username;
+  // T-460: an account outside the team: the team's tiles are left out (CSS body.outsideTeam) and its name says so
+  document.body.classList.toggle('outsideTeam', me.team === false);
+  if (me.team === false) $('menuUser').append(' ', Object.assign(document.createElement('span'), { className: 'teamOut', textContent: 'Not in the team', title: 'This account uses VibeRoller for itself: the team\'s board, notes, docs, rules, agents, AI hosts and server are not part of it.' }));
   $('goAdmin').hidden = !siteAdminAny(); // T-379: any permission Site admin shows (an older hub: the admin flag)
   const site = me.site || {}; $('menuMotd').hidden = !site.motd; $('menuMotd').textContent = site.motd || ''; // T-379: the site-wide message
   if (site.defaultTheme && !(me.prefs && me.prefs.theme) && !store.get('mills.theme') && THEMES[site.defaultTheme]) { const m = me; me = null; applyTheme(site.defaultTheme); store.set('mills.theme', ''); me = m; } // the hub's default theme for someone who never picked one (not saved as their pick)
@@ -2495,10 +2501,10 @@ async function enter() {
   showScreen(APP_MODE ? 'room' : 'menu'); // the installed VibeRoller Chat app is the chat and nothing else
   startRoomPolling();
   callPollLoop();
-  BOARD.start(); // keeps the board, the Work Tasks pane and the menu badge live
+  if (me.team !== false) BOARD.start(); // keeps the board, the Work Tasks pane and the menu badge live (T-460: not for an account outside the team)
   if (typeof COVIEW !== 'undefined') COVIEW.start(); // web/coview.js (T-244)
   if (typeof PRESENCE !== 'undefined') PRESENCE.start(); // web/presence.js (T-261): GET /api/presence once; a hub without it shows nothing
-  agentsPanel.start(); // web/agents.js (T-298): the agent threads, every 15 s; a hub without /api/agents shows nothing
+  if (me.team !== false) agentsPanel.start(); // web/agents.js (T-298): the agent threads, every 15 s; a hub without /api/agents shows nothing (T-460: the team's)
   startAssistNotices();
   json('/api/assistant/client', { method: 'POST', body: JSON.stringify({ client: assistClient() }) }).catch(() => {});
   restoreAfterUpdate(); // the page just updated itself: back to the screen and the drafts it saved
@@ -2827,7 +2833,7 @@ function showModels(d) {
     const orp = p.kind === 'openrouter', pairLabel = Object.fromEntries((p.pairs || []).map((x) => [x.id, x.label || x.id]));
     const g = document.createElement('optgroup');
     // T-383: a key of one's own by its name
-    g.label = orp ? (p.personal ? 'OpenRouter · ' + (p.label || 'my key') : 'This hub · OpenRouter' + (provs.filter((x) => x.kind === 'openrouter' && !x.personal).length > 1 ? ' · ' + p.label : '')) + (p.workOff ? ' · not set up on this server' : '') // T-381: the team's entries are hosted by this hub
+    g.label = orp ? (p.personal ? 'OpenRouter · ' + (p.label || 'my key') : 'This hub · OpenRouter' + (provs.filter((x) => x.kind === 'openrouter' && !x.personal).length > 1 ? ' · ' + p.label : '')) + (p.sharedWithMe ? ' (shared by ' + (p.ownerName || p.owner) + ')' : '') /* T-460 */ + (p.workOff ? ' · not set up on this server' : '') // T-381: the team's entries are hosted by this hub
       : (p.kind === 'host-claude' ? 'Claude (' + (p.nickname || p.label) + ')' + (p.owner && p.owner !== me.username ? ' (' + nickOf(p.owner) + ')' : '') : provName(p)) + (p.online === false ? ' · offline' : p.capped ? ' · at its usage cap' : '');
     // 5.87.0: a host's Claude names the models Claude itself listed ("Claude Fable 5.2"): those names, here and wherever a model is named
     for (const [id, nm] of Object.entries(p.modelNames || {})) if (nm && !modelLabels[id]) modelLabels[id] = nm;
@@ -6670,7 +6676,7 @@ async function loadAdmin() {
       const td = (t) => { const c = document.createElement('td'); c.textContent = t; tr.append(c); return c; };
       td(a.display + ' (' + a.username + ')');
       tr.append(SITEADMIN.roleCell(a, adminOut));
-      td([a.locked ? (a.devices > 1 ? a.devices + ' devices' : 'device locked') + (a.allowNext ? ' (+1 allowed)' : '') : 'unclaimed', a.signedIn + ' signed in', a.busy ? 'Claude working' : '', a.chatKey ? 'chat key set' : 'no chat key', a.hasPassword ? '' : 'NO PASSWORD'].filter(Boolean).join(' · '));
+      td([a.team === false ? 'NOT IN THE TEAM' : '', a.locked ? (a.devices > 1 ? a.devices + ' devices' : 'device locked') + (a.allowNext ? ' (+1 allowed)' : '') : 'unclaimed', a.signedIn + ' signed in', a.busy ? 'Claude working' : '', a.chatKey ? 'chat key set' : 'no chat key', a.hasPassword ? '' : 'NO PASSWORD'].filter(Boolean).join(' · '));
       td(modelName(a.model));
       const actions = td('');
       if (manage) actions.append(
@@ -6681,6 +6687,12 @@ async function loadAdmin() {
       );
       if (!roles) actions.append(...(!a.admin ? [confirmButton('Make admin', () => adminCall('set-admin', { username: a.username, admin: true }, () => adminOut(`${a.username} is an admin now (Admin, accounts, products, restarts).`)))] // an older hub: no roles, the admin flag
         : a.username !== me.username ? [confirmButton('Remove admin', () => adminCall('set-admin', { username: a.username, admin: false }, () => adminOut(`${a.username} is no longer an admin.`)))] : []));
+      if (manage && typeof a.team === 'boolean' && a.username !== me.username) { // T-460: in the team or a buddy's account outside it (an older hub sends no team)
+        const l = document.createElement('label'), cb = document.createElement('input'); l.style.fontSize = '.85rem'; l.title = 'Unticked: outside the team (never the team\'s board, notes, docs, rules, agents, AI hosts or server)';
+        cb.type = 'checkbox'; cb.style.width = 'auto'; cb.checked = a.team;
+        cb.onchange = () => adminCall('team', { username: a.username, team: cb.checked }, (d) => adminOut(`${d.username}: ${d.team ? 'in the team now' : 'outside the team now: the team\'s things are closed to it'}.`));
+        l.append(cb, ' In the team'); actions.append(l);
+      }
       if (manage && a.busy) actions.append(confirmButton('Stop Claude', () => adminCall('stop', { username: a.username }, () => adminOut(`${a.username}: Claude stopped.`))));
       if (manage && a.username !== me.username) actions.append(confirmButton('Delete', () => adminCall('delete', { username: a.username }, () => adminOut(`${a.username}: deleted (files kept in bridge/profiles-deleted/).`))));
       rows.append(tr);
@@ -6710,10 +6722,10 @@ $('gwAdd').onclick = () => adminCall('gateway/products', { id: $('gwId').value.t
   adminOut(`${d.product.id}: added. Its secret is in ${d.product.secretFile} on this server (owner only); point the product's config there.${d.product.path ? ` It is served at ${d.product.path}.` : ''}`);
   $('gwId').value = ''; $('gwName').value = ''; $('gwPort').value = ''; $('gwAi').checked = false;
 });
-$('createUser').onclick = () => adminCall('create', { username: $('newUser').value.trim().toLowerCase(), display: $('newDisplay').value.trim(), admin: !SITEADMIN.has() && $('newAdmin').checked }, async (d) => {
+$('createUser').onclick = () => adminCall('create', { username: $('newUser').value.trim().toLowerCase(), display: $('newDisplay').value.trim(), admin: !SITEADMIN.has() && $('newAdmin').checked, team: $('newTeam').checked }, async (d) => {
   adminOut(`Account created.\nUsername: ${d.username}\nPassword: ${d.password}\nAddress: ${location.origin}${location.pathname}`);
   await SITEADMIN.afterCreate(d.username, adminOut);
-  $('newUser').value = ''; $('newDisplay').value = ''; $('newAdmin').checked = false;
+  $('newUser').value = ''; $('newDisplay').value = ''; $('newAdmin').checked = false; $('newTeam').checked = true;
 });
 $('adminRefresh').onclick = loadAdmin;
 $('adminRestart').replaceWith(confirmButton('Restart hub', () => adminCall('restart', {}, (d) => adminOut(d.supervised ? 'Restarting as soon as nobody has Claude working. The page reconnects by itself.' : 'Restart requested, but the hub was not started with start.bat; restart it by hand.'))));

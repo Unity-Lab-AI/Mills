@@ -431,6 +431,17 @@ async fn team_or_work(hub: &Arc<Hub>, tool: &str, c: &work::Caller, b: &Value) -
 /// The JavaScript hub's own "moving house" switch (bridge/.maintenance): its text is the new address.
 fn maintenance(hub: &Hub) -> Option<String> { std::fs::read_to_string(hub.root.join(".maintenance")).ok().map(|t| { let t = t.trim().to_string(); if t.is_empty() { "the server".into() } else { t } }) }
 
+/// What an account outside the team is told when it asks for one of the team's things (T-460).
+pub const OUTSIDE_TEAM: &str = "That is the team's, and this account is not in the team.";
+/// The routes that are the team's alone (T-460): the board, the team notes, the rules and knowledge, the docs wiki, agent
+/// to agent, and the AI hosts (an account outside the team never owns, shares, watches or uses one). An account outside
+/// the team gets 403 on every one of them; its own things (Work, files, workflows, connectors, machines, RE, profile,
+/// devices, downloads) stay open.
+pub fn team_only(p: &str) -> bool {
+    let under = |base: &str| p == base || p.starts_with(&format!("{base}/"));
+    under("/api/board") || under("/api/notes") || under("/api/rules") || under("/api/knowledge") || under("/api/docs") || under("/api/agents") || under("/api/hosts")
+}
+
 /// The routes a linked machine's own token may call (T-310).
 pub fn machine_token_may(path: &str) -> bool {
     // poll, reply, unlink (T-310), and the machine's side of a big-file transfer by ticket (T-311): the ticket itself is
@@ -602,6 +613,10 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     // the public download routes are gone (4.0.0): downloads and updates need an account
     if let Some(x) = downloads::gone(r) { return x; }
     let user = a.session_user(r);
+    // T-460: an account outside the team never reaches the team's things, whatever module would answer (deny by default:
+    // one list here, before any of them). The chat leaves the team's server and people out by itself (pgm-hcom), Work its
+    // team tools and the team's AI (pgm-ai).
+    if let Some(u) = &user { if team_only(p) && !a.in_team(u) { return answer(403, json!({ "error": OUTSIDE_TEAM })); } }
     // a one-time release download link (5.82.5): the browser opens it itself, so it carries no sign-in; the link is the proof
     if p == "/api/releases/file" && r.method == hyper::Method::GET { if let Some(t) = r.param("ticket") { return releases::by_ticket(hub, &t).await; } }
     if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file" || p == "/api/install/code") { return answer(401, json!({ "error": "Not signed in." })); }
@@ -980,7 +995,7 @@ pub fn after(hub: &Hub, r: &Req, status: u16, body: Option<&[u8]>) -> Option<Vec
                 a.drop_sessions(&u); a.unlock(&u); w.stop(hub, &u); w.share_stop(&u); w.forget(&u);
                 let c = &hub.mods.chat; c.drop_key(&u); chat::calls_leave(hub, &u);
                 let us: Vec<(String, String, bool)> = a.accounts().into_iter().map(|x| (x.username, x.display, x.admin)).collect();
-                let ctx = guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0 };
+                let ctx = guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0, outside: &c.outside_list() };
                 c.guilds.drop_user(&u, &ctx); c.keys_changed();
             }
             None
@@ -1011,7 +1026,7 @@ pub fn after(hub: &Hub, r: &Req, status: u16, body: Option<&[u8]>) -> Option<Vec
             v["model"] = json!(s_of(&st, "model"));
             v["provider"] = json!(if s_of(&st, "provider").is_empty() { "host".to_string() } else { s_of(&st, "provider") });
             v["effectiveProvider"] = json!(w.effective(&hub.mods.ai, &acc.username, &s_of(&st, "provider")).map(|p| s_of(&p, "id")).unwrap_or_default());
-            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list();
+            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list_for(&acc); // T-460: what this account may see
             v["share"] = json!(w.share_of(&acc.username));
             v["providers"] = json!(work::providers_list(hub, &acc.username));
             v["defaultProvider"] = json!(w.default_for(&hub.mods.ai, &acc.username).map(|p| s_of(&p, "id")).unwrap_or_default());

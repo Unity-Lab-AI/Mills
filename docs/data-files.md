@@ -49,7 +49,8 @@ everyone else.
 | `device-tokens.json` | Device-code sign-in tokens, sha256 only. Its comment says "the JavaScript hub never reads it". | `pgm-identity-internal/src/devices.rs` | no | Rust only |
 | `site-roles.json`, `site-settings.json` | Custom site roles and site-wide settings (T-379). | `pgm-identity-internal/src/siteroles.rs` | no | Rust only |
 | `api-keys.json` | Per person: key hash, prefix, created, expiry, call counts, provider, model. | `pgm-ai-internal/src/openai.rs` | no | Rust only |
-| `providers.json` | AI providers people hooked up. Holds secrets (`bridge/providers.js` header). | `pgm-ai-internal/src/openai.rs`, `work.rs` | `bridge/providers.js` | yes |
+| `providers.json` | AI providers people hooked up. Holds secrets (`bridge/providers.js` header). An OpenRouter key may carry `users` (5.91.0, T-460): the people it is shared with, their entries and caps (`openrouter_share.rs`); the JavaScript hub ignores the field. | `pgm-ai-internal/src/openai.rs`, `work.rs`, `openrouter_share.rs` | `bridge/providers.js` | yes |
+| `project-access.json` | Who owns each project and who it is shared with (5.91.0, T-460): `{ projects: { <name>: { owner, members, changedAt } } }`. An account outside the team sees only its own and shared projects. | `pgm-ai-internal/src/project_access.rs` | no | Rust only |
 | `usage.json` | Usage windows and per-person answer totals. | `pgm-ai-internal/src/usage.rs` | `bridge/usage.js` | yes; the Rust copy does not write it while the JavaScript hub runs Work (`persist` comment) |
 | `cache-ledger.jsonl`, `client-ledger.jsonl`, `shape-ledger.jsonl`, `window-ledger.jsonl` | One line per answered request or turn, for the cache and usage views (T-400, T-446). | `pgm-ai-internal/src/usage.rs` | no | Rust only ("the Rust hub's alone") |
 | `openrouter-team.json`, `openrouter-team-ledger.jsonl` | OpenRouter key settings and a per-answer spend ledger (T-381, T-383). | `pgm-ai-internal/src/openrouter_team.rs` | no | Rust only |
@@ -78,7 +79,7 @@ In `<root>` for the default account, in `<root>/profiles/<name>/` for the others
 
 | File | What it holds | Rust | JavaScript |
 |---|---|---|---|
-| `config.json` | The account's settings: shown name `user`, `admin`, `siteRole` (the default account's role and admin flag come from `config.local.json`, `siteroles.rs`). | `pgm-identity-internal` | `bridge/common.js` |
+| `config.json` | The account's settings: shown name `user`, `admin`, `siteRole`, `team` (false = outside the team, 5.91.0, T-460: the Rust hub keeps the team's things from it, the JavaScript hub does not sign it in; missing = in the team) (the default account's role and admin flag come from `config.local.json`, `siteroles.rs`). | `pgm-identity-internal` | `bridge/common.js` |
 | `auth.json` | The password as scrypt parameters, salt and hash (`pgm-identity-internal/src/lib.rs`, `bridge/common.js` `hashPassword`). | `pgm-identity-internal` | `bridge/common.js`, `bridge/set-password.js` |
 | `state.json` | The account's state: device lock, sessions and model choice in the JavaScript hub (`bridge/common.js` comment), `presence` and `profile` (`pgm-hcom-internal/src/chat.rs`). | several modules | `bridge/common.js` |
 | `work.json` | Work state: provider, model, Claude session, context, project, last run. Taken over from `state.json` the first time (`pgm-ai-internal/src/work.rs`). | `work.rs` | not named in `bridge/*.js` |

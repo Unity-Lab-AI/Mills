@@ -197,12 +197,15 @@ async function frontCall(p, body) {
   const r = await fetch(`http://127.0.0.1:${config.port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VR-Front-Secret': FRONT_SECRET }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30000) });
   return r.json();
 }
+// T-460: an account outside the team (its config.json says "team": false) signs in on the full (Rust) hub only: this
+// frozen fallback has none of the gates that keep the team's things from it, so it never serves one (read fresh each time).
+const outsideTeam = (acct) => !!acct.profile && readJson(path.join(ROOT, 'profiles', acct.profile, 'config.json'), {}).team === false;
 function sessionAccount(req) {
   if (FRONT) { const u = String(req.headers['x-vr-user'] || ''); return fromFront(req) && USERNAME_RE.test(u) ? accounts.get(u) || null : null; }
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
   const k = m && tokenKey(m[1]), s = k && sessions.get(k);
   if (!s || s.exp < Date.now() || !accounts.has(s.user)) { if (s) { sessions.delete(k); saveSessions(); } return null; }
-  return accounts.get(s.user);
+  return outsideTeam(accounts.get(s.user)) ? null : accounts.get(s.user);
 }
 function dropSessions(username) {
   for (const [t, s] of sessions) if (s.user === username) sessions.delete(t);
@@ -1012,6 +1015,7 @@ async function handleRequest(req, res) {
         return send(res, 401, { error: 'Wrong username or password.' });
       }
       failures.delete(uname + '|' + ip);
+      if (outsideTeam(acct)) return send(res, 403, { error: 'This account signs in on the full hub only.' }); // T-460
       const deviceHash = crypto.createHash('sha256').update(deviceId).digest('hex');
       if (!acct.state.lockedDevice) {
         acct.state.lockedDevice = deviceHash; acct.state.lockedAt = new Date().toISOString(); saveState(acct);
@@ -1371,7 +1375,7 @@ async function handleRequest(req, res) {
         const dir = path.join(ROOT, 'profiles', username);
         fs.mkdirSync(dir, { recursive: true });
         const display = String(body.display || '').trim().slice(0, 40) || username[0].toUpperCase() + username.slice(1);
-        writeJson(path.join(dir, 'config.json'), { user: display, ...(body.admin ? { admin: true } : {}) });
+        writeJson(path.join(dir, 'config.json'), { user: display, ...(body.admin ? { admin: true } : {}), ...(body.team === false ? { team: false } : {}) }); // T-460: team false = outside the team
         const password = newPassword();
         writeJson(path.join(dir, 'auth.json'), hashPassword(password));
         loadAccounts();

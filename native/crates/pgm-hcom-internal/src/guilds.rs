@@ -25,9 +25,14 @@ pub struct Ctx<'a> {
     pub seq: i64,
     pub msg_conv: &'a (dyn Fn(i64) -> Option<String> + Sync),
     pub delete_recent: &'a (dyn Fn(&str, &[String], i64) -> usize + Sync),
+    /// The accounts outside the team (T-460: their config.json says `"team": false`): they are in `users` (so a private
+    /// conversation, a group or a server of their own works with them) but never in an everyone-server. Empty = none.
+    pub outside: &'a [String],
 }
 impl Ctx<'_> {
     fn has(&self, u: &str) -> bool { self.users.iter().any(|x| x.0 == u) }
+    /// Is this account in the team (not one of [`Ctx::outside`])? Only those are in an everyone-server.
+    fn in_team(&self, u: &str) -> bool { !self.outside.iter().any(|x| x == u) }
     fn name(&self, u: &str) -> String { self.users.iter().find(|x| x.0 == u).map(|x| if x.1.is_empty() { u.to_string() } else { x.1.clone() }).unwrap_or_else(|| u.to_string()) }
     fn admin(&self, u: &str) -> bool { self.users.iter().any(|x| x.0 == u && x.2) }
 }
@@ -135,7 +140,7 @@ impl Guilds {
             _ => None,
         }
     }
-    fn server_members(sv: &Value, ctx: &Ctx) -> Vec<String> { if sv["everyone"] == json!(true) { ctx.users.iter().map(|x| x.0.clone()).collect() } else { strs(&sv["members"]).into_iter().filter(|u| ctx.has(u)).collect() } }
+    fn server_members(sv: &Value, ctx: &Ctx) -> Vec<String> { if sv["everyone"] == json!(true) { ctx.users.iter().filter(|x| ctx.in_team(&x.0)).map(|x| x.0.clone()).collect() } else { strs(&sv["members"]).into_iter().filter(|u| ctx.has(u)).collect() } }
     fn in_server(sv: &Value, u: &str, ctx: &Ctx) -> bool { Self::server_members(sv, ctx).iter().any(|x| x == u) }
     pub fn exists(&self, conv: &str, ctx: &Ctx) -> bool {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());

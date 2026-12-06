@@ -138,6 +138,14 @@ impl Cli {
     }
     /// Extra environment for every engine command (a HOME whose storage works, DOCKER_HOST, CONTAINERS_STORAGE_CONF).
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Cli { self.env = env; self }
+    /// The engine's program ("podman" / "docker", or a path), for a caller that starts a process itself (a foreground run, T-460).
+    pub fn program(&self) -> &str { &self.program }
+    /// Podman or Docker.
+    pub fn flavour(&self) -> Flavour { self.flavour }
+    /// The global arguments put before every subcommand ([`Cli::with_args`]).
+    pub fn global_args(&self) -> &[String] { &self.args }
+    /// The extra environment of every engine command ([`Cli::with_env`]).
+    pub fn engine_env(&self) -> &[(String, String)] { &self.env }
     fn cmd(&self) -> Command {
         let mut c = Command::new(&self.program);
         c.args(&self.args);

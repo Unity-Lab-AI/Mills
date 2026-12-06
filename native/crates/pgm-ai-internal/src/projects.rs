@@ -58,7 +58,9 @@ pub fn parse_repos(out: &str) -> Vec<Value> {
 fn index(hub: &Arc<dyn AiHub>, a: &Account, with_forgejo: bool) -> Value {
     let w = hub.work(); let u = &a.username;
     let mine = load(a); let used = session_use(w, a);
-    let list = w.wt.list();
+    // T-460: only the projects this account may see (everything for the team), with their owner and share list
+    let acc = crate::project_access::load(hub.root()); let team = a.in_team();
+    let list: Vec<Value> = w.wt.list().into_iter().filter(|p| crate::project_access::may_see(&acc, &s(p, "name"), u, team, p["hub"] == json!(true))).collect();
     let mut rows: Vec<Value> = vec![]; let mut discover: Vec<String> = vec![];
     for p in list.iter() {
         let name = s(p, "name"); let hub_p = p["hub"] == json!(true);
@@ -68,6 +70,9 @@ fn index(hub: &Arc<dyn AiHub>, a: &Account, with_forgejo: bool) -> Value {
         let (pinned, hidden) = (e["pinned"] == json!(true), e["hidden"] == json!(true));
         let mut row = json!({ "name": name, "hub": hub_p, "dir": p["dir"], "remote": p["remote"], "branch": p["branch"], "people": p["people"], "mine": has || hub_p, "lastUsed": used_at, "pinned": pinned, "hidden": hidden,
             "working": w.working_in(Some(u), &name), "canDelete": a.admin && !hub_p });
+        { let owner = crate::project_access::owner_of(&acc, &name);
+          row["owner"] = json!(owner); row["members"] = json!(crate::project_access::members_of(&acc, &name));
+          row["canShare"] = json!(!hub_p && (a.admin || (!owner.is_empty() && owner == *u))); }
         if has && !hub_p {
             if let Ok(pj) = w.wt.project(&name) {
                 let dir = pj.root.join(u);
@@ -101,13 +106,15 @@ fn index(hub: &Arc<dyn AiHub>, a: &Account, with_forgejo: bool) -> Value {
 /// The project routes (signed in as `a`); None = not one of them.
 pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
     let p = r.path.as_str();
-    if !p.starts_with("/api/projects/") { return None; }
+    if !p.starts_with("/api/projects/") && !p.starts_with("/api/work/project/") { return None; }
     let w = hub.work(); let u = &a.username;
     let (get, post) = (r.method == hyper::Method::GET, r.method == hyper::Method::POST);
     let b = if post { r.json() } else { json!({}) };
     // the project a request names, as the area calls it (any case); never VibeRoller for what changes things
     let named = |need_other: bool| -> Result<pgm_collab_internal::worktree::Project, Resp> {
         let pj = w.wt.project(&s(&b, "project")).map_err(|e| answer(404, json!({ "error": e })))?;
+        // T-460: a project this account may not see is refused as if it were someone else's
+        if !w.may_open(a, &pj.name) { return Err(answer(403, crate::work::Work::not_shared(&pj.name))); }
         if pj.hub && need_other { return Err(answer(400, json!({ "error": "VibeRoller is the hub's own project: it cannot be changed here." }))); }
         Ok(pj)
     };
@@ -138,6 +145,20 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
                 Ok(to) => { w.projects_changed(); answer(200, json!({ "ok": true, "project": pj.name, "trash": to.display().to_string(), "message": format!("{} was moved aside to {} (not deleted): move it back to restore it.", pj.name, to.display()) })) }
                 Err(e) => answer(409, json!({ "error": e })),
             }
+        }
+        // T-460: share a project with an account (or take that back): its owner or an admin; never the hub's own project
+        "/api/work/project/share" | "/api/work/project/unshare" if post => {
+            let pj = match named(true) { Ok(x) => x, Err(e) => return Some(e) };
+            let add = p.ends_with("/share");
+            let acc = crate::project_access::load(hub.root());
+            let owner = crate::project_access::owner_of(&acc, &pj.name);
+            if !(a.admin && a.in_team()) && (owner.is_empty() || owner != *u) { return Some(answer(403, json!({ "error": format!("Only the owner of {}{} or an admin can share it.", pj.name, if owner.is_empty() { String::new() } else { format!(" ({owner})") }) }))); }
+            let who = s(&b, "user").trim().to_lowercase();
+            if who.is_empty() || hub.account(&who).is_none() { return Some(answer(404, json!({ "error": format!("There is no account named \"{who}\".") }))); }
+            if who == owner { return Some(answer(400, json!({ "error": format!("{who} owns {} already.", pj.name) }))); }
+            let v = crate::project_access::share(hub.root(), &pj.name, &who, add);
+            w.projects_changed();
+            answer(200, json!({ "ok": true, "project": pj.name, "owner": crate::project_access::owner_of(&v, &pj.name), "members": crate::project_access::members_of(&v, &pj.name) }))
         }
         _ => return None,
     })

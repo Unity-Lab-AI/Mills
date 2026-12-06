@@ -12,10 +12,12 @@
 //! - after a restart [`Manager::reconcile`] adopts the running `pgm-re-*` copies it knows (a `meta.json` in their
 //!   exchange folder) and lists the rest as orphans; it never kills anything.
 mod exchange;
+pub mod foreground;
 pub mod mcp;
 mod runtime;
 
 pub use exchange::Area;
+pub use foreground::{Foreground, Net};
 pub use mcp::{McpError, McpSession};
 pub use runtime::{Cli, ExecEnd, Flavour, Found, Mount, Proc, RunSpec, Runtime, Stream};
 

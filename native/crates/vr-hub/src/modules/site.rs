@@ -144,7 +144,7 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     let (build, mods) = hub.mods.build.get(hub);
     let s = |k: &str| st[k].as_str().unwrap_or("").to_string();
     let mut v = json!({ "ok": true, "username": a.username, "display": a.display, "admin": a.admin, "models": ai.claude_models() /* the configured ones and those an AI host discovered */, "model": s("model"), "defaultModel": w.default_model_of(a),
-        "project": w.project_of(a), "projects": w.project_list(), "prefs": prefs, "share": w.share_of(&a.username),
+        "project": w.project_of(a), "projects": w.project_list_for(a) /* T-460 */, "prefs": prefs, "share": w.share_of(&a.username),
         "provider": if s("provider").is_empty() { "host".to_string() } else { s("provider") }, "effectiveProvider": w.effective(ai, &a.username, &s("provider")).map(|p| p["id"].clone()).unwrap_or(json!("")),
         "defaultProvider": w.default_for(ai, &a.username).map(|p| p["id"].clone()).unwrap_or(json!("")), "hubClaude": hub.cfg.get("hubClaude") != Some(&json!(false)),
         "providers": super::work::providers_list(&**hub, &a.username), "version": build.split('+').next().unwrap_or(""), "build": build, "versions": mods,
@@ -153,5 +153,10 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     if let Some(p) = super::pgm::check_field(hub) { v["pgmServer"] = p; }
     // T-379: the person's site role and permissions, the message of the day, the default theme (add-only)
     v["site"] = super::siteadmin::check_field(hub, a);
+    // T-460 (add-only): whether this account is in the team. One outside it is never shown the team's AI: not the host's
+    // Claude, not the AI hosts' state (its providers list already leaves them out)
+    let team = hub.mods.auth.in_team(&a.username);
+    v["team"] = json!(team);
+    if !team { v["hubClaude"] = json!(false); v["aiNodes"] = json!([]); }
     v
 }

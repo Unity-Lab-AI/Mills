@@ -171,6 +171,9 @@ pub fn or_view(p: &Value, v: &mut Value) {
     v["personal"] = json!(crate::openrouter::is_personal(p)); v["limits"] = if p["limits"].is_object() { p["limits"].clone() } else { json!({}) };
     let k = s(p, "apiKey"); if !k.is_empty() { v["last4"] = json!(crate::openrouter::last4(&k)); }
     v["hasManagementKey"] = json!(!s(p, "managementKey").is_empty());
+    // T-460: who it is shared with (the record is already narrowed to the viewer: the owner sees everyone, a person it is
+    // shared with only their own line; openrouter_share.rs). No key material is in these lines.
+    if p["users"].is_array() { v["users"] = p["users"].clone(); }
 }
 /// A custom endpoint (this hub calls whatever address it names), a Claude config folder or a Jcode PGM binary on this
 /// machine: admins only.

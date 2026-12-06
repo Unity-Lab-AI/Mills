@@ -264,6 +264,7 @@ impl AiHosts {
     /// connected hosts first, then what live lends this person (marked `viaPeer`, the same ids); a host connected to both
     /// counts once, as the one that is online (here first).
     pub fn providers_for(&self, user: &str) -> Vec<Value> {
+        if self.outside(user) { return vec![]; } // T-460: an account outside the team is offered no AI host (neither here nor lent)
         let mut out = self.providers_for_here(user);
         let Some(peer) = self.peer.get() else { return out };
         for v in peer.list(user) {
@@ -333,9 +334,13 @@ impl AiHosts {
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
         check_scope(&self.scope_locked(&r, &p, user, n), &owner, p["label"].as_str().unwrap_or(prov), use_, model)
     }
+    /// Is this account outside the team (T-460: its config.json says `"team": false`)? It is never offered nor lent an AI host,
+    /// even one that names it or the "@group" (an empty name or one that is no account never is: see `outside_team`).
+    fn outside(&self, user: &str) -> bool { pgm_identity_internal::outside_team(&self.root, self.cfg.get("defaultUsername").and_then(Value::as_str).unwrap_or("mills"), user) }
     /// May this person use that provider (the owner always; who the owner shares it with; "@group" = config hostGroup).
     fn may_use_locked(&self, r: &Value, p: &Value, user: &str, n: &Live) -> bool {
-        if user.is_empty() { return false; }
+        if user.is_empty() || self.outside(user) { return false; } // T-460: never an account outside the team
+
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
         if user == owner { return true; }
         let a = Self::allowed(r, p); let list: Vec<String> = a.as_array().map(|x| x.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -344,6 +349,7 @@ impl AiHosts {
     /// One provider by id "h:<hostId>/<providerId>" (user "" = whoever may use it).
     pub fn provider(&self, pid: &str, user: &str) -> Option<Value> {
         let rest = pid.strip_prefix("h:")?; let (hid, prov) = rest.split_once('/')?;
+        if self.outside(user) { return None; } // T-460: an account outside the team never uses an AI host
         // a host live lends (T-335): live's view of it for this person
         if self.borrowed(hid) { return self.peer.get()?.list(user).into_iter().find(|x| x["id"] == json!(pid)); }
         let r = self.record(hid)?; let live = self.live.lock().unwrap_or_else(|e| e.into_inner()); let n = live.get(hid)?; let hello = n.hello.as_ref()?;

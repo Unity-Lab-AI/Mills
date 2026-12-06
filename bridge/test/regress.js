@@ -1104,7 +1104,18 @@ const R693_ENDPOINTS = [R693_EP('CheapIn', 'cheapin/fp4', '0.00000004', '0.00000
   R693_EP('Flaky', 'flaky/fp8', '0.00000006', '0.0000000025', '0.0000003', 100), R693_EP('Dipping', 'dipping/fp8', '0.00000003', '0.000000001', '0.0000001', 70)];
 const R652_PROVIDERS = [{ name: 'DeepInfra', slug: 'deepinfra', privacy_policy_url: 'https://deepinfra.example/privacy', terms_of_service_url: 'https://deepinfra.example/terms', status_page_url: null, headquarters: 'US', datacenters: ['US', 'DE'] },
   { name: 'Chutes', slug: 'chutes', privacy_policy_url: 'javascript:alert(1)', terms_of_service_url: null, status_page_url: null, headquarters: 'US', datacenters: [] }];
+const L861 = {
+  R861: 'a person shares their own OpenRouter key with a second account, one of its two models and a monthly cap of $0.05: that account then sees the key in its AI list (shared by its owner) with only that model, and under "Shared with you" the owner, the model with its providers, the cap and its spend; no answer it gets carries the key, its last four characters or the management key',
+  R862: 'the shared model is all the second account may use: Jcode PGM\'s models list (/__pgm/models) has exactly that entry (my/<id>, shared by the owner) and not the other one; the key for one request (/__pgm/route) comes with the entry\'s model and exactly its providers; a request for the other entry is refused (403) naming the entries they have; on /v1 the shared model answers through OpenRouter with the entry\'s model and providers forced, the other one is not there for them (404)',
+  R863: 'a team key is never an account outside the team\'s: it is not in their AI list nor Jcode PGM\'s models and a request for it is refused, while a teammate has it; once its owner shares it with that account by name, they get it',
+  R864: 'spend on a shared key counts against the person\'s own cap: each answer (a /v1 answer and one the Jcode PGM Server charges) is a ledger line with the person and the key; past the cap the next request is refused with a sentence naming the cap for this month and the owner to ask, while the owner still uses the key; the person\'s "own keys" counter does not move (the owner pays)',
+  R865: 'only the key\'s owner shares it: the person it is shared with cannot share, unshare, rename or remove it; sharing with an unknown account, with a model the key does not have, with a negative cap or with the owner is refused with the reason',
+  R866: 'unsharing takes the key away at once: the person no longer has it in their AI list, "Shared with you" or Jcode PGM\'s models, and a request for it is refused',
+  R867: 'the page (AI Admin → Yours → My OpenRouter keys, its own code run on the hub\'s answer): the key\'s "Shared with" line says who, which model, their cap and what they spent this month with the cap reached and when it frees up',
+};
 const R591_KEY = 'sk-or-v1-r591-secret-0123456789';
+// R861-R867 (T-460): a person's own key shared with chosen people (the fake accepts it), its management key, and a team key
+const R861_KEY = 'sk-or-v1-r861-shared-0123456789', R861_MGMT = 'sk-or-v1-r861-mgmt-0123456789', R861_TEAM = 'sk-or-v1-r861-team-0123456789';
 // R647-R650's own team key: the hub asks OpenRouter about a key at most once a minute (per key), so a key the earlier checks
 // already asked about would still answer with what the fake said then (no limit of its own), not with fakeOr.keyLimit
 const R647_KEY = 'sk-or-v1-r647-team-0123456789';
@@ -1113,7 +1124,7 @@ const R606_KEY = 'sk-or-v1-r606-admin-own-aaaa1111', R606_KEY_U = 'sk-or-v1-r606
 fakeOr.refused = [];
 function fakeOpenRouter(req, res, body) {
   const b = JSON.parse(body || '{}'), h = req.headers;
-  if (![R591_KEY, R606_KEY, R606_KEY_U, R647_KEY].some((k) => h.authorization === 'Bearer ' + k)) { fakeOr.refused.push(h.authorization); res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'No auth credentials found', code: 401 } })); }
+  if (![R591_KEY, R606_KEY, R606_KEY_U, R647_KEY, R861_KEY].some((k) => h.authorization === 'Bearer ' + k)) { fakeOr.refused.push(h.authorization); res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'No auth credentials found', code: 401 } })); }
   fakeOr.calls.push({ headers: h, body: b, url: req.url });
   if (b.provider && Array.isArray(b.provider.order) && b.provider.order[0] === 'down-r654') { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 503, message: 'Provider is down' } })); } // R654: a ticked provider that is down
   if (b.model === 'dead/r647') { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { code: 503, message: 'No instances available' } })); } // R648: model 1 is down
@@ -5356,6 +5367,9 @@ async function run() {
   await block('pgm-server', async () => {
     if (RUST_HUB) await r620Check(); else skip('R620', 'the hub side of the Jcode PGM Server: /__pgm/*, the /pgm/ forward, pgmServer in /api/check (T-376)', 'the Rust hub\'s: --rust-hub runs it');
   });
+  await block('openrouter-share', async () => {
+    if (RUST_HUB) await r861Check(); else for (const [id, l] of Object.entries(L861)) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
   await block('pgm-sessions', async () => {
     if (RUST_HUB) await r627Check(); else skip('R627', 'Work on a PGM session goes through the Jcode PGM Server, and its sessions are in the list (T-376 stage 3)', 'the Rust hub\'s: --rust-hub runs it');
   });
@@ -9138,6 +9152,55 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && s259.delete === '/api/projects/delete {"project":"alpha"}' && s259.forgejoHidden && s259.forgejo && !s259.err, JSON.stringify(s259));
   } else for (const [id, l] of [['R255', 'the person\'s project index'], ['R256', 'pin and hide'], ['R257', 'remove my worktree'], ['R258', 'delete a project (admin, to the trash)'], ['R259', 'the My projects section on the page']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
   });
+  await block('project-access', async () => {
+  if (RUST_HUB) { // R886-R890 (T-460): an account outside the team ("team": false) sees only its own and shared projects; owner + share list
+    const O460 = 't-out460';
+    fs.mkdirSync(path.join(SB, 'profiles', O460), { recursive: true });
+    fs.writeFileSync(path.join(SB, 'profiles', O460, 'config.json'), JSON.stringify({ user: 'Tout', team: false }));
+    spawnSync(process.execPath, [path.join(SB, 'set-password.js'), '--profile', O460, 'pw-t-out460-0001'], { cwd: SB, encoding: 'utf8' });
+    const O = (await login(O460, 'pw-t-out460-0001', 'device-out460-aaaaaaaa')).data.token || '';
+    const names = (d) => (d.projects || []).map((p) => p.name);
+    const row = (d, n) => (d.projects || []).find((p) => p.name === n) || {};
+    await call('/api/projects', A, { name: 'pa-team' }); await call('/api/projects', A, { name: 'pa-shared' });
+    const mkO = await call('/api/projects', O, { name: 'pa-buddy' });
+    // R886: the list
+    const shareA = await call('/api/work/project/share', A, { project: 'pa-shared', user: O460 });
+    const oList = (await call('/api/projects', O)).data, oMine = (await call('/api/projects/mine', O)).data, uList = (await call('/api/projects', U)).data;
+    check('R886', 'an account outside the team sees only the projects it owns or that are shared with it (never the team\'s others, never VibeRoller), each with its owner, members and "mine"; its default project is none; a team member still sees every project, the outside account\'s too, with its owner',
+      !!O && mkO.status === 200 && names(oList).includes('pa-buddy') && names(oList).includes('pa-shared') && !names(oList).includes('pa-team') && !names(oList).includes('VibeRoller') && oList.project === '(none)'
+      && row(oList, 'pa-buddy').owner === O460 && row(oList, 'pa-buddy').mine === true && row(oList, 'pa-shared').mine === true && (row(oList, 'pa-shared').members || []).includes(O460)
+      && names(oMine).includes('pa-shared') && !names(oMine).includes('pa-team') && !names(oMine).includes('VibeRoller')
+      && ['pa-team', 'pa-shared', 'pa-buddy', 'VibeRoller'].every((n) => names(uList).includes(n)) && row(uList, 'pa-buddy').owner === O460 && row(uList, 'pa-buddy').mine === false,
+      `outside sees ${JSON.stringify(names(oList))} (project ${oList.project}) · mine ${JSON.stringify(names(oMine))} · team sees ${JSON.stringify(names(uList))} · buddy ${JSON.stringify(row(oList, 'pa-buddy')).slice(0, 160)} · share ${shareA.status}`);
+    // R887: share / unshare: the owner or an admin
+    const byOwner = await call('/api/work/project/share', O, { project: 'pa-buddy', user: 't-user' });
+    const byOther = await call('/api/work/project/share', U, { project: 'pa-buddy', user: 't-admin' });
+    const teamByUser = await call('/api/work/project/share', U, { project: 'pa-team', user: O460 });
+    const nobody = await call('/api/work/project/share', O, { project: 'pa-buddy', user: 'no-such-460' });
+    const unA = await call('/api/work/project/unshare', A, { project: 'pa-shared', user: O460 });
+    const after = (await call('/api/projects', O)).data, stored = JSON.parse(fs.readFileSync(path.join(SB, 'project-access.json'), 'utf8'));
+    check('R887', 'sharing a project: its owner shares it with another account and an admin shares or unshares any project; anyone else is refused (403), an unknown account is 404; unsharing takes it out of the outside account\'s list, and bridge/project-access.json keeps owner, members and when it changed',
+      byOwner.status === 200 && (byOwner.data.members || []).includes('t-user') && byOther.status === 403 && teamByUser.status === 403 && nobody.status === 404 && shareA.status === 200
+      && unA.status === 200 && !(unA.data.members || []).includes(O460) && !names(after).includes('pa-shared') && names(after).includes('pa-buddy')
+      && stored.projects['pa-buddy'].owner === O460 && stored.projects['pa-buddy'].members.includes('t-user') && stored.projects['pa-shared'].changedAt > 0,
+      `owner ${byOwner.status} other ${byOther.status} team-by-user ${teamByUser.status} unknown ${nobody.status} admin-unshare ${unA.status} · now sees ${JSON.stringify(names(after))} · file ${JSON.stringify(stored.projects).slice(0, 200)}`);
+    // R888: what the account may not see, it may not open either
+    const wsTeam = await call('/api/workspace', O, { project: 'pa-team' }), wsHub = await call('/api/workspace', O, { project: 'VibeRoller' }), wsOwn = await call('/api/workspace', O, { project: 'pa-buddy' });
+    const newTeam = await call('/api/work/sessions/new', O, { project: 'pa-team', background: true }), newHub = await call('/api/work/sessions/new', O, { project: 'VibeRoller', background: true });
+    const pinTeam = await call('/api/projects/pin', O, { project: 'pa-team', on: true }), wsU = await call('/api/workspace', U, { project: 'pa-team' });
+    const leftOut = !fs.existsSync(path.join(SCRATCH, 'projects', 'pa-team', O460)) && !fs.existsSync(path.join(SCRATCH, 'worktrees', O460));
+    check('R888', 'an account outside the team cannot open a project it may not see: switching to it, starting a session in it or pinning it is refused (403, "not shared"), VibeRoller too, and no worktree of it is made; its own project opens; a team member switches to any project as before',
+      wsTeam.status === 403 && wsTeam.data.notShared === true && wsHub.status === 403 && wsOwn.status === 200 && newTeam.status === 403 && newHub.status === 403 && pinTeam.status === 403 && wsU.status === 200 && leftOut,
+      `workspace team ${wsTeam.status} hub ${wsHub.status} own ${wsOwn.status} · new team ${newTeam.status} hub ${newHub.status} · pin ${pinTeam.status} · team member ${wsU.status} · no worktree ${leftOut}`);
+    await call('/api/workspace', U, { project: 'VibeRoller' });
+    // R889: an outside account's Work never runs Claude Code (nor any AI but OpenRouter, which runs in a container)
+    const run = await chat(O, 'hello from outside r889', { fresh: true });
+    const errs = run.events.filter((e) => e.type === 'bridge_error').map((e) => e.text).join(' | ');
+    const ran = run.events.some((e) => e.type === 'assistant' || e.type === 'result');
+    check('R889', 'a Work message of an account outside the team with no OpenRouter model shared with it is refused in words (never the hub\'s Claude or an AI host): its Work runs only through OpenRouter, in a container; nothing runs',
+      run.status === 200 && /outside the team/.test(errs) && /OpenRouter/.test(errs) && !ran, `status ${run.status} · errors: ${errs.slice(0, 220)} · ran ${ran}`);
+  } else for (const [id, l] of [['R886', 'an outside account\'s project list'], ['R887', 'share / unshare'], ['R888', 'a hidden project is not opened'], ['R889', 'no Claude Code for an outside account']]) skip(id, l, 'the Rust hub\'s: --rust-hub runs it');
+  });
   await block('board-presence', async () => {
   if (RUST_HUB) { // R215 to R219 (T-262): presence on the task board. mills (D) holds claims; t-user (U) looks; T-Admin (A) makes tasks
     const find215 = async (tok, id) => ((await call('/api/board', tok)).data.tasks || []).find((t) => t.id === id) || {};
@@ -10081,6 +10144,74 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // R637-R640 (T-379): Site admin (site roles on the chat's ladder, custom roles, the site-wide settings) and AI Admin. The Rust
   // hub's: the JavaScript hub has none of these routes. Each check makes its own accounts / roles and takes them away again.
   if (RUST_HUB) await siteRolesCheck(); else for (const id of Object.keys(L637)) skip(id, L637[id], 'the Rust hub\'s: --rust-hub runs it');
+  });
+  await block('outside-team', async () => {
+  // R823-R827 (T-460): a buddy's account outside the team ("team": false in its config.json). It uses the hub for itself and
+  // never reaches the team's things: the board, notes, docs, rules, knowledge, agents, AI hosts, # Everyone and the team's
+  // presence. The full gate is the Rust hub's; the frozen JavaScript hub refuses such an account's sign-in altogether.
+  const L823 = {
+    R823: 'an admin makes a buddy\'s account outside the team: it signs in, /api/check says team false and offers it neither the host\'s Claude nor any AI host, and Site admin\'s account list says team false for it and true for the others',
+    R824: 'an account outside the team is refused (403, "not in the team") on the board, notes, docs, rules, knowledge, agents and AI hosts, while its own things (Work sessions, the Files library, its profile) keep answering',
+    R825: 'an account outside the team is not in the team\'s server nor in a team member\'s presence or member list, sees only itself, cannot post in # Everyone, and once a team member makes a group with it each sees the other',
+    R826: 'an admin puts the account into the team and the board answers it, and out again and the board refuses it; the default account cannot be put outside the team, and someone without Manage accounts cannot flip anyone',
+    R827: 'the JavaScript fallback hub never signs in an account outside the team ("This account signs in on the full hub only."), while an account in the team made the same way signs in',
+  };
+  const made = [];
+  const OUT = 'That is the team\'s, and this account is not in the team.';
+  try {
+    if (!RUST_HUB) {
+      for (const id of ['R823', 'R824', 'R825', 'R826']) skip(id, L823[id], 'the Rust hub\'s gate: --rust-hub runs it');
+      const o = await call('/api/admin/create', A, { username: 't-r827-out', display: 'R827 out', team: false }); if (o.data.password) made.push('t-r827-out');
+      const i = await call('/api/admin/create', A, { username: 't-r827-in', display: 'R827 in' }); if (i.data.password) made.push('t-r827-in');
+      const cfg = (() => { try { return JSON.parse(fs.readFileSync(path.join(SB, 'profiles', 't-r827-out', 'config.json'), 'utf8')); } catch { return {}; } })();
+      const lo = await login('t-r827-out', o.data.password || 'x', 'device-r827-out-xxxxxxxx'), li = await login('t-r827-in', i.data.password || 'x', 'device-r827-in-xxxxxxxxx');
+      check('R827', L823.R827, o.status === 200 && cfg.team === false && lo.status === 403 && lo.data.error === 'This account signs in on the full hub only.' && !lo.data.token && li.status === 200 && !!li.data.token,
+        `create ${o.status} config team ${cfg.team} · outside sign-in ${lo.status} "${lo.data.error || ''}" · inside sign-in ${li.status}`);
+      return;
+    }
+    skip('R827', L823.R827, 'the JavaScript hub alone: the run without --rust-hub checks it');
+    const seen = {};
+    const c = await call('/api/admin/create', A, { username: 't-r823-buddy', display: 'Buddy', team: false }); if (c.data.password) made.push('t-r823-buddy');
+    const lg = await login('t-r823-buddy', c.data.password || 'x', 'device-r823-buddy-xxxxxx'); const B = lg.data.token || '';
+    const ck = (await call('/api/check', B)).data || {};
+    const accts = ((await call('/api/admin/accounts', A)).data.accounts || []);
+    const mine = accts.find((x) => x.username === 't-r823-buddy') || {}, them = accts.find((x) => x.username === 't-user') || {};
+    const kinds = (ck.providers || []).map((p) => p.kind + ':' + p.id);
+    Object.assign(seen, { create: `${c.status} team ${c.data.team}`, login: lg.status, team: ck.team, hubClaude: ck.hubClaude, providers: kinds.join(','), aiNodes: (ck.aiNodes || []).length, listed: `${mine.team}/${them.team}` });
+    check('R823', L823.R823, c.status === 200 && c.data.team === false && lg.status === 200 && !!B && ck.team === false && ck.hubClaude === false && (ck.aiNodes || []).length === 0
+      && !kinds.some((k) => k.startsWith('host:') || /:h:/.test(k)) && mine.team === false && them.team === true && (await call('/api/check', U)).data.team === true, JSON.stringify(seen));
+
+    const team = { board: await call('/api/board', B), notes: await call('/api/notes', B), docs: await call('/api/docs/list', B), rules: await call('/api/rules', B), knowledge: await call('/api/knowledge/search?q=x', B),
+      agents: await call('/api/agents/threads', B), hosts: await call('/api/hosts', B), hostsStatus: await call('/api/hosts/status', B), hostNew: await call('/api/hosts/new', B, { nickname: 'r824' }) };
+    const own = { sessions: await call('/api/work/sessions', B), library: await call('/api/library', B), profile: await call('/api/profile', B), boardForTeam: await call('/api/board', U) };
+    const refused = Object.entries(team).filter(([, r]) => !(r.status === 403 && r.data.error === OUT)).map(([k, r]) => `${k} ${r.status}`);
+    check('R824', L823.R824, refused.length === 0 && own.sessions.status === 200 && own.library.status === 200 && own.profile.status !== 403 && own.boardForTeam.status === 200,
+      `not refused: ${refused.join(', ') || 'none'} · own: sessions ${own.sessions.status}, library ${own.library.status}, profile ${own.profile.status} · the board for a team member ${own.boardForTeam.status}`);
+
+    const users = (r) => (r.data.people || []).map((p) => p.user);
+    const members = (r) => (r.data.members || []).map((m) => m.username);
+    const everyone = (r) => ((r.data.servers || []).find((s) => s.everyone) || { members: [] }).members;
+    const bG = await call('/api/guilds', B), uG = await call('/api/guilds', U);
+    const bP = users(await call('/api/presence', B)), uP = users(await call('/api/presence', U)), uM = members(await call('/api/room/members', U)), bM = members(await call('/api/room/members', B));
+    const post = await call('/api/room/send', B, { iv: 'AAAAAAAAAAAAAAAA', ct: 'AAAA', keys: {} });
+    const before = { buddyServers: (bG.data.servers || []).map((s) => s.id).join(','), everyoneHasBuddy: everyone(uG).includes('t-r823-buddy'), buddySees: bP.join(','), userSeesBuddy: uP.includes('t-r823-buddy') || uM.includes('t-r823-buddy'), buddyMembers: bM.join(','), post: `${post.status} "${post.data.error || ''}"` };
+    const grp = await call('/api/guilds/group', U, { name: 'r825', members: ['t-r823-buddy'] });
+    const after = { group: grp.status, userSeesBuddy: users(await call('/api/presence', U)).includes('t-r823-buddy'), buddySeesUser: users(await call('/api/presence', B)).includes('t-user'), buddyMembersUser: members(await call('/api/room/members', B)).includes('t-user') };
+    if (grp.data.result && grp.data.result.id) await call('/api/guilds/group/leave', U, { group: grp.data.result.id });
+    check('R825', L823.R825, bG.status === 200 && !(bG.data.servers || []).some((s) => s.everyone) && !before.everyoneHasBuddy && bP.length === 1 && bP[0] === 't-r823-buddy' && uP.includes('t-user') && !before.userSeesBuddy
+      && !bM.includes('t-user') && post.status === 403 && post.data.error === OUT && grp.status === 200 && after.userSeesBuddy && after.buddySeesUser && after.buddyMembersUser, JSON.stringify({ before, after }));
+
+    const inn = await call('/api/admin/team', A, { username: 't-r823-buddy', team: true });
+    const boardIn = await call('/api/board', B), checkIn = (await call('/api/check', B)).data.team;
+    const outAgain = await call('/api/admin/team', A, { username: 't-r823-buddy', team: false });
+    const boardOut = await call('/api/board', B);
+    const dflt = await call('/api/admin/team', A, { username: 'mills', team: false }), byUser = await call('/api/admin/team', U, { username: 't-r823-buddy', team: true });
+    const cfg = (() => { try { return JSON.parse(fs.readFileSync(path.join(SB, 'profiles', 't-r823-buddy', 'config.json'), 'utf8')); } catch { return {}; } })();
+    check('R826', L823.R826, inn.status === 200 && inn.data.team === true && boardIn.status === 200 && checkIn === true && outAgain.status === 200 && outAgain.data.team === false && boardOut.status === 403 && cfg.team === false && cfg.user === 'Buddy'
+      && dflt.status === 400 && byUser.status === 403,
+      `in ${inn.status} ${inn.data.team} → board ${boardIn.status}, check team ${checkIn} · out ${outAgain.status} ${outAgain.data.team} → board ${boardOut.status} · config ${JSON.stringify(cfg)} · default account ${dflt.status} · by t-user ${byUser.status}`);
+  } catch (e) { if (e.stopAfter) throw e; for (const id of (RUST_HUB ? ['R823', 'R824', 'R825', 'R826'] : ['R827']).filter((x) => !results.some((r) => r.id === x))) check(id, L823[id], false, 'the check itself failed: ' + e.message); }
+  finally { for (const u of made) await call('/api/admin/delete', A, { username: u }); }
   });
   await block('unity-page', async () => {
    // 5.46.1: the @ picker wrote Unity's account name (@claude), which calls nobody (R36), so a picked or Tab / Enter-completed mention never reached her
@@ -12527,6 +12658,101 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const run = (provider, sessionProvider) => require('vm').runInNewContext(fn + '\n(() => { const x = orSession(); return x ? x.sid + ":" + x.p.id : null; })()', { me: { provider, providers: [{ id: 'or-team', kind: 'openrouter' }, { id: 'or-me:ann', kind: 'openrouter', personal: true }, { id: 'h:gee/claude', kind: 'host-claude' }] }, SESSIONS: { onScreen: () => 's-1', byId: () => ({ provider: sessionProvider }) } });
     try { s646.work = [run('h:gee/claude', 'or-team'), run('or-team', 'h:gee/claude'), run('or-team', ''), run('or-me:ann', '')].map(String).join(','); } catch (e) { s646.err = e.message; }
     check('R650', L647.R650, s646.picker && s646.work === 's-1:or-team,null,s-1:or-team,s-1:or-me:ann' && !s646.err, JSON.stringify(s646));
+  }
+  // R861-R867 (T-460, Sponge: "let a buddy use some of my OpenRouter credits"): a key's owner shares it with chosen people,
+  // only the entries they pick, within caps of their own; a team key is never an outside account's. Driven over HTTP: the
+  // page's routes, /v1 (the fake OpenRouter), and the Jcode PGM Server's /__pgm/models, /route, /charge with the shared secret.
+  async function r861Check() {
+    const seen = {}; const id = { k: '', t: '' }, OUT = 't-r861-out'; let kU = null;
+    const secretFile = path.join(SB, 'pgm-server.secret');
+    const secret = fs.existsSync(secretFile) ? fs.readFileSync(secretFile, 'utf8').split('\n')[0].trim() : '';
+    const pgm = async (method, p, body) => { const r = await fetch(H + '/__pgm/' + p, { method, headers: { 'Content-Type': 'application/json', 'x-pgm-secret': secret }, body: body !== undefined ? JSON.stringify(body) : undefined }); const text = await r.text(); let json = {}; try { json = JSON.parse(text); } catch {} return { status: r.status, text, json }; };
+    const v1 = async (key, model, content) => { const r = await fetch(H + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify({ model, messages: [{ role: 'user', content }] }) }); return { status: r.status, text: await r.text() }; };
+    const texts = []; const keep = (x) => { texts.push(typeof x === 'string' ? x : JSON.stringify(x)); return x; };
+    const leaked = () => texts.filter((t) => [R861_KEY, R861_MGMT, R861_TEAM].some((k) => t.includes(k))).length;
+    const ledger = () => { try { return fs.readFileSync(path.join(SB, 'openrouter-team-ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } }); } catch { return []; } };
+    let O = '';
+    try {
+      const pairs = [{ id: 'r861/one', label: 'R861 one', model: 'a/one', providers: ['p1', 'p2'], allowFallbacks: false }, { id: 'r861/two', label: 'R861 two', model: 'b/two', providers: [], allowFallbacks: true }];
+      id.k = ((await call('/api/providers/add', A, { kind: 'openrouter', label: 'R861 shared', apiKey: R861_KEY, managementKey: R861_MGMT, pairs, shared: false })).data.provider || {}).id || '';
+      id.t = ((await call('/api/providers/add', A, { kind: 'openrouter', label: 'R861 team', apiKey: R861_TEAM, pairs: [{ id: 'r861/team', label: 'R861 team entry', model: 't/team', providers: [] }], shared: true })).data.provider || {}).id || '';
+      const made = (await call('/api/admin/create', A, { username: OUT, display: 'R861 Outside', team: false })).data || {};
+      O = made.password ? (await login(OUT, made.password, 'device-r861outsidexxxx')).data.token || '' : '';
+      seen.outside = !!O && made.team === false;
+
+      // R861
+      const sh = await call('/api/openrouter/share', A, { id: id.k, user: 't-user', pairs: ['r861/one'], limits: { monthUsd: 0.05 } });
+      const saved = ((sh.data.out || []).find((x) => x.id === id.k) || {}).users || [];
+      const pU = keep((await call('/api/providers', U)).data), kL = keep((await call('/api/openrouter/keys', U)).data), sU = keep((await call('/api/openrouter/shares', U)).data);
+      const inList = (pU.providers || []).find((x) => x.id === id.k) || {}, inKeys = (kL.keys || []).find((x) => x.id === id.k) || {}, given = (sU.in || []).find((x) => x.id === id.k) || {};
+      seen.r861 = { share: sh.status, saved: saved.map((x) => [x.user, JSON.stringify(x.pairs), x.caps && x.caps.monthUsd].join(' ')), models: inList.models, shared: inList.sharedWithMe, keys: [inKeys.sharedWithMe, 'last4' in inKeys, 'key' in inKeys], given: [given.owner, (given.entries || []).map((e) => e.id + ':' + (e.providers || []).join('>')).join(), given.caps && given.caps.monthUsd, given.windows && given.windows.month && given.windows.month.spentUsd], leaked: leaked() };
+      check('R861', L861.R861, sh.status === 200 && saved.length === 1 && saved[0].user === 't-user' && JSON.stringify(saved[0].pairs) === '["r861/one"]' && saved[0].caps.monthUsd === 0.05
+        && JSON.stringify(inList.models) === '["r861/one"]' && (inList.pairs || []).length === 1 && inList.sharedWithMe === true && !('hasManagementKey' in inKeys && inKeys.hasManagementKey) && inKeys.sharedWithMe === true && !('last4' in inKeys)
+        && given.owner === 't-admin' && (given.entries || []).length === 1 && given.entries[0].id === 'my/r861/one' && JSON.stringify(given.entries[0].providers) === '["p1","p2"]' && given.caps.monthUsd === 0.05 && given.windows.month.spentUsd === 0
+        && leaked() === 0, JSON.stringify(seen.r861));
+
+      // R862
+      const mU = keep(await pgm('GET', 'models?user=t-user')), ids = (mU.json.pairs || []).map((p) => p.id);
+      const one = (mU.json.pairs || []).find((p) => p.id === 'my/r861/one') || {};
+      const rOne = await pgm('POST', 'route', { user: 't-user', pair: 'my/r861/one' }), rTwo = keep(await pgm('POST', 'route', { user: 't-user', pair: 'my/r861/two' }));
+      kU = (await call('/api/apikey/create', U, { label: 'r861' })).data || {};
+      const n0 = fakeOr.calls.length;
+      const vOne = await v1(kU.key, 'my/r861/one', 'r861 shared COST=0.01'), vTwo = keep(await v1(kU.key, 'my/r861/two', 'r861 not shared'));
+      const sent = fakeOr.calls.slice(n0).find((c) => c.headers.authorization === 'Bearer ' + R861_KEY) || { body: {} };
+      seen.r862 = { ids: ids.filter((x) => /r861/.test(x)), sharedBy: one.sharedBy, one: [rOne.status, rOne.json.model, JSON.stringify(rOne.json.provider), rOne.json.kind], two: [rTwo.status, (rTwo.json.error || '').slice(0, 120)], v1: [vOne.status, sent.body.model, JSON.stringify(sent.body.provider), vTwo.status] };
+      check('R862', L861.R862, mU.status === 200 && ids.includes('my/r861/one') && !ids.some((x) => /r861\/two/.test(x)) && one.sharedBy === 't-admin'
+        && rOne.status === 200 && rOne.json.model === 'a/one' && JSON.stringify(rOne.json.provider) === '{"allow_fallbacks":false,"order":["p1","p2"]}'
+        && rTwo.status === 403 && /may use/.test(rTwo.json.error || '') && /my\/r861\/one/.test(rTwo.json.error || '')
+        && vOne.status === 200 && sent.body.model === 'a/one' && JSON.stringify(sent.body.provider && sent.body.provider.order) === '["p1","p2"]' && vTwo.status === 404 && leaked() === 0, JSON.stringify(seen.r862));
+
+      // R863: the team key and the account outside the team
+      const pO = keep((await call('/api/providers', O)).data), mO = keep(await pgm('GET', 'models?user=' + OUT)), rO = keep(await pgm('POST', 'route', { user: OUT, pair: 'r861/team' }));
+      const pU2 = (await call('/api/providers', U)).data, mU2 = await pgm('GET', 'models?user=t-user');
+      await call('/api/openrouter/share', A, { id: id.t, user: OUT });
+      const pO2 = keep((await call('/api/providers', O)).data), mO2 = keep(await pgm('GET', 'models?user=' + OUT)), rO2 = await pgm('POST', 'route', { user: OUT, pair: 'r861/team' });
+      const has = (d, x) => (d.providers || []).some((p) => p.id === x), hasPair = (m, x) => (m.json.pairs || []).some((p) => p.id === x);
+      seen.r863 = { outside: seen.outside, before: [has(pO, id.t), hasPair(mO, 'r861/team'), rO.status], teammate: [has(pU2, id.t), hasPair(mU2, 'r861/team')], after: [has(pO2, id.t), hasPair(mO2, 'r861/team'), rO2.status] };
+      check('R863', L861.R863, seen.outside && !has(pO, id.t) && !hasPair(mO, 'r861/team') && rO.status === 403 && has(pU2, id.t) && hasPair(mU2, 'r861/team')
+        && has(pO2, id.t) && hasPair(mO2, 'r861/team') && rO2.status === 200 && leaked() === 0, JSON.stringify(seen.r863));
+      await call('/api/openrouter/unshare', A, { id: id.t, user: OUT });
+
+      // R864: the cap
+      const b0 = (await call('/api/openrouter/budget', U)).data || {};
+      const ch = await pgm('POST', 'charge', { user: 't-user', pair: 'my/r861/one', kind: 'mine', usd: 0.06, tokensIn: 10, tokensOut: 2, model: 'a/one' });
+      let lines = []; for (let i = 0; i < 50; i++) { lines = ledger().filter((l) => l.key === id.k); if (lines.length >= 2) break; await sleep(100); }
+      const over = keep(await pgm('POST', 'route', { user: 't-user', pair: 'my/r861/one' })), owner = await pgm('POST', 'route', { user: 't-admin', pair: 'my/r861/one' });
+      const vOver = keep(await v1(kU.key, 'my/r861/one', 'r861 over'));
+      const b1 = (await call('/api/openrouter/budget', U)).data || {};
+      seen.r864 = { charge: ch.status, lines: lines.map((l) => l.user + ' ' + l.usd), over: [over.status, (over.json.error || '').slice(0, 200)], owner: owner.status, v1: vOver.status, mine: [b0.mineUsd, b1.mineUsd] };
+      check('R864', L861.R864, ch.status === 200 && lines.length === 2 && lines.every((l) => l.user === 't-user') && lines.some((l) => l.usd === 0.06) && lines.some((l) => l.usd === 0.01)
+        && over.status === 403 && /cap for this month: 0\.07 of 0\.05 USD/.test(over.json.error || '') && /Ask .+, the key's owner/.test(over.json.error || '') && owner.status === 200 && vOver.status === 429
+        && b0.mineUsd === b1.mineUsd, JSON.stringify(seen.r864));
+
+      // R867: the page's words on the owner's answer
+      const outA = (((await call('/api/openrouter/shares', A)).data.out || []).find((x) => x.id === id.k) || {}).users || [];
+      let words = ''; try { const AA = require('vm').runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'aiadmin.js'), 'utf8') + '\nAIADMIN', {}); words = AA.shareWords(outA[0] || {}); } catch (e) { words = 'ERR ' + e.message; }
+      check('R867', L861.R867, /^[^:]+: R861 one · \$0\.05 a month · spent \$0\.07 this month \(cap reached, frees up on \d{4}-\d\d-\d\d 00:00 UTC\)$/.test(words), words);
+
+      // R865: only the owner
+      const tries = { share: await call('/api/openrouter/share', U, { id: id.k, user: OUT }), unshare: await call('/api/openrouter/unshare', U, { id: id.k, user: 't-user' }), rename: await call('/api/providers/update', U, { id: id.k, label: 'mine now' }), remove: await call('/api/providers/remove', U, { id: id.k }) };
+      const bad = { nobody: await call('/api/openrouter/share', A, { id: id.k, user: 'nobody-r861' }), entry: await call('/api/openrouter/share', A, { id: id.k, user: 't-user', pairs: ['r861/nope'] }), cap: await call('/api/openrouter/share', A, { id: id.k, user: 't-user', limits: { monthUsd: -1 } }), self: await call('/api/openrouter/share', A, { id: id.k, user: 't-admin' }) };
+      const still = ((await call('/api/openrouter/shares', A)).data.out || []).find((x) => x.id === id.k) || {};
+      seen.r865 = { tries: Object.entries(tries).map(([k, r]) => k + ' ' + r.status), bad: Object.entries(bad).map(([k, r]) => k + ' ' + r.status + ' ' + (r.data.error || '').slice(0, 60)), label: still.label, users: (still.users || []).map((x) => x.user + ' ' + JSON.stringify(x.pairs) + ' ' + JSON.stringify(x.caps)) };
+      check('R865', L861.R865, tries.share.status === 403 && tries.unshare.status === 403 && tries.rename.status >= 400 && tries.remove.status >= 400 && still.label === 'R861 shared'
+        && bad.nobody.status === 400 && /no account/.test(bad.nobody.data.error || '') && bad.entry.status === 400 && /no entry/.test(bad.entry.data.error || '') && bad.cap.status === 400 && bad.self.status === 400 && /owner/.test(bad.self.data.error || '')
+        && (still.users || []).length === 1 && JSON.stringify(still.users[0].pairs) === '["r861/one"]' && still.users[0].caps.monthUsd === 0.05, JSON.stringify(seen.r865));
+
+      // R866: unshare
+      const un = await call('/api/openrouter/unshare', A, { id: id.k, user: 't-user' });
+      const pU3 = (await call('/api/providers', U)).data, sU3 = (await call('/api/openrouter/shares', U)).data, mU3 = await pgm('GET', 'models?user=t-user'), rU3 = await pgm('POST', 'route', { user: 't-user', pair: 'my/r861/one' });
+      seen.r866 = { un: un.status, list: has(pU3, id.k), given: (sU3.in || []).some((x) => x.id === id.k), models: hasPair(mU3, 'my/r861/one'), route: rU3.status };
+      check('R866', L861.R866, un.status === 200 && !seen.r866.list && !seen.r866.given && !seen.r866.models && rU3.status === 403, JSON.stringify(seen.r866));
+    } catch (e) { if (e.stopAfter) throw e; for (const x of Object.keys(L861)) if (!results.some((r) => r.id === x)) check(x, L861[x], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen).slice(0, 600)); }
+    finally {
+      for (const k of [id.k, id.t]) if (k) await call('/api/providers/remove', A, { id: k });
+      if (kU && kU.id) await call('/api/apikey/revoke', U, { id: kU.id });
+      await call('/api/admin/delete', A, { username: OUT });
+    }
   }
   // R620-R626 (T-376, stage 1; team note plans/jcode-pgm-server.md B.1): the hub's side of the Jcode PGM Server. The server is a
   // fake here (a node HTTP server that records what reaches it and checks the hub's signed x-pgm-hub-user with the shared secret);
