@@ -44,6 +44,10 @@
 .sb-hit small { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sb-who { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: 999px; border: 1px solid var(--hairline, var(--line)); background: var(--surface-2, var(--panel)); color: var(--muted); font-size: 12px; box-shadow: var(--sh-1, none); }
 .sb-who .sb-avatar { width: 20px; height: 20px; font-size: 9px; }
+.sb-here { display: inline-flex; align-items: center; }
+.sb-here[hidden] { display: none; }
+.sb-here .sb-avatar { width: 22px; height: 22px; font-size: 9px; margin-left: -6px; box-shadow: 0 0 0 2px var(--panel); }
+.sb-here .sb-avatar:first-child { margin-left: 0; }
 .sb-state { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 60px; text-align: right; }
 .sb-state.busy::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--accent); animation: sbPulse 1s infinite; }
 .sb-state.bad { color: var(--bad); }

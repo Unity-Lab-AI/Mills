@@ -12,6 +12,7 @@
 //! - [`outline`]: the board as readable text with ids, and search;
 //! - [`export`]: flow links to a Hyper Workflow document, a frame or outline to markdown;
 //! - [`ask`]: the prompt for a model and the tolerant parser of its answer;
+//! - [`presence`]: who is on a board and what they have selected (in the serving process; the watch wakes on it);
 //! - [`service`]: every route of the contract behind one `handle(method, path, query, body, who)`;
 //! - [`tools`]: the tool set (specs + dispatcher) the hub's Work tools and Jcode PGM's plugin both wrap.
 //!
@@ -25,6 +26,7 @@ pub mod layout;
 pub mod model;
 pub mod ops;
 pub mod outline;
+pub mod presence;
 pub mod service;
 pub mod tools;
 

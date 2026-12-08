@@ -12,6 +12,8 @@
 // `ask` gets the earlier turns; `aiChoices()` gives the picker's options ([{ value: 'provider|model' | '', label }], the
 // same choices Work offers) and the choice is saved with the board's chat, so everyone on the board sees which AI it uses.
 // `toTask({ title, body, board, id })` (when given) makes a board task of a card and answers { id }: the card keeps it.
+// Who is here (5.94.0): the page tells the service what it has selected (`board/presence`, with its own `client` id) and
+// the watch answers the others' selections, drawn as rings on their items and as avatars in the top bar.
 
 (function (root) {
   'use strict';
@@ -46,7 +48,8 @@
       propose: (name, etag, commands, by) => request('POST', 'board/propose', { name, etag, commands, by }),
       accept: (name, etag, ids) => request('POST', 'board/accept', { name, etag, ids }),
       reject: (name, etag, ids) => request('POST', 'board/reject', { name, etag, ids }),
-      watch: (name, etag) => request('GET', 'board/watch?name=' + enc(name) + '&etag=' + enc(etag || '')),
+      watch: (name, etag, pv, client) => request('GET', 'board/watch?name=' + enc(name) + '&etag=' + enc(etag || '') + (pv !== undefined && pv !== null ? '&pv=' + enc(pv) : '') + (client ? '&client=' + enc(client) : '')),
+      presence: (name, client, ids, gone) => request('POST', 'board/presence', Object.assign({ name, client, ids: ids || [] }, gone ? { gone: true } : {})),
       file: (path) => raw('GET', 'file?path=' + enc(path)),
       putFile: (path, text) => request('POST', 'file', { path, text }),
       putBinary: (path, base64) => request('POST', 'file', { path, base64 }),
@@ -105,14 +108,14 @@
     opts = opts || {};
     const C = core(), K = SB(), cl = client(opts), by = opts.by || 'you', saveDelay = opts.saveDelay === undefined ? 400 : opts.saveDelay;
     const icon = (name) => { if (opts.icon) return opts.icon(name); const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); s.setAttribute('class', 'ic'); s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
-    const S = { name: null, etag: null, synced: null, saving: null, again: false, dirty: false, timer: null, watchGen: 0, files: {}, cache: {}, urls: [], boards: [], chat: [], ai: {}, chatKept: null, busy: false, ask: opts.ask || null, now: opts.now || (() => Date.now()) };
+    const S = { name: null, etag: null, synced: null, saving: null, again: false, dirty: false, timer: null, watchGen: 0, files: {}, cache: {}, urls: [], boards: [], chat: [], ai: {}, chatKept: null, pv: null, client: opts.client || ('p' + Math.random().toString(36).slice(2, 10)), others: [], presenceOn: true, busy: false, ask: opts.ask || null, now: opts.now || (() => Date.now()) };
     const reg = C.createRegistry(); K.install(reg);
     const ed = C.createEditor({ registry: reg, grid: 8, idPrefix: 'i', linkPrefix: 'l', rootLabel: 'Board', by, now: S.now });
 
     // -- the DOM
     const btn = (text, title, fn, cls, iconName) => { const b = h('button', { type: 'button', class: 'sb-btn' + (cls ? ' ' + cls : ''), title: title || text }); if (iconName) b.append(icon(iconName)); if (text) b.append(text); b.onclick = (e) => { e.stopPropagation(); fn(e); }; return b; };
     const boardSel = h('select', { class: 'sb-boards', 'aria-label': 'Board' }), searchIn = h('input', { type: 'search', placeholder: 'Search this board', 'aria-label': 'Search this board', autocomplete: 'off', spellcheck: 'false' }), hits = h('div', { class: 'sb-hits', role: 'listbox' }); hits.hidden = true;
-    const stateEl = h('span', { class: 'sb-state', role: 'status' }), whoEl = h('span', { class: 'sb-who', title: 'Your changes are signed ' + by }, [avatar(by), K.who(by)]);
+    const hereEl = h('span', { class: 'sb-here', role: 'status', 'aria-label': 'Who else is on this board' }), stateEl = h('span', { class: 'sb-state', role: 'status' }), whoEl = h('span', { class: 'sb-who', title: 'Your changes are signed ' + by }, [avatar(by), K.who(by)]);
     const bUndo = btn('', 'Undo (Ctrl+Z)', () => ed.undo(), 'icon', 'back'), bRedo = btn('', 'Redo (Ctrl+Y)', () => ed.redo(), 'icon', 'refresh');
     const addMain = btn('Add card', 'Add a card at the middle of the screen (N)', () => addKind('card', true), 'primary', 'plus'), addMore = btn('▾', 'Add something else', (e) => kindMenu(e), 'primary');
     const breakBtn = btn('Break down', 'Break the selected card into parts (child cards linked by splits)', () => breakDown(), '', 'flow');
@@ -120,7 +123,7 @@
     const top = h('div', { class: 'sb-top' }, [
       h('span', { class: 'sb-brand' }, [icon('board'), 'Storyboard']), boardSel, btn('', 'New board', () => newBoard(), 'icon', 'plus'),
       h('div', { class: 'sb-search' }, [icon('search'), searchIn, hits]), h('span', { class: 'grow' }),
-      h('span', { class: 'sb-split' }, [addMain, addMore]), breakBtn, bUndo, bRedo, btn('Fit', 'Show everything', () => view.fit()), sideBtn, btn('?', 'Keyboard help', () => help(), 'icon'), stateEl, whoEl,
+      h('span', { class: 'sb-split' }, [addMain, addMore]), breakBtn, bUndo, bRedo, btn('Fit', 'Show everything', () => view.fit()), sideBtn, btn('?', 'Keyboard help', () => help(), 'icon'), hereEl, stateEl, whoEl,
     ]);
     const canvasHost = h('div', { class: 'sb-canvas' }), empty = h('div', { class: 'sb-empty-state' }, [icon('board'), h('h3', { text: 'Start with a card or drop a file' }), h('p', { text: 'Cards hold ideas, files and links. Frames group them, threads discuss them, arrows connect them. Everything you and the AI do here is saved to the board\'s folder.' }),
       h('div', { class: 'sb-row' }, [btn('Add a card', '', () => addKind('card', true), 'primary', 'plus'), btn('Add a sticky', '', () => addKind('sticky', true), '', 'edit'), btn('Add a frame', '', () => addKind('frame', true), '', 'board')])]);
@@ -192,7 +195,11 @@
     async function watchLoop() {
       const gen = ++S.watchGen;
       while (S.name && gen === S.watchGen) {
-        try { const r = await cl.watch(S.name, S.etag); if (gen !== S.watchGen) return; if (r && r.changed && r.etag && r.etag !== S.etag) { while (S.saving || S.dirty) { await sleep(150); if (gen !== S.watchGen) return; } await reload(true); } }
+        try {
+          const r = await cl.watch(S.name, S.etag, S.presenceOn ? S.pv : undefined, S.client); if (gen !== S.watchGen) return;
+          if (r && Array.isArray(r.presence)) takePresence(r.presence, r.pv);
+          if (r && r.changed && r.etag && r.etag !== S.etag) { while (S.saving || S.dirty) { await sleep(150); if (gen !== S.watchGen) return; } await reload(true); }
+        }
         catch (e) { if (e.status === 404) return; await sleep(3000); }
       }
     }
@@ -211,12 +218,34 @@
       try { const r = await cl.newBoard(name, title); await listBoards(); await open(r.name || name); say('Board "' + title + '" made.'); } catch (e) { say(e.message, true); }
     }
     async function open(name) {
-      S.watchGen++; S.name = null;
+      S.watchGen++; if (S.name && S.presenceOn) { const old = S.name; cl.presence(old, S.client, [], true).catch(() => {}); } S.name = null; S.others = []; S.pv = null; drawHere();
       let r; try { r = await cl.board(name); } catch (e) { say(e.message, true); paintState('not open', 'bad'); return false; }
       S.name = name; S.etag = r.etag; S.files = r.files || {}; ed.load(r.doc); S.synced = C.clone(r.doc); S.dirty = false; boardSel.value = name;
       const meta = ed.meta('storyboard') || {}; if (meta.view && typeof meta.view.zoom === 'number') ed.setView({ zoom: meta.view.zoom, pan: { x: meta.view.x || 0, y: meta.view.y || 0 } }); else view.fit();
       S.chat = []; S.ai = {}; S.chatKept = null;
-      drawAll(); paintState('saved'); watchLoop(); loadChat(name); return true;
+      drawAll(); paintState('saved'); watchLoop(); loadChat(name); sayPresence(); return true;
+    }
+    // -- who is here (5.94.0): this page says what it has selected (debounced; an older service has no route: then never
+    // again), the watch brings the others' selections, drawn as rings on the canvas and as chips in the top bar
+    function sayPresence() {
+      if (!S.name || !S.presenceOn) return; const name = S.name;
+      clearTimeout(sayPresence.t); sayPresence.t = setTimeout(async () => {
+        if (S.name !== name) return;
+        try { const r = await cl.presence(name, S.client, ed.selection()); if (S.name === name && r && Array.isArray(r.presence)) takePresence(r.presence, r.pv); }
+        catch (e) { if (e.status === 404) S.presenceOn = false; }
+      }, 250);
+    }
+    function takePresence(list, pv) {
+      if (pv !== undefined && pv !== null) S.pv = pv;
+      S.others = list.filter((p) => p && p.by);
+      view.setPresence(S.others.map((p) => ({ by: p.by, ids: p.ids || [] })));
+      drawHere();
+    }
+    function drawHere() {
+      hereEl.textContent = ''; const seen = new Map();
+      for (const p of S.others) { const k = K.who(p.by); const e = seen.get(k) || { by: p.by, n: 0, ids: [] }; e.n++; e.ids.push(...(p.ids || [])); seen.set(k, e); }
+      for (const e of seen.values()) { const a = avatar(e.by); const names = e.ids.map((id) => ed.item(id)).filter(Boolean).map((it) => K.titleOf(it) || it.kind).slice(0, 3); a.setAttribute('title', K.who(e.by) + ' is here' + (e.n > 1 ? ' (' + e.n + ' pages)' : '') + (names.length ? ', looking at ' + names.join(', ') : '')); hereEl.append(a); }
+      hereEl.hidden = !seen.size;
     }
     // the board's conversation with the AI so far (the service keeps it next to the board; an older service has none: 404,
     // the chat then lives on screen only)
@@ -554,11 +583,11 @@
 
     // -- wiring
     const drawAll = () => { const blank = !ed.shown().length; empty.hidden = !blank; canvasHost.classList.toggle('sb-blank', blank); drawProps(); const on = [...tabs.children].find((b) => b.className.includes('on')); if (on && on.dataset.tab === 'activity') drawActivity(); if (on && on.dataset.tab === 'ai') drawChat(); bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; breakBtn.disabled = !(ed.selection().length === 1 && ed.item(ed.selection()[0]) && ed.item(ed.selection()[0]).kind === 'card'); };
-    const offs = [ed.on('change', (ev) => { if (ev && ev.kind !== 'load') schedule(); drawAll(); }), ed.on('select', drawAll), ed.on('history', () => { bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; })];
+    const offs = [ed.on('change', (ev) => { if (ev && ev.kind !== 'load') schedule(); drawAll(); }), ed.on('select', () => { drawAll(); sayPresence(); }), ed.on('history', () => { bUndo.disabled = !ed.history().canUndo; bRedo.disabled = !ed.history().canRedo; })];
     showPane('props'); drawAll(); listBoards();
     const inst = {
-      editor: ed, view, client: cl, element: rootEl, state: S, say, open, flush, reload, commandsFor, settle, showPane, listBoards, menu: menuFor, saveAsFile, toTask, loadChat,
-      destroy() { S.watchGen++; S.name = null; clearTimeout(S.timer); for (const f of offs) f(); view.destroy(); for (const u of S.urls) { try { URL.revokeObjectURL(u); } catch { /* gone */ } } rootEl.remove(); if (current === inst) current = null; },
+      editor: ed, view, client: cl, element: rootEl, state: S, say, open, flush, reload, commandsFor, settle, showPane, listBoards, menu: menuFor, saveAsFile, toTask, loadChat, sayPresence,
+      destroy() { S.watchGen++; if (S.name && S.presenceOn) cl.presence(S.name, S.client, [], true).catch(() => {}); S.name = null; clearTimeout(sayPresence.t); clearTimeout(S.timer); for (const f of offs) f(); view.destroy(); for (const u of S.urls) { try { URL.revokeObjectURL(u); } catch { /* gone */ } } rootEl.remove(); if (current === inst) current = null; },
     };
     current = inst; return inst;
   }

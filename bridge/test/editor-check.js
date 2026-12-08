@@ -478,14 +478,15 @@ async function r901() {
   const card = (id, title, x, props) => ({ id, kind: 'card', x, y: 0, w: 240, h: 160, parent: null, props: Object.assign({ title, status: 'idea' }, props || {}), by: 'sam', at: 1 });
   const serverDoc = mk({ i1: card('i1', 'First', 0, { file: 'notes/a.md' }), i2: card('i2', 'Note', 300, { text: 'body of the note' }) });
   let etag = 'e1', n = 1; const chat = { ai: { provider: 'p1', model: 'm1' }, messages: [{ who: 'me', text: 'earlier question', by: 'sam', at: 1 }, { who: 'ai', text: 'earlier answer', by: 'claude:opus@host', at: 2, proposed: 1 }] };
-  const chatPosts = [], puts = [], tasks = [], asks = [], watchers = [];
+  const chatPosts = [], puts = [], tasks = [], asks = [], watchers = [], presences = [];
   const reply = (status, data) => ({ status, ok: status < 300, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
   const api = async (p, o) => {
     o = o || {}; const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined, rel = p.replace('/api/storyboard/', '');
     if (rel === 'boards') return reply(200, { folder: '/srv/demo/proj', boards: [{ name: 'demo', title: 'Demo', items: 2, links: 0, updatedAt: 1 }] });
     if (rel.startsWith('board?name=demo')) return reply(200, { doc: serverDoc, etag, files: { 'notes/a.md': { kind: 'markdown', size: 120, mtime: 1 } } });
     if (rel === 'board/apply') { etag = 'e' + (++n); return reply(200, { etag, problems: [] }); }
-    if (rel.startsWith('board/watch')) return new Promise((res) => watchers.push(res));
+    if (rel.startsWith('board/watch')) return new Promise((res) => watchers.push(Object.assign(res, { url: rel })));
+    if (rel === 'board/presence' && method === 'POST') { presences.push(body); return reply(200, { presence: [], pv: 1 }); }
     if (rel === 'chat?name=demo') return reply(200, chat);
     if (rel === 'chat' && method === 'POST') { chatPosts.push(body); if (body.clear) chat.messages = []; if ('ai' in body) chat.ai = body.ai || {}; for (const m of [].concat(body.add || [])) chat.messages.push(Object.assign({ by: 'sam', at: 9 }, m)); return reply(200, chat); }
     if (rel === 'file' && method === 'POST') { puts.push(body); return reply(200, { path: body.path, kind: 'markdown', size: 1, mtime: 1 }); }
@@ -500,9 +501,19 @@ async function r901() {
   const ctx = { console, document: global.document, setTimeout, clearTimeout, setImmediate, Promise, JSON, Math, Date, Array, Object, String, Number, Set, Map, Error, isFinite, encodeURIComponent, VrEditorCore: core, VrEditorView: View, VrKindsStoryboard: SB, fetch: api, navigator: {}, URL: undefined };
   vm.createContext(ctx); ctx.window = ctx; ctx.self = ctx;
   vm.runInContext(fs.readFileSync(SB_UI, 'utf8'), ctx);
-  const host = new N('div'), inst = ctx.STORYBOARD.mount(host, { base: '/api/storyboard/', api, by: 'sam', ask, aiChoices, toTask, saveDelay: 10 });
+  const host = new N('div'), inst = ctx.STORYBOARD.mount(host, { base: '/api/storyboard/', api, by: 'sam', ask, aiChoices, toTask, saveDelay: 10, client: 'tab-a' });
   const ed = inst.editor; const text = () => host.textContent;
   await inst.open('demo'); await until(() => inst.state.chatKept === true); inst.showPane('ai');
+  // who is here (5.94.0): opening says so (no selection), a selection follows after a short debounce, with the page's client id
+  await until(() => presences.length >= 1); ed.select(['i1']); await until(() => presences.some((p) => (p.ids || []).join() === 'i1'));
+  t('the page tells the service it is on the board and what it selected (board/presence with its client id), once the selection settles', presences[0].client === 'tab-a' && presences[0].name === 'demo' && presences[0].ids.length === 0 && presences.some((p) => p.client === 'tab-a' && p.ids.join() === 'i1'), JSON.stringify(presences).slice(0, 200));
+  await until(() => watchers.length >= 1);
+  const wUrl = watchers[0].url; const w0 = watchers.shift(); w0(reply(200, { etag: inst.state.etag, changed: false, presence: [{ by: 'mills', client: 'z', ids: ['i2'], at: 5 }, { by: 'claude:opus@host', client: 'run', ids: ['i1'], at: 6 }], pv: 7 }));
+  await until(() => inst.state.pv === 7 && host.find((x) => x.className && String(x.className).includes('ve-presence')).length >= 2);
+  const rings = host.find((x) => x.className && String(x.className).includes('ve-presence')), here = host.find((x) => x.className === 'sb-here')[0];
+  t('the watch carries the presence version and the client, and others\' selections come back as rings on their items and avatars in the top bar (a tooltip says who looks at what)', /[?&]client=tab-a/.test(wUrl) && rings.some((g) => g.attrs['data-by'] === 'mills') && rings.some((g) => g.attrs['data-by'] === 'claude:opus@host') && here && !here.hidden && here.children.length === 2 && here.children.some((a) => /mills is here, looking at Note/.test(a.attrs.title || '')), 'watch ' + wUrl + ' · rings ' + rings.map((g) => g.attrs['data-by']).join() + ' · here ' + (here ? here.children.map((a) => a.attrs.title).join(' | ') : 'none'));
+  await until(() => watchers.length >= 1 && /[?&]pv=7/.test(watchers[0].url));
+  t('the next watch asks from that version on, so it wakes when someone moves', /[?&]pv=7/.test(watchers[0].url), watchers[0].url);
   t('opening a board loads its conversation so far from the service and shows it, signed and with its proposals', inst.state.chat.length === 2 && /earlier question/.test(text()) && /earlier answer/.test(text()) && /opus \(AI\)/.test(text()) && /1 proposal/.test(text()), text().slice(-300));
   const sel = () => host.find((x) => x.tag === 'select' && x.attrs['aria-label'] === 'Which AI answers on this board')[0];
   t('the picker offers Default and the page\'s choices, and shows the board\'s saved choice', !!sel() && sel().children.length === 3 && sel().value === 'p1|m1', sel() && sel().value);

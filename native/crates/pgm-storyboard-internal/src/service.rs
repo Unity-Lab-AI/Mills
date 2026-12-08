@@ -128,6 +128,32 @@ impl Service {
         json!({ "etag": e, "changed": changed })
     }
 
+    /// The same, and the others on the board (5.94.0): with `pv` (the presence version the page knows) the wait also
+    /// ends when someone's selection moved; the answer adds `presence` (everyone but `who` + `client`, see
+    /// [`crate::presence::others`]) and `pv` now. Without `pv` the presence is answered but never woken for.
+    pub fn watch_with(&self, name: &str, etag: &str, pv: Option<u64>, who: &str, client: &str, max_ms: u64) -> Value {
+        let wake = || pv.is_some_and(|v| crate::presence::version(&self.root, name) != v);
+        let (e, changed) = file::watch_until(&self.root, name, etag, max_ms, wake);
+        let (others, v) = crate::presence::others(&self.root, name, who, client, now_ms());
+        json!({ "etag": e, "changed": changed, "presence": others, "pv": v })
+    }
+
+    /// `POST board/presence { name, client, ids?, gone? }`: this page (`who` + `client`) is on the board with `ids`
+    /// selected, or has left it (`gone: true`); answers the others and the version, as the watch does.
+    fn presence(&self, body: &[u8], who: &str) -> R {
+        let b = body_json(body)?;
+        let name = need(&b, "name")?;
+        file::valid_name(&name).map_err(err_reply)?;
+        let client = opt_str(&b, "client");
+        let ids = ids_of(&b, "ids");
+        if ids.len() > 200 { return Err(Reply::error(400, "`ids`: at most 200 selected items")); }
+        let who = who.trim();
+        if b["gone"] == json!(true) { crate::presence::leave(&self.root, &name, who, &client); }
+        else { crate::presence::set(&self.root, &name, who, &client, ids, now_ms()); }
+        let (others, v) = crate::presence::others(&self.root, &name, who, &client, now_ms());
+        Ok(Reply::ok(json!({ "presence": others, "pv": v })))
+    }
+
     /// The commands of a breakdown: a child card per part (title, text), laid out under the parent, each linked from
     /// the parent by `splits`. Err: no such parent or no parts.
     pub fn breakdown_commands(&self, doc: &Doc, id: &str, parts: &[Value]) -> std::result::Result<Vec<Value>, Problem> {
@@ -169,9 +195,11 @@ impl Service {
                 let name = q.get("name").cloned().unwrap_or_default();
                 if name.is_empty() { Err(Reply::error(400, "`name` is required")) } else if let Err(e) = file::valid_name(&name) { Err(err_reply(e)) } else {
                     let max = q.get("max").and_then(|m| m.parse().ok()).unwrap_or(file::WATCH_MAX_MS);
-                    Ok(Reply::ok(self.watch(&name, q.get("etag").map(String::as_str).unwrap_or(""), max)))
+                    let pv = q.get("pv").and_then(|m| m.parse().ok());
+                    Ok(Reply::ok(self.watch_with(&name, q.get("etag").map(String::as_str).unwrap_or(""), pv, who, q.get("client").map(String::as_str).unwrap_or(""), max)))
                 }
             }
+            ("POST", "board/presence") => self.presence(body, who),
             ("GET", "file") => self.file_get(&q),
             ("POST", "file") => self.file_post(body),
             ("GET", "files") => Ok(Reply::ok(json!({ "files": file::list_files(&self.root, q.get("q").map(String::as_str).unwrap_or(""), q.get("limit").and_then(|l| l.parse().ok())) }))),
@@ -441,6 +469,36 @@ mod tests {
         let l = get(&s, "files", "q=md");
         assert_eq!(l.json()["files"][0]["path"], "docs/a.md");
         assert_eq!(url_decode("a%20b+c%2F%C3%BC%zz"), "a b c/ü%zz");
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+
+    #[test]
+    fn presence_goes_through_the_routes_and_wakes_a_watch() {
+        let s = svc("presence");
+        post(&s, "boards/new", json!({ "name": "p", "title": "P" }), "sponge");
+        let e = get(&s, "board", "name=p").json()["etag"].as_str().unwrap().to_string();
+        let r = post(&s, "board/presence", json!({ "name": "p", "client": "t1", "ids": ["c1"] }), "sponge");
+        assert_eq!((r.status(), r.json()["presence"].as_array().map(Vec::len)), (200, Some(0)), "{r:?}");
+        let pv1 = r.json()["pv"].as_u64().unwrap();
+        // another page (another client) of the same person sees the first; a watch that knows the version waits, one behind wakes
+        let w = s.handle("GET", "board/watch", &format!("name=p&etag={e}&pv=0&max=5000&client=t2"), b"", "sponge");
+        assert_eq!((w.json()["changed"].as_bool(), w.json()["presence"][0]["client"].as_str(), w.json()["pv"].as_u64()), (Some(false), Some("t1"), Some(pv1)));
+        let t0 = std::time::Instant::now();
+        let w2 = s.handle("GET", "board/watch", &format!("name=p&etag={e}&pv={pv1}&max=700&client=t2"), b"", "sponge");
+        assert!(t0.elapsed().as_millis() >= 600 && w2.json()["presence"].as_array().map(Vec::len) == Some(1), "waited out: {w2:?}");
+        // a move wakes a waiting watch within a poll
+        let s2 = s.clone(); let e2 = e.clone();
+        let h = std::thread::spawn(move || { let t = std::time::Instant::now(); let w = s2.handle("GET", "board/watch", &format!("name=p&etag={e2}&pv={pv1}&max=5000&client=t2"), b"", "sponge"); (w, t.elapsed()) });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        post(&s, "board/presence", json!({ "name": "p", "client": "t1", "ids": ["c2", "c3"] }), "sponge");
+        let (w3, dt) = h.join().unwrap();
+        assert!(dt.as_millis() < 2000 && w3.json()["presence"][0]["ids"] == json!(["c2", "c3"]) && w3.json()["pv"].as_u64() == Some(pv1 + 1), "{w3:?} after {dt:?}");
+        // the asker never sees itself; gone removes the entry; a bad name is refused
+        assert_eq!(post(&s, "board/presence", json!({ "name": "p", "client": "t1", "ids": [] }), "sponge").json()["presence"].as_array().map(Vec::len), Some(0));
+        let g = post(&s, "board/presence", json!({ "name": "p", "client": "t1", "gone": true }), "sponge");
+        assert_eq!(s.handle("GET", "board/watch", &format!("name=p&etag={e}&pv=0&max=10&client=t2"), b"", "sponge").json()["presence"].as_array().map(Vec::len), Some(0));
+        assert_eq!(g.status(), 200);
+        assert_eq!(post(&s, "board/presence", json!({ "name": "Bad Name", "client": "t1" }), "sponge").status(), 400);
         let _ = std::fs::remove_dir_all(&s.root);
     }
 
