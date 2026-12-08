@@ -7,6 +7,18 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.94.0 — 2026-12-08
+
+MINOR: **Who is on the board** (T-461, phase 4's hub part): live presence on a storyboard. A page tells the service what
+it has selected (`POST board/presence` with its own `client` id, after the selection settles), and `board/watch` answers
+the others' selections (`presence`, with a version `pv`) and wakes within a poll when one moves, so a second page, another
+person on the same folder (`jcodepgm storyboard serve`) or an AI run's marks show as dashed rings on their items and as
+avatars in the top bar (the tooltip says who looks at what). Kept in the serving process (`presence` module of the
+library), never in the board file; an entry not refreshed for 45 s is dropped; a page never sees itself. Checks: R902
+(the hub), R901 (the screen), the library's tests. The Jcode PGM Desktop shows the hub's Storyboard screen through its
+VibeRoller window (a webview of the hub), so the "Desktop canvas" of the spec is that screen; a native gpui canvas is not
+built.
+
 ## 5.93.1 — 2026-12-08
 
 PATCH: the nightly of 2026-12-08 was red on R196 (presence and activity) while a full go-live gate ran beside it on the

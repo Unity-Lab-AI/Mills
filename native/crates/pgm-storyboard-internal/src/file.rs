@@ -377,16 +377,22 @@ fn disk_stamp(p: &Path) -> Option<(u64, u64)> { std::fs::metadata(p).ok().map(|m
 /// Waits (at most `max_ms`, capped at [`WATCH_MAX_MS`]) until the board's etag differs from `etag`: a cheap stat every
 /// 500 ms, the file is only read when its mtime or size moved. Returns the etag now and whether it changed. Blocking:
 /// an async host runs it on a blocking thread (tokio's `spawn_blocking`).
-pub fn watch(root: &Path, name: &str, etag: &str, max_ms: u64) -> (String, bool) {
+pub fn watch(root: &Path, name: &str, etag: &str, max_ms: u64) -> (String, bool) { watch_until(root, name, etag, max_ms, || false) }
+
+/// [`watch`] that also returns early (with the etag now and `changed: false`) when `wake()` says so at a poll: the
+/// service passes the board's presence version moving (5.94.0), so a watch answers others' selections within a poll.
+pub fn watch_until(root: &Path, name: &str, etag: &str, max_ms: u64, wake: impl Fn() -> bool) -> (String, bool) {
     let deadline = Instant::now() + Duration::from_millis(max_ms.min(WATCH_MAX_MS));
     let p = board_path(root, name);
     let cur = current_etag(root, name);
     if cur != etag { return (cur, true); }
+    if wake() { return (cur, false); }
     let mut stamp = disk_stamp(&p);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() { return (cur, false); }
         std::thread::sleep(left.min(POLL));
+        if wake() { return (current_etag(root, name), false); }
         let now = disk_stamp(&p);
         if now != stamp {
             stamp = now;
