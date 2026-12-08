@@ -5915,7 +5915,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await call('/api/presence', D, { device: 'r196a', idle: true }); await sleep(200); seen.bothIdle = await st196(U, 'mills');
       stopA(); await call('/api/presence', D, { device: 'r196a', gone: true }); await sleep(200); seen.oneGone = await st196(U, 'mills'); // (its poll loop stops first, so the page that closed does not poll again)
       await call('/api/presence', D, { device: 'r196b', idle: false });
-      const slow = call('/api/chat', D, { message: 'SLOW r196' }); await sleep(800); seen.run = await st196(U, 'mills');
+      // the run makes them Working as soon as it starts: wait for that state (up to 3 s of the fake's 4 s SLOW) rather than a fixed
+      // 800 ms, which a loaded machine missed (the nightly of 2026-12-08 beside a full gate: "run online/Online")
+      const slow = call('/api/chat', D, { message: 'SLOW r196' }); seen.run = {}; for (let i = 0; i < 30 && seen.run.working !== true; i++) { await sleep(100); seen.run = await st196(U, 'mills'); }
       await call('/api/presence/me', D, { acceptingWork: true }); await sleep(200); seen.runAccept = await st196(U, 'mills');
       await slow; await sleep(300); seen.accept = await st196(U, 'mills');
       seen.badOverride = (await call('/api/presence/me', D, { override: 'invisible' })).status; seen.badText = (await call('/api/presence/me', D, { text: 'x'.repeat(81) })).status;

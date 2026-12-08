@@ -7,6 +7,12 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.93.1 — 2026-12-08
+
+PATCH: the nightly of 2026-12-08 was red on R196 (presence and activity) while a full go-live gate ran beside it on the
+same machine: the check sent a slow message and expected the person to be Working after a fixed 800 ms, and under that
+load the run had not started yet. It now waits for the Working state (up to 3 s of the fake's 4 s). Test only.
+
 ## 5.93.0 — 2026-12-06
 
 MINOR: **The Storyboard is its own thing** (T-461, Sponge after the first look: *"I would like to use this as its own thing
