@@ -153,6 +153,13 @@ The host's folder holds these files (`native/crates/pgm-ai-internal/src/host/fol
 - An update waits for a quiet moment (`update.quietMinutes`, default 3). Hosts older than 5.87.0 may never find one
   while in steady use (`CHANGELOG.md`, 5.87.0). Update such a host once by hand: `vr-host update` at a quiet moment,
   or install the new AI host from Download. The JavaScript host takes `node bridge/ai-node.js --update`.
+- The hub publishes native builds for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` only. A copy built
+  somewhere else for another target (a local Windows build with the MSVC toolchain is `x86_64-pc-windows-msvc`) asks for
+  its own target and gets 404: it can never update itself. Since 5.94.1 it says so: `vr-host status` and the control
+  app show `CANNOT UPDATE ITSELF` with the target, the host's status file has `updateBlocked`, its log has the line,
+  and the desktop app's "Check now" names the target. Before 5.94.1 such a host said nothing and "Asked it to look for
+  an update now" stayed on screen. Fix: install the hub's own build once (Download, above Settings; for the host,
+  `vr-host install` from the download). It updates by itself from then on.
 - New models: since 5.87.0 a native host asks Anthropic which models its login can use, at start, every 6 hours and
   at each hello. An older host offers the list in its settings, and the hub refuses models not on it.
 - A hub change must keep older hosts working (compatibility law in `LAWS.md`). If an older host broke after a deploy,

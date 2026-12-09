@@ -194,7 +194,7 @@ module.exports = [
   { id: 'restart', title: 'persistence and restart', ids: ['R9'], needs: ['work-basics'], modes: ['js', 'rust'] },
   { id: 'bad-data-file', title: 'an unreadable data file never stops the hub', ids: ['R175'], needs: ['chat-e2e'], modes: ['js', 'rust'] },
   { id: 'host-session-restart', title: 'a hub restart keeps every AI host\'s session', ids: ['R154', 'R802'], needs: ['old-hosts', 'restart'], modes: ['js', 'rust'] },
-  { id: 'native-programs', title: 'the native programs', ids: ['R163', 'R164', 'R182', 'R183', 'R184', 'R167', 'R165'], needs: [], modes: ['js', 'rust'] },
+  { id: 'native-programs', title: 'the native programs', ids: ['R163', 'R164', 'R903', 'R182', 'R183', 'R184', 'R167', 'R165'], needs: [], modes: ['js', 'rust'] },
   { id: 'desktop-tests', title: 'the desktop app\'s own unit tests (vr-desktop needs the Tauri sysroot)', ids: ['R290', 'R636'], needs: [], modes: ['js'] },
   { id: 'machine-lib', title: 'linked machines: who may reach a machine, compatibility', ids: ['R327', 'R338'], needs: ['machine-scope'], modes: ['js', 'rust'] },
   { id: 'run-secret', title: 'the per-run secret', ids: ['R323'], needs: [], modes: ['rust'] },

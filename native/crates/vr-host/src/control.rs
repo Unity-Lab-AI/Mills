@@ -181,9 +181,15 @@ pub fn rows(s: &Snapshot, f: &Folder) -> Vec<(String, String, &'static str)> {
     r.push(("In use".into(), if s.live { format!("{} · last job {}{}", if n("active") > 0 || n("runs") > 0 { format!("{} answer(s) in flight{}", n("active"), if n("runs") > 0 { format!(", {} Work run(s)", n("runs")) } else { String::new() }) } else { "idle".into() }, ago(n("lastJobAt")), st["pending"].as_str().map(|p| format!("  {p}")).unwrap_or_default()) } else { "—".into() }, if n("active") > 0 { "warn" } else { "" }));
     let hub_v = st["hubVersion"].as_str().filter(|v| !v.is_empty());
     let newer = s.live && hub_v.map(|v| v != s.version).unwrap_or(false);
+    // the hub has no release for the target this copy was built for (the running host found out): it will never update
+    // by itself, so "it updates itself at a quiet moment" would be a lie
+    let blocked = st["updateBlocked"].as_str().filter(|b| s.live && !b.is_empty());
     r.push(("Updates".into(), format!("{} · running {}{} · last: {}", if cfg.map(|c| c.auto_update()).unwrap_or(true) { "automatic" } else { "automatic updates OFF" }, s.version,
-        hub_v.filter(|_| s.live).map(|v| if newer { format!(" · hub has {v} (a different version: it updates itself at a quiet moment)") } else { format!(" · hub {v} (same)") }).unwrap_or_default(),
-        st["lastUpdate"].as_str().filter(|u| !u.is_empty()).map(|u| format!("{u} ({})", ago(n("lastUpdateAt")))).unwrap_or_else(|| "none yet".into())), if cfg.map(|c| c.auto_update()).unwrap_or(true) { "" } else { "warn" }));
+        match blocked {
+            Some(b) => format!("{} · CANNOT UPDATE ITSELF: {b}", hub_v.map(|v| format!(" · hub has {v}")).unwrap_or_default()),
+            None => hub_v.filter(|_| s.live).map(|v| if newer { format!(" · hub has {v} (a different version: it updates itself at a quiet moment)") } else { format!(" · hub {v} (same)") }).unwrap_or_default(),
+        },
+        st["lastUpdate"].as_str().filter(|u| !u.is_empty()).map(|u| format!("{u} ({})", ago(n("lastUpdateAt")))).unwrap_or_else(|| "none yet".into())), if blocked.is_some() { "bad" } else if cfg.map(|c| c.auto_update()).unwrap_or(true) { "" } else { "warn" }));
     // each provider with its login mark, and the Ollama this machine has
     {
         let mut parts: Vec<String> = vec![];
@@ -281,7 +287,9 @@ pub fn doctor_with(f: &Folder, ask_ollama: bool) -> Vec<Check> {
     // updates
     let auto = snap.cfg.as_ref().map(|x| x.auto_update()).unwrap_or(true);
     let hub_v = snap.st["hubVersion"].as_str().filter(|v| !v.is_empty()).unwrap_or("");
-    c.push(if !auto { ck("updates", Some(false), "Automatic updates are OFF: this host stays on its version until you update it (turn them on in [c] settings: Automatic updates)", None) }
+    let blocked = snap.st["updateBlocked"].as_str().filter(|b| snap.live && !b.is_empty());
+    c.push(if let Some(b) = blocked { ck("updates", Some(false), format!("This host cannot update itself: {b}"), None) }
+        else if !auto { ck("updates", Some(false), "Automatic updates are OFF: this host stays on its version until you update it (turn them on in [c] settings: Automatic updates)", None) }
         else { ck("updates", Some(true), format!("Automatic updates are on (this program {}{})", crate::runner::VERSION, if snap.live && !hub_v.is_empty() { if hub_v == snap.version { format!("; the hub is on {hub_v}, the same") } else { format!("; the hub is on {hub_v}: it updates itself at a quiet moment") } } else { String::new() }), None) });
     c
 }
