@@ -10887,6 +10887,32 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         && !!up1 && st1.connected === true && st1.native === true && stRun.status === 0 && /CONNECTED/.test(stRun.stdout)
         && (!releasable || (swapped && confirmed)) && !!up2 && paused && resumed && rExit === 0,
         `status ${stNot.status}; set ${setBad.status}/${setOk.status} mode ${cfgMode.toString(8)} kept ${cfgAfter.keepMe}; tools ${toolsSame}; manifest ${man.status} anon ${manAnon} sig ${sigOk} hmac ${hmacOk}; up ${!!up1} (${up1 && up1.version}) status ${st1.connected}/${st1.native} cmd ${stRun.status}; ${releasable ? `swapped ${swapped} confirmed ${confirmed} (${rstatus().lastUpdate})` : `self-update not testable on a ${builtTarget} build (releases are gnu / Linux)`}; back ${!!up2}; pause ${paused} resume ${resumed}; exit ${rExit}; log "${outLog.replace(/\s+/g, ' ').slice(-300)}"`);
+      // R903: production 2026-12-09: a host built for a target the hub publishes no release for (a local MSVC build; the
+      // hub's releases are gnu / Linux) asked for its own target, got 404 and said nothing: "Asked it to look for an update
+      // now" stayed on the control app for good and the host never left its version. Here the hub has nothing for the host's
+      // target (its release folder is moved away for a releasable build; a local MSVC build has none anyway).
+      {
+        const L903 = 'an AI host whose hub has no release for the target it was built for says so: asked to update, its status names the target and that it cannot update itself (updateBlocked, and as the last update\'s result, so the control app\'s wait ends), "vr-host status" shows CANNOT UPDATE ITSELF, and its log has the line; it keeps running and stays connected';
+        const off = dist + '.r903-off'; let moved = false;
+        try { fs.renameSync(dist, off); moved = true; } catch {}
+        const rlog2 = fs.openSync(path.join(rdir, 'out.log'), 'a');
+        const rproc2 = spawn(rexe, ['run', '--config', rcfg], { cwd: rdir, stdio: ['ignore', rlog2, rlog2] });
+        let rExit2 = null; rproc2.on('exit', (c) => { rExit2 = c; });
+        const up3 = await hostUp();
+        const asked = vh('update');
+        let st3 = {}; for (let i = 0; i < 120 && !st3.updateBlocked; i++) { await sleep(250); st3 = rstatus(); }
+        const stCmd = vh('status');
+        const up4 = await hostUp();
+        vh('stop', '--now'); for (let i = 0; i < 60 && rExit2 === null; i++) await sleep(250);
+        if (rExit2 === null) killTree(rproc2);
+        if (moved) { try { fs.renameSync(off, dist); } catch {} }
+        const log3 = (() => { try { return fs.readFileSync(path.join(rdir, 'ai-node.log'), 'utf8'); } catch { return ''; } })();
+        const said = String(st3.updateBlocked || '');
+        check('R903', L903,
+          !!up3 && asked.status === 0 && /no vr-host build for/.test(said) && said.includes(builtTarget) && String(st3.lastUpdate || '') === said && st3.lastUpdateAt > 0
+          && /CANNOT UPDATE ITSELF/.test(stCmd.stdout || '') && log3.includes('no vr-host build for ' + builtTarget) && !!up4,
+          `up ${!!up3}; asked ${asked.status}; updateBlocked "${said.slice(0, 120)}" lastUpdate "${String(st3.lastUpdate || '').slice(0, 60)}"; status says ${/CANNOT UPDATE ITSELF/.test(stCmd.stdout || '')}; log ${log3.includes('no vr-host build for ' + builtTarget)}; still up ${!!up4}; target ${builtTarget} (release folder moved away: ${moved})`);
+      }
     }
     // R182: the native host finds a local Ollama by itself (no engine, no provider configured) and offers it; a missing
     // Codex login is named in its log at hello

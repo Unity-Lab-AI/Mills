@@ -7,6 +7,28 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.94.1 — 2026-12-09
+
+PATCH: **A host or app the hub has no build for says so** (T-482). Production, 2026-12-09: an AI host and a desktop app
+built on their own PC for `x86_64-pc-windows-msvc` asked the hub for a release for that target; the hub publishes gnu /
+Linux builds only and answered 404, and both programs said nothing. The host's control app showed "Asked it to look for
+an update now" for good and the host stayed on 5.70.5 while the hub went to 5.94.0.
+
+### Fixed
+- The AI host (`vr-host`) records that it cannot update itself and why: `updateBlocked` in its status file (sent to the
+  hub with its status too), a line in its log, the control app's Updates row and `vr-host status` say `CANNOT UPDATE
+  ITSELF` with the target and what to do (install the hub's own build once, from Download), and its doctor names it. It
+  says it once by itself and again whenever its owner asks, so the control app's wait for a result ends.
+- Asking a host to update always gets an answer now: "already on the hub's build (x.y.z)", a version that was tried and
+  did not work, a job that came in meanwhile, or what the hub answered.
+- The desktop app's "Check now" / "Update and restart" name the target and what to do instead of "Nothing built for
+  that app and target".
+
+### Changed
+- `pgm-dist-internal` `update`: `no_build_text` and `no_release` (the wording, shared by the host and the app).
+- docs/runbooks.md (b), "Version and update mismatches": the unsupported-target case and its fix.
+- Checks: R903 (failing first: a real host against a hub with no release for its target), the library's test.
+
 ## 5.94.0 — 2026-12-08
 
 MINOR: **Who is on the board** (T-461, phase 4's hub part): live presence on a storyboard. A page tells the service what

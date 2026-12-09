@@ -105,6 +105,17 @@ pub fn selftest(file: &Path, extra: &[&str]) -> Result<()> {
     if !out.status.success() { return Err(Error::msg(format!("the new version does not start: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")))); }
     Ok(())
 }
+/// What a program says when its hub has no release for the target it was built for (a copy built somewhere else, with
+/// another toolchain: the hub publishes its own targets only). It can never update itself, and it has to say so: one
+/// that kept quiet waited on its version for good.
+pub fn no_build_text(app: &str, target: &str) -> String {
+    format!("this hub has no {app} build for {target} (what this copy was built for), so it cannot update itself: install the hub's own build once (Download, above Settings), and it updates by itself from then on")
+}
+/// Why an update check that got no release ended, from the hub's answer: 404 = nothing built for this target (true =
+/// this copy can never update here); anything else is the hub's trouble of the moment.
+pub fn no_release(app: &str, target: &str, status: u16) -> (bool, String) {
+    if status == 404 { (true, no_build_text(app, target)) } else { (false, format!("the hub answered {status} to the update check")) }
+}
 /// Puts the previous version (.old) back.
 pub fn roll_back(exe: &Path) -> Result<()> {
     let name = exe.file_name().ok_or_else(|| Error::msg("no program name"))?.to_string_lossy().to_string();
@@ -134,6 +145,14 @@ mod tests {
         let evil = serde_json::json!({ "files": [{ "name": "../x", "sha256": "a".repeat(64) }] }).to_string();
         let e = Signed { sig: ed25519_sign(&sk, evil.as_bytes()).unwrap(), hmac: String::new(), manifest: evil };
         assert!(verify_with(&e, None, &pk).is_err());
+    }
+    #[test]
+    fn a_hub_with_no_build_for_this_target_is_named_and_another_answer_is_not_mistaken_for_it() {
+        let (blocked, text) = no_release("vr-host", "x86_64-pc-windows-msvc", 404);
+        assert!(blocked && text.contains("no vr-host build for x86_64-pc-windows-msvc") && text.contains("cannot update itself") && text.contains("Download"));
+        assert_eq!(text, no_build_text("vr-host", "x86_64-pc-windows-msvc"));
+        let (blocked, text) = no_release("vr-host", "x86_64-pc-windows-gnu", 502); // the hub restarting: not "never"
+        assert!(!blocked && text == "the hub answered 502 to the update check");
     }
     #[test]
     fn versions_and_swap() {

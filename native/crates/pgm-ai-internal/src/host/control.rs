@@ -90,7 +90,7 @@ pub fn report(h: &crate::host::runner::Host) -> Value {
     json!({ "version": VERSION, "target": TARGET, "native": true, "startedAt": st.get("startedAt").cloned().unwrap_or(json!(0)),
         "paused": off, "pausedBy": if !off { "" } else if held(&h.folder) { "hub" } else { "machine" },
         "active": h.active.load(Ordering::SeqCst), "runs": h.runs.lock().unwrap_or_else(|e| e.into_inner()).len(), "lastJobAt": h.last_job_at.load(Ordering::SeqCst),
-        "lastUpdate": st.get("lastUpdate").cloned().unwrap_or(json!("")), "lastUpdateAt": st.get("lastUpdateAt").cloned().unwrap_or(json!(0)), "pending": st.get("pending").cloned().unwrap_or(json!("")),
+        "lastUpdate": st.get("lastUpdate").cloned().unwrap_or(json!("")), "updateBlocked": st.get("updateBlocked").cloned().unwrap_or(json!("")), "lastUpdateAt": st.get("lastUpdateAt").cloned().unwrap_or(json!(0)), "pending": st.get("pending").cloned().unwrap_or(json!("")),
         "usage": usage, "logins": logins, "at": now_ms() })
 }
 
