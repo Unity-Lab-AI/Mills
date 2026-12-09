@@ -31,7 +31,7 @@ due run is the agent's own Work session (`Company · <agent>`, in the background
 heartbeat prompt, its events translated into jcode's ndjson for the library, stopped past the agent's `timeoutSec`; the
 run's `company_*` tools act as the agent (`AiHub::company_tool`), a person's run's as the person. Tick on the screen
 starts what is due at once. Off on the dev hub unless `devAllow` names `company`. Both team MCP servers list the tools.
-Checks: R903–R906 (the hub), R907 (the screen), the library's tests; R901 is now run by the suite (it was registered in
+Checks: R908–R911 (the hub), R907 (the screen), the library's tests; R901 is now run by the suite (it was registered in
 the block list only).
 ## 5.94.1 — 2026-12-09
 

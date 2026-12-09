@@ -15508,21 +15508,21 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   }
   });
   await block('company-hub', async () => {
-  // R903 to R906 (T-461 phases 5–6, plans/company.md): PGM Company on the Rust hub. /api/company/* mounts pgm-company-internal on the
+  // R908 to R911 (T-461 phases 5–6, plans/company.md): PGM Company on the Rust hub. /api/company/* mounts pgm-company-internal on the
   // person's worktree of ?project= (a company is <worktree>/.company/); a Work run's model reaches it through the company_* team tools
   // (the fake Claude's COMPANY script, as the person); Tick starts each due heartbeat as a Work run of the owner (the fake Claude's
   // heartbeat script, as the agent); budgets pause and ask the board; the hub switch is kept per owner and project.
   {
     const L903 = {
-      R903: 'a project gets a company (by ?project=, no Work session): POST company makes <worktree>/.company/company.json (a second one is 409), GET company answers it with its summary; the person (the board) hires the CEO and a report under it, both active at once with the AI choice kept as the runtime and nothing waiting for approval; an unknown project is 404, nobody signed out gets in (401); GET tools gives the library\'s tool set and both team MCP servers offer every one of them',
-      R904: 'goals and issues: a goal is a root, an issue under it assigned to an agent queues an assigned wake, GET issue gives its ancestors; checkout is atomic (the holder may repeat it, another agent gets 409 with the holder, a person may release it); a person\'s Work run reaches the company through the team tools as the person (company_me names them), reads the issue with its ancestors and comments on it',
-      R905: 'a heartbeat on the hub: Tick starts a Work run of the owner for the woken agent in a session of its own (Company · <agent>, in the background), the run acts as the agent (company_me names it), checks its issue out, comments, marks it done and hires a report (which waits for the board as a hire_agent approval; approving it makes the agent active); the run record ends succeeded with the session, the usage and the cost the harness reported, the checkout is released, the agent keeps its session for the next heartbeat, and the costs of the month count the run by agent',
-      R906: 'budgets and the hub switch: a cost over the agent\'s monthly limit pauses it (pausedReason budget) and opens a budget_override approval; approving it with a new limit raises the budget and resumes the agent; GET costs lists every budget with its state; an agent may not approve (403 through the tools); POST hub { on } is kept per owner and project and GET hub reads it back',
+      R908: 'a project gets a company (by ?project=, no Work session): POST company makes <worktree>/.company/company.json (a second one is 409), GET company answers it with its summary; the person (the board) hires the CEO and a report under it, both active at once with the AI choice kept as the runtime and nothing waiting for approval; an unknown project is 404, nobody signed out gets in (401); GET tools gives the library\'s tool set and both team MCP servers offer every one of them',
+      R909: 'goals and issues: a goal is a root, an issue under it assigned to an agent queues an assigned wake, GET issue gives its ancestors; checkout is atomic (the holder may repeat it, another agent gets 409 with the holder, a person may release it); a person\'s Work run reaches the company through the team tools as the person (company_me names them), reads the issue with its ancestors and comments on it',
+      R910: 'a heartbeat on the hub: Tick starts a Work run of the owner for the woken agent in a session of its own (Company · <agent>, in the background), the run acts as the agent (company_me names it), checks its issue out, comments, marks it done and hires a report (which waits for the board as a hire_agent approval; approving it makes the agent active); the run record ends succeeded with the session, the usage and the cost the harness reported, the checkout is released, the agent keeps its session for the next heartbeat, and the costs of the month count the run by agent',
+      R911: 'budgets and the hub switch: a cost over the agent\'s monthly limit pauses it (pausedReason budget) and opens a budget_override approval; approving it with a new limit raises the budget and resumes the agent; GET costs lists every budget with its state; an agent may not approve (403 through the tools); POST hub { on } is kept per owner and project and GET hub reads it back',
     };
     const co = (p, tok, body) => call('/api/company/' + p + (p.includes('?') ? '&' : '?') + 'project=VibeRoller', tok, body);
     const wtA = path.join(SCRATCH, 'worktrees', 't-admin'), coDir = path.join(wtA, '.company');
     fs.rmSync(coDir, { recursive: true, force: true });
-    // R903
+    // R908
     const none0 = await co('company', A);
     const mk = await co('company', A, { name: 'Acme', goal: 'A million paperclips', prefix: 'ACME', monthlyUsd: 50 }), again = await co('company', A, { name: 'Acme 2' });
     const got = await co('company', A), onDisk = fs.existsSync(path.join(coDir, 'company.json'));
@@ -15543,11 +15543,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     });
     const jsTools903 = await mcpList903(process.execPath, [path.join(BRIDGE, 'team-mcp.js')]), natTools903 = (() => { try { return JSON.parse(fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'mcp-tools.json'), 'utf8')).team; } catch { return []; } })();
     const sameAs903 = (list) => toolNames.every((n) => (list || []).some((t) => t.name === n));
-    check('R903', L903.R903, none0.status === 404 && mk.status === 200 && again.status === 409 && got.status === 200 && got.data.name === 'Acme' && got.data.prefix === 'ACME' && onDisk && got.data.summary && got.data.summary.agents && typeof got.data.summary.agents.total === 'number'
+    check('R908', L903.R908, none0.status === 404 && mk.status === 200 && again.status === 409 && got.status === 200 && got.data.name === 'Acme' && got.data.prefix === 'ACME' && onDisk && got.data.summary && got.data.summary.agents && typeof got.data.summary.agents.total === 'number'
       && ceo.status === 200 && byName(agents1, 'ceo').status === 'active' && byName(agents1, 'ceo').runtime && byName(agents1, 'ceo').runtime.model === picked && cto.status === 200 && byName(agents1, 'cto').status === 'active' && byName(agents1, 'cto').reportsTo === 'ceo' && pendN === 0
       && pNone.status === 404 && anon.status === 401 && tools.status === 200 && toolNames.length >= 12 && toolNames.includes('company_checkout') && sameAs903(jsTools903) && sameAs903(natTools903),
       `none ${none0.status}; make ${mk.status} again ${again.status}; get ${got.status} ${JSON.stringify(got.data).slice(0, 120)}; on disk ${onDisk}; ceo ${ceo.status} ${byName(agents1, 'ceo').status} model ${byName(agents1, 'ceo').runtime && byName(agents1, 'ceo').runtime.model}; cto ${cto.status} ${byName(agents1, 'cto').status} under ${byName(agents1, 'cto').reportsTo}, pending ${pendN}; unknown ${pNone.status}; anon ${anon.status}; tools ${toolNames.length} js ${sameAs903(jsTools903)} native ${sameAs903(natTools903)}`);
-    // R904
+    // R909
     const goal = await co('issue', A, { title: 'A million paperclips', kind: 'goal', description: 'The goal.' }), gid = ((goal.data || {}).issue || goal.data || {}).id;
     const iss = await co('issue', A, { title: 'Write the plan', description: 'A plan for the board.', parent: gid, assignee: 'ceo', priority: 'high' }), iid = ((iss.data || {}).issue || iss.data || {}).id;
     const q1 = await co('queue', A), one = await co('issue?id=' + encodeURIComponent(iid), A);
@@ -15557,11 +15557,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     // the person's own Work run (the fake Claude's COMPANY script) through the team tools: the first session is on VibeRoller already (the suite's worktree)
     const t904 = await chat(A, 'COMPANY ' + iid, { fresh: true }), o904 = JSON.parse((texts(t904.events).match(/CO:(\{.*\})/) || [])[1] || '{}');
     const commented = await co('issue?id=' + encodeURIComponent(iid), A), comments = (((commented.data || {}).issue || commented.data || {}).comments) || [];
-    check('R904', L903.R904, goal.status === 200 && !!gid && iss.status === 200 && !!iid && q1.status === 200 && JSON.stringify(q1.data).includes('ceo') && one.status === 200 && ancestors.includes(gid)
+    check('R909', L903.R909, goal.status === 200 && !!gid && iss.status === 200 && !!iid && q1.status === 200 && JSON.stringify(q1.data).includes('ceo') && one.status === 200 && ancestors.includes(gid)
       && chk1.status === 200 && chk1b.status === 200 && chk2.status === 409 && (chk2.data || {}).holder === 'ceo' && rel.status === 200 && !(((afterRel.data || {}).issue || afterRel.data || {}).checkout)
       && o904.me && (o904.me.who === 't-admin' || o904.me.username === 't-admin' || o904.me.name === 't-admin' || JSON.stringify(o904.me).includes('t-admin')) && o904.issue && o904.issue.id === iid && (o904.issue.ancestors || []).includes(gid) && o904.commented === true && comments.some((c) => c.text === 'seen from a Work run' && c.by === 't-admin'),
       `goal ${goal.status} ${gid}; issue ${iss.status} ${iid}; queue ${JSON.stringify(q1.data).slice(0, 100)}; ancestors ${ancestors.join(',')}; checkout ${chk1.status}/${chk1b.status}/${chk2.status} holder ${(chk2.data || {}).holder}; release ${rel.status}; run ${JSON.stringify(o904).slice(0, 200)}; comments ${comments.length}`);
-    // R905: Tick on the hub starts the heartbeat as a Work run of the owner in the agent's own session
+    // R910: Tick on the hub starts the heartbeat as a Work run of the owner in the agent's own session
     const tick = await co('tick', A, {}), started = ((tick.data || {}).started || []).find((x) => x.agent === 'ceo') || {};
     let run905 = {}; for (let i = 0; i < 160 && !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(run905.status); i++) { await sleep(250); run905 = (((await co('runs?agent=ceo', A)).data || {}).runs || []).find((r) => r.id === started.run) || {}; }
     const runFull = (await co('run?id=' + encodeURIComponent(started.run || '') + '&log=1', A)).data || {};
@@ -15571,12 +15571,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const costs905 = (await co('costs', A)).data || {};
     const hireAppr = (((await co('approvals?status=pending', A)).data || {}).approvals || []).find((x) => x.type === 'hire_agent') || {}, devBefore = byName(await co('agents', A), 'dev');
     const dec = await co('approval/decide', A, { id: hireAppr.id, decision: 'approve', note: 'welcome' }), devAfter = byName(await co('agents', A), 'dev');
-    check('R905', L903.R905, tick.status === 200 && !!started.run && run905.status === 'succeeded' && !!run905.session && run905.session === ceoAfter.session && (sess905.title || '').startsWith('Company · ceo') && run905.usage && run905.usage.input === 1200 && run905.usd === 0.05
+    check('R910', L903.R910, tick.status === 200 && !!started.run && run905.status === 'succeeded' && !!run905.session && run905.session === ceoAfter.session && (sess905.title || '').startsWith('Company · ceo') && run905.usage && run905.usage.input === 1200 && run905.usd === 0.05
       && hb.me && JSON.stringify(hb.me).includes('ceo') && hb.checkedOut === true && hb.done === true && issueAfter.status === 'done' && !issueAfter.checkout && (issueAfter.comments || []).some((c) => c.by === 'agent:ceo' && /heartbeat: done/.test(c.text))
       && hb.hired === true && hireAppr.id && hireAppr.requestedBy === 'agent:ceo' && devBefore.status === 'pending_approval' && dec.status === 200 && devAfter.status === 'active' && devAfter.reportsTo === 'ceo'
       && costs905.byAgent && costs905.byAgent.ceo && Math.abs((costs905.byAgent.ceo.usd || 0) - 0.05) < 0.001 && costs905.totalUsd >= 0.05,
       `tick ${tick.status} started ${JSON.stringify(started)}; run ${JSON.stringify(run905).slice(0, 400)} (${logLines} log lines); session ${sess905.title}; HB ${JSON.stringify(hb).slice(0, 300)}; issue ${issueAfter.status} checkout ${JSON.stringify(issueAfter.checkout)} comments ${(issueAfter.comments || []).map((c) => c.by).join(',')}; hire ${hireAppr.id} by ${hireAppr.requestedBy}: ${devBefore.status} → ${devAfter.status} (decide ${dec.status}); costs ${JSON.stringify(costs905.byAgent)}`);
-    // R906: budgets, an agent's reach, the hub switch
+    // R911: budgets, an agent's reach, the hub switch
     const over = await co('cost', A, { agent: 'ceo', provider: 'fake', model: 'fake', usage: { input: 10, output: 10 }, usd: 30 });
     const ceoPaused = byName(await co('agents', A), 'ceo'), pend906 = (((await co('approvals?status=pending', A)).data || {}).approvals || []).find((x) => x.type === 'budget_override') || {};
     const raise = await co('approval/decide', A, { id: pend906.id, decision: 'approve', newLimitUsd: 100, note: 'go on' });
@@ -15585,7 +15585,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const ask = await co('approval', A, { type: 'board_approval', title: 'May I?', summary: 'A question for the board.' }), askId = ((ask.data || {}).approval || ask.data || {}).id;
     const agentDecide = await call('/internal/team', A, { name: 'company_approval', args: { title: 'x', summary: 'y' } }, {});
     const hubOn = await co('hub', A, { on: true }), hubGet = await co('hub', A), hubOff = await co('hub', A, { on: false }), hubGet2 = await co('hub', A);
-    check('R906', L903.R906, over.status === 200 && ceoPaused.status === 'paused' && ceoPaused.pausedReason === 'budget' && !!pend906.id && raise.status === 200 && ceoBack.status === 'active' && ceoBack.budget && ceoBack.budget.monthlyUsd === 100
+    check('R911', L903.R911, over.status === 200 && ceoPaused.status === 'paused' && ceoPaused.pausedReason === 'budget' && !!pend906.id && raise.status === 200 && ceoBack.status === 'active' && ceoBack.budget && ceoBack.budget.monthlyUsd === 100
       && bud.limitUsd === 100 && ['healthy', 'warning'].includes(bud.state) && (costs906.budgets || []).some((b) => b.scope === 'company') && ask.status === 200 && !!askId
       && hubOn.status === 200 && hubOn.data.on === true && hubGet.data.on === true && hubOff.data.on === false && hubGet2.data.on === false,
       `cost ${over.status}; ceo ${ceoPaused.status}/${ceoPaused.pausedReason}; override ${pend906.id} raise ${raise.status} → ${ceoBack.status} limit ${ceoBack.budget && ceoBack.budget.monthlyUsd}; budget ${JSON.stringify(bud)}; ask ${ask.status} ${askId}; agent decide ${agentDecide.status}; hub ${hubOn.data && hubOn.data.on}/${hubGet.data && hubGet.data.on}/${hubOff.data && hubOff.data.on}`);
