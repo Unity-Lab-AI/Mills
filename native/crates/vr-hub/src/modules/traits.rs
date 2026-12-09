@@ -55,6 +55,7 @@ impl AiHub for Hub {
     fn session_handoff(&self, v: Value) -> Vec<String> { super::session_handoff(self, v) }
     fn notes_tool(&self, name: &str, args: &Value, actor: &str) -> Value { self.mods.notes.tool(name, args, actor) }
     fn team_tool(&self, name: &str, args: &Value, a: &Account) -> Value { pgm_hcom_internal::chat::team_tool(self, name, args, a) }
+    fn company_tool(&self, caller: &pgm_ai_internal::work::Caller, a: &Account, name: &str, args: &Value) -> Value { super::company::tool(self, caller, a, name, args) }
     fn rules_tool(&self, name: &str, args: &Value, a: &Account, session: &str, project: &str) -> Value {
         let who = super::rules::who(self, &a.username, true);
         let out = self.mods.rules.tool(name, args, &who, session, project);

@@ -2472,6 +2472,333 @@
      "path"
     ]
    }
+  },
+  {
+   "name": "company_me",
+   "description": "Who you are in the company: your agent record (title, role, boss, budget), your open issues count and the company's name and goal.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_agents",
+   "description": "Every agent of the company: name, title, status, who they report to. Assign and create issues for them by name.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_issues",
+   "description": "List issues, newest priority first; narrow by status (comma-separated: backlog, todo, in_progress, in_review, blocked, done, cancelled), by assignee, or mine: true for yours.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "description": "Only these statuses, comma-separated"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "Only this agent's (or @username's)"
+     },
+     "mine": {
+      "type": "boolean",
+      "description": "Only the issues assigned to you"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "company_issue",
+   "description": "One issue in full: description, status, comments, its ancestors (up to its goal), children and blockers.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_checkout",
+   "description": "Check an issue out before working on it: you hold it until this run ends. A 409 means someone else holds it: do not retry, move on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "agent": {
+      "type": "string",
+      "description": "The agent to check out as (only a person gives this; an agent is always itself)"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_release",
+   "description": "Release an issue you hold without finishing it (your checkouts are also released when the run ends).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_update",
+   "description": "Change an issue you hold: status (done only when verified; blocked with blockedBy or a comment saying what is needed; in_review when a person must decide), a comment, title, description, priority, assignee, blockedBy, labels.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "backlog",
+       "todo",
+       "in_progress",
+       "in_review",
+       "blocked",
+       "done",
+       "cancelled"
+      ],
+      "description": "The new status"
+     },
+     "comment": {
+      "type": "string",
+      "description": "What you did, what is left, what you need"
+     },
+     "title": {
+      "type": "string",
+      "description": "A new title"
+     },
+     "description": {
+      "type": "string",
+      "description": "A new description (markdown)"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low"
+      ],
+      "description": "The priority"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "An agent name, or @username for a person"
+     },
+     "blockedBy": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The issue ids this one waits for"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_comment",
+   "description": "Comment on an issue (markdown). The assignee is woken by it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "text": {
+      "type": "string",
+      "description": "The comment"
+     }
+    },
+    "required": [
+     "id",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_create",
+   "description": "Create an issue under a parent (a goal or an issue in your tree), assigned to an agent, instead of doing another agent's job yourself.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "A short title"
+     },
+     "description": {
+      "type": "string",
+      "description": "What is to be done and how it is verified (markdown)"
+     },
+     "parent": {
+      "type": "string",
+      "description": "The parent issue or goal id"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "An agent name, or @username"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low"
+      ],
+      "description": "The priority (default medium)"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "goal",
+       "issue"
+      ],
+      "description": "goal (no parent needed) or issue"
+     }
+    },
+    "required": [
+     "title",
+     "parent"
+    ]
+   }
+  },
+  {
+   "name": "company_approval",
+   "description": "Ask the board (a person) to decide something: a strategy, a budget override, or any decision; say what you recommend and the risks. You are woken when it is decided.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "hire_agent",
+       "strategy",
+       "budget_override",
+       "board_approval"
+      ],
+      "description": "The kind of approval (default board_approval)"
+     },
+     "title": {
+      "type": "string",
+      "description": "One line"
+     },
+     "summary": {
+      "type": "string",
+      "description": "The question and the context (markdown)"
+     },
+     "recommended": {
+      "type": "string",
+      "description": "What you recommend"
+     },
+     "risks": {
+      "type": "string",
+      "description": "The risks"
+     },
+     "issues": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The issue ids it is about"
+     }
+    },
+    "required": [
+     "title",
+     "summary"
+    ]
+   }
+  },
+  {
+   "name": "company_hire",
+   "description": "Propose a new agent (name, title, role, who it reports to, its monthly budget): the board must approve the hire before it works.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "A slug: a-z, 0-9 and -"
+     },
+     "title": {
+      "type": "string",
+      "description": "The job title"
+     },
+     "role": {
+      "type": "string",
+      "description": "The job description (markdown)"
+     },
+     "reportsTo": {
+      "type": "string",
+      "description": "Its boss (default: you)"
+     },
+     "monthlyUsd": {
+      "type": "number",
+      "description": "Its monthly budget in USD"
+     },
+     "runtime": {
+      "type": "object",
+      "description": "provider, model, profile, permissionMode, tools, toolProfile, skills, timeoutSec, prices"
+     }
+    },
+    "required": [
+     "name",
+     "title",
+     "role"
+    ]
+   }
+  },
+  {
+   "name": "company_costs",
+   "description": "This month's spend: total, by agent, by model, and every budget's state (open, healthy, warning, hard_stop).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "month": {
+      "type": "string",
+      "description": "YYYY-MM (default: this month)"
+     }
+    },
+    "required": []
+   }
   }
  ]
 }

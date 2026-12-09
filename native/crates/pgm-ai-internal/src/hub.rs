@@ -56,6 +56,9 @@ pub trait AiHub: Send + Sync {
     fn notes_tool(&self, name: &str, args: &Value, actor: &str) -> Value;
     /// A team (chat) tool for this account.
     fn team_tool(&self, name: &str, args: &Value, a: &Account) -> Value;
+    /// A `company_*` tool of this account's run (T-461 phases 5–6): the hub mounts the company library on the run's worktree
+    /// and names the caller (the agent whose session it is, else the person). `{ ok, result }` / `{ ok: false, error }`.
+    fn company_tool(&self, _caller: &crate::work::Caller, _a: &Account, _name: &str, _args: &Value) -> Value { serde_json::json!({ "ok": false, "error": "The company tools are not available on this hub." }) }
     /// A rules tool (T-396: `rules_list` / `rules_read` / `rules_propose`) of this account's run in `session`, working
     /// in `project`. `{ ok, result }` / `{ ok: false, error }`; a program without the rules says so.
     fn rules_tool(&self, _name: &str, _args: &Value, _a: &Account, _session: &str, _project: &str) -> Value { serde_json::json!({ "ok": false, "error": "The rules are not available on this hub." }) }

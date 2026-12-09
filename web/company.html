@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Company</title>
+<!-- PGM Company, standalone (T-461 phases 5–6): the same screen as VibeRoller's Company tile, over any folder through
+     `jcodepgm company serve <folder>` (the service at /api/company/, the storyboard's at /api/, no hub). Every asset path is
+     relative: this file is embedded by the serve command as it is. The theme tokens below are the page's own (VibeRoller's
+     default dark theme, and a light one when the system asks for it); polish.css derives the rest from them. -->
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
+    --accent: #7c9cff; --me: #23304f; --me-text: var(--text); --on-accent: #0b0d12; --bad: #ff6b6b; --good: #4fd18b; --warn: #e6a14f;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f7f7f9; --panel: #ffffff; --line: #dfe3ea; --text: #1d2130; --muted: #6b7384; --accent: #3b63d8; --on-accent: #ffffff; --bad: #c62828; --good: #1e8449; --warn: #b8740f; color-scheme: light; }
+  }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { flex: 1; min-height: 0; display: flex; }
+  .ic { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.15em; }
+  #offline { position: fixed; inset: auto 12px 12px auto; padding: 8px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  #offline[hidden] { display: none; }
+</style>
+<link rel="stylesheet" href="polish.css">
+<link rel="stylesheet" href="company.css">
+</head>
+<body>
+<!-- the icons the screen uses (the same symbols as VibeRoller's sprite) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9.2 4v16M14.8 4v16M5.6 7.5h1.6M11.2 7.5h1.6M11.2 10.5h1.6M16.8 7.5h1.6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.5H15"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M15.5 14.5a4.5 4.5 0 0 1 5 4.5"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M4 6.5l1.6 1.6L8.5 5M4 12.5l1.6 1.6 2.9-3.1M4 18.5l1.6 1.6 2.9-3.1M11.5 6.5h8.5M11.5 12.5h8.5M11.5 18.5h6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.8l4.4 4.2L19 7.2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19.5h16M7 16V10M12 16V5.5M17 16v-4"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M17 3.5l3 3-3 3"/><path d="M4 11.5v-2a3 3 0 0 1 3-3h13M7 20.5l-3-3 3-3"/><path d="M20 12.5v2a3 3 0 0 1-3 3H4"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5z"/><path d="M14 6.8l3.2 3.2M4.5 19.5h15"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7M10 10.5v6M14 10.5v6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5L3.5 10.6l6.6 3.3 3.3 6.6z"/><path d="M10.1 13.9l4.2-4.2"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 20.5V4.5h11l-2 4 2 4H6"/></symbol>
+</svg>
+<div id="app"></div>
+<div id="offline" hidden role="status"></div>
+<script src="company-ui.js"></script>
+<script>
+// no hub here: the service sits at api/company/ next to this page; who you are comes from GET api/me, else "you"
+(async () => {
+  const token = new URLSearchParams(location.search).get('token') || '';
+  let by = 'you';
+  try { const r = await fetch('api/me', { headers: token ? { Authorization: 'Bearer ' + token } : {} }); if (r.ok) { const j = await r.json(); by = j.who || j.username || j.name || by; } } catch { /* no /api/me: "you" */ }
+  const co = COMPANY.mount(document.getElementById('app'), { base: 'api/company/', token, by, openBoard: (b) => { location.href = 'storyboard.html?board=' + encodeURIComponent(b || 'company') + (token ? '&token=' + encodeURIComponent(token) : ''); } });
+  const view = new URLSearchParams(location.search).get('view'); if (view) co.show(view);
+  try { await co.client.raw('GET', 'company'); } catch (e) { const o = document.getElementById('offline'); o.textContent = 'The company service is not answering: ' + e.message; o.hidden = false; }
+})();
+</script>
+</body>
+</html>

@@ -4227,6 +4227,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pgm-company-internal"
+version = "0.1.0"
+dependencies = [
+ "pgm-context-internal",
+ "pgm-core-internal",
+ "pgm-storyboard-internal",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pgm-context-internal"
 version = "0.1.0"
 dependencies = [
@@ -7316,6 +7327,7 @@ dependencies = [
  "libc",
  "pgm-ai-internal",
  "pgm-collab-internal",
+ "pgm-company-internal",
  "pgm-core-internal",
  "pgm-dist-internal",
  "pgm-hcom-internal",

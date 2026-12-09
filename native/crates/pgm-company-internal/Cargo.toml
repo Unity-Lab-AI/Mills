@@ -1,0 +1,18 @@
+[package]
+name = "pgm-company-internal"
+description = "PGM_Company_Internal (PsyGraphMediaCompanyInternal): a Paperclip-style company of agents over a project folder (T-461 phases 5-6): the files under .company/ (company, agents, issues, approvals, routines, costs, activity, runs), the rules of who may do what, every route behind one HTTP-agnostic service, the scheduler (wakes coalesced per agent, timers, routines, budgets), the heartbeat prompt, the company_* tool set, the storyboard sync and the export / import package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+pgm-context-internal = { path = "../pgm-context-internal" }
+pgm-core-internal = { path = "../pgm-core-internal" }
+pgm-storyboard-internal = { path = "../pgm-storyboard-internal" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }

@@ -2,8 +2,9 @@
 // files) opening even on a slow connection. Network first, cache as the fallback, and NEVER anything
 // that is not this site's own static file: hub answers (/api, /v1, the tunnel address) always go to the
 // network untouched, so nothing stale or private is ever served from a cache.
+
 const SHELL = 'viberoller-shell-v5';
-const OWN = ['index.html', 'deskunity.js', 'polish.css', 'storyboard.css', 'md.js', 'attach.js', 'library.js', 'localai.js', 'hyperwork.js', 'board.js', 'menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'calls.js', 'coview.js', 'presence.js', 'siteadmin.js', 'aiadmin.js', 'machines.js', 'editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js', 'editor/kinds-storyboard.js', 'storyboard-ui.js', 'storyboard.html', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'docs.js', 'rules.js', 'mcp.js', 'app.js', 'manifest.webmanifest', 'icons/mills.svg', 'icons/mills-maskable.svg'];
+const OWN = ['index.html', 'deskunity.js', 'polish.css', 'storyboard.css', 'md.js', 'attach.js', 'library.js', 'localai.js', 'hyperwork.js', 'board.js', 'menu.js', 'sessions.js', 'queue.js', 'apisetup.js', 'tools.js', 'agents.js', 'calls.js', 'coview.js', 'presence.js', 'siteadmin.js', 'aiadmin.js', 'machines.js', 'editor/core.js', 'editor/view.js', 'editor/kinds-workflow.js', 'editor/kinds-boxes.js', 'editor/workflows-ui.js', 'editor/kinds-storyboard.js', 'storyboard-ui.js', 'storyboard.html', 'company-ui.js', 'company.css', 'company.html', 'guilds.js', 'guild-settings.js', 'profile.js', 'notes.js', 'docs.js', 'rules.js', 'mcp.js', 'app.js', 'manifest.webmanifest', 'icons/mills.svg', 'icons/mills-maskable.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(SHELL).then((c) => c.addAll(OWN.map((f) => new URL(f, self.registration.scope).href)).catch(() => {}))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== SHELL).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', (e) => {

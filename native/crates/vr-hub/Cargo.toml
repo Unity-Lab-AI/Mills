@@ -45,6 +45,7 @@ pgm-sandbox-internal = { path = "../pgm-sandbox-internal" }
 pgm-sync-internal = { path = "../pgm-sync-internal" }
 pgm-workflow-engine-internal = { path = "../pgm-workflow-engine-internal" }
 pgm-storyboard-internal = { path = "../pgm-storyboard-internal" }
+pgm-company-internal = { path = "../pgm-company-internal" }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

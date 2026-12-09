@@ -542,8 +542,8 @@ async function r901() {
   const index = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'index.html'), 'utf8');
   t('index.html has the Storyboard tile next to Work, the screen with its project picker, New project and Open in Work, and routes to it (showScreen, SCREENS, presence, sign-out, #storyboard/<project>/<board>)',
     /id="goStory" class="tile"/.test(index) && index.indexOf('id="goStory"') > index.indexOf('id="goWork"') && index.indexOf('id="goStory"') < index.indexOf('id="goChat"') && /<div id="storyboard" class="screen" hidden>/.test(index) && /id="sbProject"/.test(index) && /id="sbNewProject"/.test(index) && /id="sbOpenWork"/.test(index) && /id="sbScreenBody"/.test(index)
-    && /\$\('goStory'\)\.onclick = \(\) => showScreen\('storyboard'\)/.test(index) && /const SCREENS = \[[^\]]*'storyboard'\]/.test(index) && /if \(name === 'storyboard'\) STORYSCREEN\.show\(\)/.test(index) && /storyboard: 'goStory'/.test(index) && /#\\\/\?storyboard\\b/.test(index)
-    && (index.match(/'workflows', 'storyboard'\]/g) || []).length >= 3);
+    && /\$\('goStory'\)\.onclick = \(\) => showScreen\('storyboard'\)/.test(index) && /const SCREENS = \[[^\]]*'storyboard'(?:, 'company')?\]/.test(index) && /if \(name === 'storyboard'\) STORYSCREEN\.show\(\)/.test(index) && /storyboard: 'goStory'/.test(index) && /#\\\/\?storyboard\\b/.test(index)
+    && (index.match(/'workflows', 'storyboard'(?:, 'company')?\]/g) || []).length >= 3);
   const screenJs = index.slice(index.indexOf('const STORYSCREEN = '), index.indexOf('})();', index.indexOf('const STORYSCREEN = ')));
   t('the screen asks the hub by project (?project=), remembers the project, makes the first board "ideas" of a project that has none, makes a project through /api/projects/create, and opens Work on the project (the first session switched when idle, a new one when busy)',
     /'project=' \+ encodeURIComponent\(project\)/.test(screenJs) && /localStorage\.setItem\(KEY\(\), project\)/.test(screenJs) && /newBoard\('ideas', 'Ideas'\)/.test(screenJs) && /\/api\/projects\/create/.test(screenJs) && /\/api\/workspace\?session=/.test(screenJs) && /startSession\(\{ project \}\)/.test(screenJs) && /togglePane\('story'\)/.test(screenJs));
@@ -571,13 +571,117 @@ function r894() {
   return out;
 }
 
+// ---------------------------------------------------------------- PGM Company (T-461 phases 5–6, R907): the Company screen on a stub service
+const CO_UI = path.join(__dirname, '..', '..', 'web', 'company-ui.js');
+async function r907() {
+  const out = []; const t = (name, ok, more) => out.push([name, !!ok, more]);
+  fakeDom();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < (ms || 3000)) await sleep(5); return f(); };
+  const posts = []; let company = null;
+  const agents = [], issues = [], approvals = [], runs = [], routines = [];
+  const reply = (status, data) => ({ status, ok: status < 300, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+  const api = async (p, o) => {
+    o = o || {}; const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined, rel = p.replace('/api/company/', '');
+    if (method === 'POST') posts.push([rel, body]);
+    if (rel === 'company' && method === 'GET') return company ? reply(200, company) : reply(404, { error: 'No company in this folder yet.' });
+    if (rel === 'company' && method === 'POST') { company = { schema: 1, name: body.name, goal: body.goal, prefix: body.prefix || 'ACME', status: 'active', budget: { monthlyUsd: body.monthlyUsd }, requireApprovalForHires: true }; return reply(200, company); }
+    if (rel === 'agent' && method === 'POST') { const a = Object.assign({ status: body.reportsTo ? 'pending_approval' : 'active', heartbeat: body.heartbeat, runtime: body.runtime }, body); agents.push(a); if (body.reportsTo) approvals.push({ id: 'a1', type: 'hire_agent', status: 'pending', requestedBy: 'sam', title: 'Hire ' + body.name, payload: { agent: a }, createdAt: 1 }); return reply(200, { agent: a, approval: body.reportsTo ? 'a1' : undefined }); }
+    if (rel === 'agent/wake') { posts.push(['wake', body]); return reply(200, { queued: true }); }
+    if (rel === 'agents') return reply(200, { agents });
+    if (rel === 'issue' && method === 'POST') { const i = Object.assign({ id: 'ACME-' + (issues.length + 1), status: body.kind === 'goal' ? 'todo' : 'todo', comments: [], blockedBy: [], labels: [] }, body); issues.push(i); return reply(200, { issue: i }); }
+    if (rel === 'issue/update') { const i = issues.find((x) => x.id === body.id); Object.assign(i, body); return reply(200, { issue: i }); }
+    if (rel === 'issue/comment') { const i = issues.find((x) => x.id === body.id); i.comments.push({ at: 5, by: 'sam', text: body.text }); return reply(200, { issue: i }); }
+    if (rel.startsWith('issues')) return reply(200, { issues });
+    if (rel.startsWith('approvals')) return reply(200, { approvals });
+    if (rel === 'approval/decide') { const a = approvals.find((x) => x.id === body.id); a.status = body.decision === 'approve' ? 'approved' : 'rejected'; a.decisionNote = body.note; if (a.status === 'approved') agents.find((x) => x.name === a.payload.agent.name).status = 'active'; return reply(200, { approval: a }); }
+    if (rel.startsWith('runs')) return reply(200, { runs });
+    if (rel.startsWith('run?id=')) return reply(200, { id: 'r1', log: [JSON.stringify({ type: 'text_delta', text: 'Working on ACME-2' }), JSON.stringify({ type: 'done', cost_usd: 0.12 })] });
+    if (rel.startsWith('costs')) return reply(200, { month: '2026-12', totalUsd: 0.12, unpricedRuns: 0, byAgent: { ceo: { usd: 0.12, runs: 1, usage: { input: 10, output: 5 } } }, byModel: {}, budgets: [{ scope: 'company', limitUsd: 50, spentUsd: 0.12, ratio: 0.0024, state: 'healthy' }, { scope: 'agent:ceo', limitUsd: 20, spentUsd: 17, ratio: 0.85, state: 'warning' }] });
+    if (rel === 'routines') return reply(200, { routines });
+    if (rel === 'routine' && method === 'POST') { routines.push(Object.assign({ id: 'rt1', enabled: true }, body)); return reply(200, { routine: routines[0] }); }
+    if (rel.startsWith('activity')) return reply(200, { activity: [{ at: 1, actor: 'sam', action: 'company.create', entity: 'company', id: 'Acme' }] });
+    if (rel === 'hub' && method === 'GET') return reply(200, { on: false });
+    if (rel === 'hub' && method === 'POST') return reply(200, { on: body.on });
+    if (rel === 'tick') return reply(200, { started: [{ run: 'r1', agent: 'ceo' }] });
+    if (rel === 'board/sync') return reply(200, { name: 'company', etag: 'e', cards: issues.length });
+    return reply(404, { error: 'no such route ' + rel });
+  };
+  const ctx = { console, document: global.document, setTimeout, clearTimeout, setImmediate, Promise, JSON, Math, Date, Array, Object, String, Number, Set, Map, Error, isFinite, encodeURIComponent, confirm: () => true, fetch: api, navigator: {} };
+  vm.createContext(ctx); ctx.window = ctx; ctx.self = ctx;
+  vm.runInContext(fs.readFileSync(CO_UI, 'utf8'), ctx);
+  const host = new N('div'), inst = ctx.COMPANY.mount(host, { base: '/api/company/', api, by: 'sam', hub: true, refreshMs: 0, aiChoices: () => [{ value: '|opus', label: 'Claude · Opus' }, { value: 'p1|m1', label: 'OpenRouter · m1' }] });
+  const text = () => host.textContent, click = (n) => (n.listeners.click || [])[0]({ stopPropagation() {}, target: n }), buttons = (label) => host.find((n) => n.tag === 'button' && n.textContent.trim() === label), byLabel = (l) => { const dlg = host.find((n) => n.className === 'co-dialog')[0]; return (dlg || host).find((n) => n.attrs['aria-label'] === l)[0]; };
+  await until(() => /No company in this project yet/.test(text()));
+  t('with no company the screen explains what one is and offers to make it (name, goal, prefix, budget)', !!byLabel('Company name') && !!byLabel('Company goal') && buttons('Make the company').length === 1, text().slice(0, 120));
+  byLabel('Company name').value = 'Acme'; byLabel('Company goal').value = 'Sell paperclips'; byLabel('Monthly budget in USD').value = '50'; await click(buttons('Make the company')[0]);
+  await until(() => inst.state.company && inst.state.view === 'org' && /Hire an agent/.test(text()));
+  const made = posts.find((p) => p[0] === 'company');
+  t('Make the company posts name, goal and budget and lands on Org with a hint to hire the CEO first', made && made[1].name === 'Acme' && made[1].monthlyUsd === 50 && /Hire the CEO first/.test(text()), JSON.stringify(made));
+  await click(buttons('Hire an agent')[0]); await until(() => !!byLabel('Agent name'));
+  byLabel('Agent name').value = 'ceo'; byLabel('Title').value = 'CEO'; byLabel('Role').value = 'Runs the company.'; byLabel('Monthly budget in USD').value = '20'; byLabel('Which AI runs this agent').value = 'p1|m1'; await click(buttons('OK')[0]);
+  await until(() => agents.length === 1 && /reports to the board/.test(text()));
+  const hire = posts.find((p) => p[0] === 'agent');
+  t('the hire form posts name, title, role, budget and the AI choice as runtime provider / model; the org chart shows the agent reporting to the board with Wake, Pause, Edit, Terminate', hire && hire[1].name === 'ceo' && hire[1].runtime.provider === 'p1' && hire[1].runtime.model === 'm1' && hire[1].budget.monthlyUsd === 20 && hire[1].heartbeat.enabled === false && buttons('Wake').length === 1 && buttons('Pause').length === 1 && buttons('Terminate').length === 1, JSON.stringify(hire && hire[1]).slice(0, 200));
+  await click(buttons('Hire an agent')[0]); await until(() => !!byLabel('Agent name'));
+  byLabel('Agent name').value = 'cto'; byLabel('Title').value = 'CTO'; byLabel('Reports to').value = 'ceo'; await click(buttons('OK')[0]);
+  await until(() => agents.length === 2 && buttons('Decide').length === 1);
+  t('a hire under another agent is pending approval: the card says so and Decide leads to Approvals, whose tab counts it', agents[1].status === 'pending_approval' && host.find((n) => n.className === 'co-count' && n.textContent === '1').length === 1, text().slice(-200));
+  inst.show('approvals'); await until(() => /1 waiting for you/.test(text()));
+  t('Approvals shows the hire with its agent and role and the three decisions', /hire agent/.test(text()) && /cto · CTO/.test(text()) && buttons('Approve').length === 1 && buttons('Reject').length === 1 && buttons('Ask for a revision').length === 1, text().slice(0, 300));
+  byLabel('Decision note').value = 'welcome'; await click(buttons('Approve')[0]); await until(() => agents[1].status === 'active');
+  const dec = posts.find((p) => p[0] === 'approval/decide');
+  t('Approve posts the decision with the note and the agent becomes active', dec && dec[1].decision === 'approve' && dec[1].note === 'welcome' && /Nothing waits for you/.test(text()), JSON.stringify(dec));
+  inst.show('issues'); await until(() => buttons('New goal').length === 1);
+  await click(buttons('New goal')[0]); await until(() => !!byLabel('Title')); byLabel('Title').value = 'A million paperclips'; await click(buttons('OK')[0]); await until(() => issues.length === 1);
+  await click(buttons('New issue')[0]); await until(() => !!byLabel('Title')); byLabel('Title').value = 'Write the plan'; byLabel('Description').value = 'A plan.'; byLabel('Parent').value = 'ACME-1'; byLabel('Assignee').value = 'ceo'; await click(buttons('OK')[0]);
+  await until(() => issues.length === 2 && inst.state.open === 'ACME-2' && /Comments/.test(text()));
+  const mk = posts.filter((p) => p[0] === 'issue');
+  t('New goal makes a root goal; New issue posts title, description, parent, assignee and priority, and opens the issue drawer with its ancestry (the goal as a crumb)', mk.length === 2 && mk[0][1].kind === 'goal' && mk[1][1].parent === 'ACME-1' && mk[1][1].assignee === 'ceo' && host.find((n) => n.className === 'co-crumb' && n.textContent === 'A million paperclips').length === 1, JSON.stringify(mk[1] && mk[1][1]));
+  const col = host.find((n) => n.className && n.className.includes('co-col st-todo'))[0];
+  t('the columns are by status and the issue sits in To do with its id', !!col && col.find((n) => n.attrs['data-id'] === 'ACME-2').length === 1 && host.find((n) => n.className && n.className.includes('co-col st-cancelled')).length === 0);
+  const ta = byLabel('Comment on ACME-2'); ta.value = 'go ahead'; ta.onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} }); await until(() => issues[1].comments.length === 1 && /go ahead/.test(text()));
+  byLabel('Status').value = 'in_progress'; await byLabel('Status').onchange(); await until(() => issues[1].status === 'in_progress');
+  t('a comment is posted from the drawer (Enter) and shown; changing the status posts issue/update', posts.some((p) => p[0] === 'issue/comment' && p[1].text === 'go ahead') && posts.some((p) => p[0] === 'issue/update' && p[1].status === 'in_progress'));
+  await click(buttons('Wake ceo')[0]); await until(() => posts.some((p) => p[0] === 'wake' && p[1].name === 'ceo'));
+  t('Wake <agent> in the drawer queues an on-demand heartbeat for the assignee', posts.some((p) => p[0] === 'wake' && p[1].name === 'ceo' && /ACME-2/.test(p[1].note || '')));
+  runs.push({ id: 'r1', agent: 'ceo', issue: 'ACME-2', reason: 'assigned', reasons: ['assigned', 'commented'], status: 'succeeded', startedAt: 1, finishedAt: 60000, usd: 0.12, usage: { input: 10, output: 5 }, text: 'Did the plan.' });
+  inst.show('runs'); await inst.refresh(); await until(() => /assigned work, a comment/.test(text()));
+  const row = host.find((n) => n.className && n.className.includes('co-run '))[0]; await click(row); await until(() => /Working on ACME-2/.test(text()));
+  t('Runs lists each heartbeat with its agent, issue, why it woke, status, time and cost; opening one shows its answer and its log read from the service (text and the done line)', /Did the plan\./.test(text()) && /\$0\.12/.test(text()) && /— done · \$0\.12/.test(text()), text().slice(-200));
+  inst.show('costs'); await until(() => /Budgets/.test(text()));
+  const bars = host.find((n) => n.className && n.className.startsWith('co-budget'));
+  t('Costs shows the month total, every budget with its state (the agent over 80 % is a warning) and the spend by agent', bars.length === 2 && bars.some((b) => b.className.includes('st-warning')) && /\$17 \/ \$20 · over 80 %/.test(text()) && /ceo/.test(text()), bars.map((b) => b.className).join(' | '));
+  inst.show('routines'); await until(() => buttons('New routine').length === 1);
+  await click(buttons('New routine')[0]); await until(() => !!byLabel('Routine title')); byLabel('Routine title').value = 'Standup'; byLabel('Instructions').value = 'Summarise.'; byLabel('Agent').value = 'ceo'; byLabel('Schedule kind').value = 'every'; byLabel('Every N').value = '2'; byLabel('Unit').value = 'hours'; await click(buttons('OK')[0]);
+  await until(() => routines.length === 1 && /every 2 hours/.test(text()));
+  const rt = posts.find((p) => p[0] === 'routine');
+  t('New routine posts its title, instructions, agent, schedule (every N unit) and concurrency, and the list shows it with Run now and Pause', rt && rt[1].schedule.every.n === 2 && rt[1].schedule.every.unit === 'hours' && rt[1].concurrency === 'coalesce' && buttons('Run now').length === 1 && buttons('Pause').length === 1, JSON.stringify(rt && rt[1]));
+  inst.show('overview'); await until(() => /Run heartbeats on this hub/.test(text()));
+  const sw = host.find((n) => n.tag === 'input' && n.attrs.type === 'checkbox')[0]; sw.checked = true; await (sw.listeners.change || [])[0]({ target: sw }); await until(() => posts.some((p) => p[0] === 'hub'));
+  await click(buttons('Tick')[0]); await until(() => /Started 1 heartbeat: ceo/.test(text()));
+  t('Overview has the hub switch (POST hub { on }), Tick runs one scheduler step and says who started, and the stats count agents, issues by status and approvals', posts.some((p) => p[0] === 'hub' && p[1].on === true) && /agents active/.test(text()) && /approvals waiting/.test(text()), text().slice(0, 200));
+  inst.destroy(); delete global.document;
+  // index.html: the screen and its wiring
+  const index = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'index.html'), 'utf8');
+  t('index.html has the Company tile after Storyboard with its badge, the screen with its project picker, Storyboard and Open in Work, and routes to it (showScreen, SCREENS, presence, sign-out, #company/<project>/<view>, the badge at sign-in)',
+    /id="goCompany" class="tile"/.test(index) && index.indexOf('id="goCompany"') > index.indexOf('id="goStory"') && index.indexOf('id="goCompany"') < index.indexOf('id="goChat"') && /id="companyBadge"/.test(index) && /<div id="company" class="screen" hidden>/.test(index) && /id="coProject"/.test(index) && /id="coOpenStory"/.test(index) && /id="coOpenWork"/.test(index) && /id="coScreenBody"/.test(index)
+    && /\$\('goCompany'\)\.onclick = \(\) => showScreen\('company'\)/.test(index) && /const SCREENS = \[[^\]]*'company'\]/.test(index) && /if \(name === 'company'\) COMPANYSCREEN\.show\(\)/.test(index) && /company: 'goCompany'/.test(index) && /#\\\/\?company\\b/.test(index) && /COMPANYSCREEN\.startBadge\(\)/.test(index)
+    && (index.match(/'storyboard', 'company'\]/g) || []).length >= 3 && /<script src="company-ui\.js"><\/script>/.test(index) && /href="company\.css"/.test(index));
+  const screenJs = index.slice(index.indexOf('const COMPANYSCREEN = '), index.indexOf('})();', index.indexOf('const COMPANYSCREEN = ')));
+  t('the screen asks the hub by project (?project=), remembers the project, mounts company-ui with Work\'s AI choices and the hub switch, opens the company board on the Storyboard screen, and the service worker caches the new files',
+    /'project=' \+ encodeURIComponent\(project\)/.test(screenJs) && /localStorage\.setItem\(KEY\(\), project\)/.test(screenJs) && /COMPANY\.mount\(\$\('coScreenBody'\)/.test(screenJs) && /aiChoices: storyAiChoices, hub: true/.test(screenJs) && /STORYSCREEN\.open\(project, b \|\| 'company'\)/.test(screenJs)
+    && /'company-ui\.js', 'company\.css', 'company\.html'/.test(fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'sw.js'), 'utf8')) && fs.existsSync(path.join(__dirname, '..', '..', 'web', 'company.html')));
+  return out;
+}
+
 // run(ids): the groups named (the editor foundation's R447 to R452 when none are named)
 async function run(ids) {
   const want = new Set(ids || ['R447', 'R448', 'R449', 'R450', 'R451', 'R452']), res = {};
   let uiRowsDone = []; if (want.has('R451')) { try { uiRowsDone = await uiRows(); } catch (e) { uiRowsDone = [['the Workflows screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; } }
   let sbUi = []; if (want.has('R893')) { try { sbUi = await r893(); } catch (e) { sbUi = [['the Storyboard screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
   let sbChat = []; if (want.has('R901')) { try { sbChat = await r901(); } catch (e) { sbChat = [['the Storyboard screen (chat, files, tasks) threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
-  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452, R890: r890, R891: r891, R892: r892, R893: () => sbUi, R894: r894, R901: () => sbChat };
+  let coUi = []; if (want.has('R907')) { try { coUi = await r907(); } catch (e) { coUi = [['the Company screen threw: ' + e.message, false, String(e.stack).split('\n').slice(0, 4).join(' ')]]; delete global.document; } }
+  const groups = { R447: r447, R448: r448, R449: () => r449().concat(viewRows().filter((r) => /panel|valid value/.test(r[0]) || !r[1])), R450: () => r450().concat(viewRows().filter((r) => /breadcrumb|mounts|side panel/.test(r[0]) || !r[1])), R451: () => r451().concat(uiRowsDone), R452: r452, R890: r890, R891: r891, R892: r892, R893: () => sbUi, R894: r894, R901: () => sbChat, R907: () => coUi };
   for (const id of Object.keys(groups)) {
     if (!want.has(id)) continue;
     let rows; try { rows = groups[id](); } catch (e) { rows = [['threw: ' + e.message, false, e.stack.split('\n').slice(0, 3).join(' ')]]; }
@@ -588,4 +692,4 @@ async function run(ids) {
 }
 
 module.exports = { run };
-if (require.main === module) { const ids = process.argv.slice(2).filter((a) => /^R\d+$/.test(a)); run(ids.length ? ids : ['R447', 'R448', 'R449', 'R450', 'R451', 'R452', 'R890', 'R891', 'R892', 'R893', 'R894', 'R901']).then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); }); }
+if (require.main === module) { const ids = process.argv.slice(2).filter((a) => /^R\d+$/.test(a)); run(ids.length ? ids : ['R447', 'R448', 'R449', 'R450', 'R451', 'R452', 'R890', 'R891', 'R892', 'R893', 'R894', 'R901', 'R907']).then((r) => { for (const id of Object.keys(r)) console.log(id, r[id].ok ? 'PASS' : 'FAIL', r[id].detail); process.exit(Object.values(r).every((x) => x.ok) ? 0 : 1); }); }

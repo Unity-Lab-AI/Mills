@@ -335,6 +335,33 @@ process.stdin.on('end', async () => {
     const list = await tool('storyboard_list', {});
     out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'SB:' + JSON.stringify({ add: add.ok ? add.result : { error: add.error }, outline: read.ok ? read.result.text : 'ERR ' + read.error, accepted: acc.ok === true, acceptError: acc.error, boards: list.ok ? list.result.boards.map((b) => b.name) : list.error, model }) }] } });
   }
+  // PGM Company (T-461 phases 5–6, R904): "COMPANY <issue id>" in a person's Work run: the run reads the company as the person
+  // (company_me says who), reads the issue and comments on it; the answer prints "CO:" + what it saw
+  const com = /COMPANY ([A-Z0-9]+-\d+)/.exec(input);
+  if (com) {
+    const tool = relayTool();
+    const me = await tool('company_me', {}), issue = await tool('company_issue', { id: com[1] });
+    const c = await tool('company_comment', { id: com[1], text: 'seen from a Work run' });
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'CO:' + JSON.stringify({ me: me.ok ? me.result : { error: me.error }, issue: issue.ok ? { id: issue.result.issue ? issue.result.issue.id : issue.result.id, ancestors: (issue.result.ancestors || []).map((a) => a.id) } : { error: issue.error }, commented: c.ok === true, commentError: c.error }) }] } });
+  }
+  // A company heartbeat (T-461 phases 5–6, R905): the hub runs an agent's Work session with the library's heartbeat prompt
+  // ("You are <agent>, <title> at <company>, a company of agents working in this folder." … "Why you are awake" … the
+  // contract). The fake does what the contract says for its first issue: company_me (the hub names it as the agent), checks the
+  // issue out, comments, marks it done with a comment; the answer prints "HB:" + what it saw, and the result carries a cost.
+  if (/^You are .+, a company of agents working in this folder\./m.test(input) && /Why you are awake/.test(input)) {
+    const tool = relayTool();
+    const id = (input.match(/^- ([A-Z0-9]+-\d+) \[/m) || [])[1] || '';
+    const me = await tool('company_me', {});
+    const co = id ? await tool('company_checkout', { id }) : { ok: false, error: 'no issue in the prompt' };
+    const cm = id ? await tool('company_comment', { id, text: 'heartbeat: working on it' }) : { ok: false };
+    const up = id && co.ok ? await tool('company_update', { id, status: 'done', comment: 'heartbeat: done and verified' }) : { ok: false, error: co.error };
+    // a hire by an agent waits for the board (R905): the fake asks for a developer under itself
+    const myName = me.ok ? ((me.result.agent && me.result.agent.name) || me.result.name || (me.result.who || '').replace(/^agent:/, '')) : '';
+    const hire = await tool('company_hire', { name: 'dev', title: 'Developer', role: 'Builds what the plan says.', reportsTo: myName, monthlyUsd: 10 });
+    out({ type: 'assistant', session_id: session, message: { model, usage: { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'text', text: 'HB:' + JSON.stringify({ me: me.ok ? me.result : { error: me.error }, id, checkedOut: co.ok === true, checkoutError: co.error, commented: cm.ok === true, done: up.ok === true, updateError: up.error, hired: hire.ok === true, hireError: hire.error }) }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: session, uuid: crypto.randomUUID(), result: 'heartbeat done', total_cost_usd: 0.05, usage: { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+    return;
+  }
   // "NOTIFYTOOL [[name, args], ...] END" (T-264): calls those team tools in order through the team MCP relay and prints
   // "NOTIFY:" + the list of their answers (R250 to R254).
   if (input.includes('NOTIFYTOOL')) {
