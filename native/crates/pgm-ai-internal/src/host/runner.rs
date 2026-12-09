@@ -225,6 +225,8 @@ impl Host {
         if let Value::Object(p) = patch { let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()); for (k, v) in p { s.insert(k, v); } s.insert("at".into(), json!(now_ms())); }
         *self.status_dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
+    /// One text field of the status as it stands ("" when it is not there).
+    pub fn status_text(&self, key: &str) -> String { self.status.lock().unwrap_or_else(|e| e.into_inner()).get(key).and_then(Value::as_str).unwrap_or("").to_string() }
     pub fn write_status_now(&self) {
         *self.status_dirty.lock().unwrap_or_else(|e| e.into_inner()) = false;
         let text = serde_json::to_string_pretty(&Value::Object(self.status.lock().unwrap_or_else(|e| e.into_inner()).clone())).unwrap_or_default();
@@ -690,21 +692,43 @@ pub async fn check_update(h: H, now: bool, exit: tokio::sync::mpsc::Sender<i32>)
     let r = do_update(&h).await;
     *h.updating.lock().unwrap_or_else(|e| e.into_inner()) = false;
     *h.update_deferred_since.lock().unwrap_or_else(|e| e.into_inner()) = 0; // looked: the next wait starts again
-    match r { Ok(true) => { h.write_status_now(); let _ = exit.send(3).await; } Ok(false) => {} Err(e) => note_update(&h, &format!("update skipped: {e}")) }
+    match r {
+        Ok(Looked::Updated) => { h.set_status(json!({ "updateBlocked": "" })); h.write_status_now(); let _ = exit.send(3).await; }
+        // the hub has nothing for the target this copy was built for: it can never update here. Said in the status (the
+        // control app shows it), and as the last update's result once and whenever its owner asks (their wait ends)
+        Ok(Looked::NoBuild(why)) => { let first = h.status_text("updateBlocked") != why; h.set_status(json!({ "updateBlocked": why })); if now || first { note_update(&h, &why); } }
+        // nothing to take: an answer for the person who asked; an automatic look says nothing
+        Ok(Looked::Nothing { why, release }) => { if release { h.set_status(json!({ "updateBlocked": "" })); } if now && !why.is_empty() { note_update(&h, &why); } }
+        Err(e) => note_update(&h, &format!("update skipped: {e}")),
+    }
 }
-async fn do_update(h: &H) -> Result<bool> {
+/// How a look for an update ended.
+enum Looked {
+    /// swapped in: restart on it
+    Updated,
+    /// the hub has no release for this program's target
+    NoBuild(String),
+    /// nothing taken, and why (for the person who asked); `release`: the hub does have a release for this target
+    Nothing { why: String, release: bool },
+}
+async fn do_update(h: &H) -> Result<Looked> {
+    let nothing = |why: &str, release: bool| Ok(Looked::Nothing { why: why.to_string(), release });
     let link = h.link.read().await;
-    if link.key.is_none() { return Ok(false); }
+    if link.key.is_none() { return nothing("not connected to the hub yet: it looks for an update right after it connects", false); }
     let r = link.get(&format!("/node/update/bin?app=vr-host&target={TARGET}")).timeout(Duration::from_secs(20)).send().await?;
-    if !r.status().is_success() { return Ok(false); } // an older hub hands out no binaries
+    if !r.status().is_success() { // 404: nothing built for this target (or an older hub that hands out no binaries)
+        let (blocked, why) = pgm_dist_internal::update::no_release("vr-host", TARGET, r.status().as_u16());
+        return if blocked { Ok(Looked::NoBuild(why)) } else { nothing(&why, false) };
+    }
     let signed: pgm_dist_internal::update::Signed = r.json().await?;
     let m = pgm_dist_internal::update::verify(&signed, Some(link.token()))?;
+    let v = if m.version.is_empty() { m.commit.chars().take(7).collect::<String>() } else { m.version.clone() };
     let bad = std::fs::read_to_string(h.folder.bad()).unwrap_or_default();
-    if !bad.trim().is_empty() && (bad.trim() == m.commit || bad.trim() == m.version) { return Ok(false); }
+    if !bad.trim().is_empty() && (bad.trim() == m.commit || bad.trim() == m.version) { return nothing(&format!("the hub's {v} was tried here and did not reach the hub: not taken again"), true); }
     let exe = std::env::current_exe()?;
     let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let Some(f) = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == name.trim_end_matches(".exe")) else { return Ok(false) };
-    if pgm_core_internal::crypto::sha256_hex(&std::fs::read(&exe)?) == f.sha256 { return Ok(false); } // already this one
+    let Some(f) = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == name.trim_end_matches(".exe")) else { return nothing(&format!("the hub's release has no file for this program ({name})"), true) };
+    if pgm_core_internal::crypto::sha256_hex(&std::fs::read(&exe)?) == f.sha256 { return nothing(&format!("already on the hub's build ({v})"), true); } // already this one
     let d = link.get(&format!("/node/update/bin/file?app=vr-host&target={TARGET}&name={}", pgm_core_internal::text::urlencode(&f.name))).timeout(Duration::from_secs(300)).send().await?;
     if !d.status().is_success() { return Err(Error::msg(format!("the download answered {}", d.status().as_u16()))); }
     let bytes = d.bytes().await?.to_vec();
@@ -716,12 +740,12 @@ async fn do_update(h: &H) -> Result<bool> {
     let st = pgm_dist_internal::update::selftest(&stage, &["--config", &h.folder.config.display().to_string()]);
     let _ = std::fs::remove_file(&stage);
     st?;
-    if h.busy() { return Ok(false); } // a job came in meanwhile: next time
+    if h.busy() { return nothing("a job came in meanwhile: the update waits for the next quiet moment", true); } // next time
     pgm_dist_internal::update::swap_in(&exe, &bytes, &f.sha256)?;
     if h.folder.f("VERSION.txt").exists() && !m.version.is_empty() { let _ = std::fs::write(h.folder.f("VERSION.txt"), format!("{}\n", m.version)); } // the download's note follows the program
     let _ = std::fs::write(h.folder.trial(), json!({ "bin": true, "from": VERSION, "to": if m.version.is_empty() { m.commit.clone() } else { m.version.clone() }, "starts": 0 }).to_string());
     note_update(h, &format!("updated from the hub to {} ({}): restarting on it", m.version, f.name));
-    Ok(true)
+    Ok(Looked::Updated)
 }
 
 #[cfg(test)]
