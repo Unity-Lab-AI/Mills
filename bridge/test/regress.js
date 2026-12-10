@@ -10896,7 +10896,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
         const off = dist + '.r903-off'; let moved = false;
         try { fs.renameSync(dist, off); moved = true; } catch {}
         const rlog2 = fs.openSync(path.join(rdir, 'out.log'), 'a');
-        const rproc2 = spawn(rexe, ['run', '--config', rcfg], { cwd: rdir, stdio: ['ignore', rlog2, rlog2] });
+        // a background start (no terminal, not under systemd): the host writes ai-node.log itself. The suite may run inside a
+        // systemd service (a Work run of the hub), whose INVOCATION_ID the host takes as "systemd keeps my log": not here
+        const rEnv2 = { ...process.env }; delete rEnv2.INVOCATION_ID;
+        const rproc2 = spawn(rexe, ['run', '--config', rcfg], { cwd: rdir, stdio: ['ignore', rlog2, rlog2], env: rEnv2 });
         let rExit2 = null; rproc2.on('exit', (c) => { rExit2 = c; });
         const up3 = await hostUp();
         const asked = vh('update');
