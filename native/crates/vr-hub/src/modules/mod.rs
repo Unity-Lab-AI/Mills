@@ -34,6 +34,7 @@ pub mod machines;
 pub mod guilds;
 pub mod hyperwork;
 pub mod storyboard;
+pub mod company;
 pub mod perms;
 pub mod pgm;
 pub mod native_releases;
@@ -344,6 +345,7 @@ pub fn start_background(hub: &Arc<Hub>) {
     forever("AI hosts state push", move || { let h = h.clone(); async move { loop { h.mods.ai.dirty.notified().await; tokio::time::sleep(std::time::Duration::from_millis(50)).await; push_ai_state(&h).await; } } });
     work::start(hub);
     hyperwork::start(hub);
+    company::start(hub);
     chat::start(hub);
     unity_brain::start(hub);
     re::start(hub);
@@ -694,11 +696,13 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     if p.starts_with("/api/hyperwork/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
     // ----- PGM Storyboard (T-461): this hub's own, on the session's worktree; the JavaScript hub has none -----
     if p.starts_with("/api/storyboard/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
+    if p.starts_with("/api/company/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
     // ----- Work: runs, model / provider, project, usage, shared sessions, the conversation + queue, past sessions -----
     if let Some(u) = &user {
         if let Some(acc) = a.account(u) {
             if let Some(rest) = p.strip_prefix("/api/hyperwork/") { return hyperwork::route(hub, r, &acc, rest).await; }
             if let Some(rest) = p.strip_prefix("/api/storyboard/") { return storyboard::route(hub, r, &acc, rest).await; } // T-461: the session worktree's boards
+            if let Some(rest) = p.strip_prefix("/api/company/") { return company::route(hub, r, &acc, rest).await; } // T-461 phases 5–6: the company in the worktree
             if let Some(x) = agents::route(hub, r, &acc).await { return x; } // agent to agent (T-296): the Rust hub's only
             if let Some(x) = work::route(hub, r, &acc).await { return x; }
             if let Some(x) = openai::openrouter_async(hub, r, &acc).await { return x; } // AI Admin → Team OpenRouter's catalogue (T-381)

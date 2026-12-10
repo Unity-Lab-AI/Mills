@@ -424,19 +424,23 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             // T-460: an account outside the team starts only in a project it may open (never the hub's own, the default)
             if named && !none { let pj = st.get("project").and_then(Value::as_str).unwrap_or(""); if !w.may_open(a, pj) { return Some(answer(403, crate::work::Work::not_shared(pj))); } }
             let sid = new_sid();
+            // `home: true` (T-461 phases 5–6): a session on the person's OWN worktree of the project (work/<username>), not one of
+            // its own: a company agent's session must see the company's files where the person keeps them
+            let home = b["home"] == json!(true) && !none;
             // a named start lands in the person's own worktree of the project (or the scratch folder) at once
             let mut landed = Value::Null;
             if named {
                 let hex = sid.trim_start_matches("s-").to_string(); let u = a.username.clone();
                 let pj = st.get("project").and_then(Value::as_str).unwrap_or(pgm_collab_internal::worktree::HUB_PROJECT).to_string();
                 let wt = &w.wt;
-                let got = tokio::task::block_in_place(|| if none { wt.scratch(&u) } else { wt.ensure_session(&u, &hex, &pj) });
+                let got = tokio::task::block_in_place(|| if none { wt.scratch(&u) } else if home { wt.ensure(&u, &pj) } else { wt.ensure_session(&u, &hex, &pj) });
                 match got { Ok(wd) => { landed = json!({ "path": wd.dir.display().to_string(), "branch": wd.branch, "project": wd.project }); } Err(e) => return Some(answer(500, json!({ "error": format!("Could not prepare your worktree: {e}") }))) }
             }
             save_file(a, &sid, &json!({ "state": st, "current": {} }));
             let background = b["background"] == json!(true);
             let mut meta = meta_new(&one_line(&b["title"], 120)); meta["folder"] = folder;
             if landed.is_object() { meta["worktree"] = landed.clone(); }
+            if home { meta["tree"] = json!(HOME_TREE); }
             // the mode is chosen here and never changes (T-275): leaving planner mode means a new, normal session
             match b["mode"].as_str().unwrap_or("work") { "planner" => { meta["mode"] = json!("planner"); } "work" | "" => {} _ => return Some(answer(400, json!({ "error": "Unknown mode (work or planner)." }))) }
             with_index(a, |v| { v["sessions"][&sid] = meta; let mut order = vec![json!(sid)]; order.extend(v["order"].as_array().cloned().unwrap_or_default()); v["order"] = json!(order); if !background { v["current"] = json!(sid); } });

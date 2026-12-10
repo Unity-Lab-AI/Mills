@@ -7,6 +7,33 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.95.0 — 2026-12-09
+
+MINOR: **PGM Company** (T-461 phases 5–6; the spec: team note plans/company.md, after a look at Paperclip, Hermes Agent's
+kanban and Bernstein): a Paperclip-style company of AI agents on a project. A new library, `pgm-company-internal`
+(`native/crates`, mirrored to pgm-libs and Jcode PGM), holds the model and the files (`<project>/.company/`: the company,
+`agents/<name>.json` with its role, boss, budget, runtime and heartbeat settings, `issues/<PREFIX>-<n>.json` under goals,
+approvals, routines, `costs.jsonl`, `activity.jsonl`; runs and the wake queue are local state), the routes (one
+`handle(method, path, query, body, who)` as the storyboard's), the **scheduler** (plain code: queued wakes coalesced per
+agent, due timers and routines, the company's and each agent's budget, the CEO alone while its strategy waits), the
+**heartbeat prompt** (who the agent is, why it is awake, its issues with their goal ancestry, the contract), the checkout
+lock (atomic; 409 names the holder; released on every run exit, so a crashed run never orphans an issue), **budgets**
+(month, UTC; a warning once at 80 %, a stop at 100 % that pauses the scope and opens a `budget_override` approval; unpriced
+usage counted as tokens, never $0), **approvals** (hire, strategy, budget override, a question for the board), **routines**,
+the storyboard view (`board/sync`: a frame per goal, a card per issue, `splits` and `depends` arrows, places kept), export
+/ import, and twelve `company_*` tools for any model.
+
+On the hub: `/api/company/*` per project (the person's own worktree, `?project=`, as the storyboard's), the **Company**
+tile and screen (`web/company-ui.js`: Overview, Org, Issues with the drawer, Approvals, Runs with their log, Costs,
+Routines; the hire form offers Work's AI choices; the tile's badge counts what waits for the board), and **heartbeats as
+Work runs of the owner**: a company switched on (`POST hub { on }`, `<data>/Company/hub.json`) is ticked every 15 s; each
+due run is the agent's own Work session (`Company · <agent>`, in the background, with its provider and model) fed the
+heartbeat prompt, its events translated into jcode's ndjson for the library, stopped past the agent's `timeoutSec`; the
+run's `company_*` tools act as the agent (`AiHub::company_tool`), a person's run's as the person. Tick on the screen
+starts what is due at once. Off on the dev hub unless `devAllow` names `company`. Both team MCP servers list the tools.
+R903 (5.94.1's host update check) now starts its host without systemd's `INVOCATION_ID`: run inside a Work run of
+the hub (a systemd service) the host left its log to systemd and the check found no `ai-node.log`. Checks: R908–R911 (the hub), R907 (the screen), the library's tests; R901 is now run by the suite (it was registered in
+the block list only).
 ## 5.94.1 — 2026-12-09
 
 PATCH: **A host or app the hub has no build for says so** (T-482). Production, 2026-12-09: an AI host and a desktop app
