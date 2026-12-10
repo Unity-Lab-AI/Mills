@@ -7,6 +7,29 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.96.0 — 2026-12-10
+
+MINOR: **PGM Company, round 2: an orchestrator you talk to, questions that go up the chain, specialists that cooperate**
+(T-461; Sponge: *"you always talk to the main orchestrator … 9/10 the agents should push questions back up to the
+orchestrator to ask you"*; spec: plans/company.md § Round 2). Round 1 had Paperclip's bookkeeping but agents worked alone
+and the board only had forms.
+- **The orchestrator** is the company's root agent (no boss). The board talks to it in the **Chat** (the Company screen's
+  first view; `.company/chat.jsonl`; `GET` / `POST chat`): a message wakes it, its prompt is about delegating (the roster
+  with what each agent is good at, the new messages, the questions to it; never do a specialist's work) and it answers with
+  `company_chat`; a chat-woken run that never called it still has its final text kept in the chat.
+- **Questions** (`.company/questions/`, `company_ask` / `company_answer` / `company_escalate` / `company_inbox`): an
+  agent's question goes to its boss by default and wakes it; the boss answers or passes it up (`escalate`), the
+  orchestrator to the board. Answers flow down the whole chain and wake each asker. A specialist may ask the board directly
+  only with a reason, once a day (`directPerDay`); peers may ask each other.
+- **The Inbox** (replaces Approvals): questions that reached the board (who asked first, options as buttons, direct ones
+  marked with their reason), approvals, reviews a person was asked for. The tile's badge counts questions + approvals.
+- **Specialists**: agents gain `capabilities` and `skills` (the hire form, the org chart, the orchestrator's roster);
+  issues gain a `reviewer` (an agent reviewer is woken by `in_review` and approves with done or sends it back with a
+  comment) and `documents` (a plan, notes; `company_document`, revisioned).
+- Six new tools (eighteen in all) in both team MCP servers; five new wake reasons. Additive: round-1 files stay as they
+  are. Checks: R912 (the whole chain on the hub: chat, a question from a specialist up to the board, the answer back
+  down), R907 extended (Chat, Inbox, capabilities, documents), the library's 40 tests.
+
 ## 5.95.0 — 2026-12-09
 
 MINOR: **PGM Company** (T-461 phases 5–6; the spec: team note plans/company.md, after a look at Paperclip, Hermes Agent's

@@ -8,7 +8,9 @@
 //! `tokens` and `usage_cost` for usage and cost, `done` for the text, `error`) and [`run_finished`], which records the
 //! cost event, releases the agent's checkouts, applies the budgets (warn once, pause + `budget_override` approval),
 //! notes the agent's `session` and `lastRunAt`, and queues the follow-up wakes (`children_completed`,
-//! `blockers_resolved`).
+//! `blockers_resolved`). Round 2: the root agent's prompt is the orchestrator's (with the chat since its last run), every
+//! prompt lists the questions to the agent, the answers that woke it and the roster; a run woken by `chat` that ends
+//! without a `company_chat` reply leaves its final text in the chat, so a reply is never lost.
 use crate::model::{self, Who};
 use crate::service::{self, err_reply, Reply, Service};
 use crate::store::{self, Store};
@@ -101,12 +103,25 @@ pub fn budget_line(c: &Value, a: &Value, totals: &budget::Totals, month: &str) -
     line
 }
 
-/// The agent's prompt for a run: its open issues with their ancestry, the wakes (a timer is said by their absence).
+/// The agent's prompt for a run: its open issues with their ancestry, the wakes (a timer is said by their absence),
+/// the questions to it, the answers that woke it and the roster; the orchestrator's also the chat since its last run.
 fn heartbeat_prompt(s: &Store, c: &Value, a: &Value, agents: &[Value], reasons: &[Value], costs_line: &str, is_ceo_first: bool) -> String {
     let name = a["name"].as_str().unwrap_or("");
-    let issues: Vec<Vec<Value>> = s.issues().into_iter().filter(|i| i["assignee"] == name && !model::is_terminal(i["status"].as_str().unwrap_or(""))).map(|i| s.ancestry(&i)).collect();
+    let all_issues = s.issues();
+    let open = |i: &Value| !model::is_terminal(i["status"].as_str().unwrap_or(""));
+    let issues: Vec<Vec<Value>> = all_issues.iter().filter(|i| i["assignee"] == name && open(i)).map(|i| s.ancestry(i)).collect();
     let wake: Vec<Value> = reasons.iter().filter(|r| r["reason"] != "timer").cloned().collect();
-    prompt::heartbeat(c, a, agents, &issues, &wake, costs_line, is_ceo_first)
+    let roster: Vec<Value> = agents.iter().map(|x| { let mut x = x.clone(); let n = all_issues.iter().filter(|i| i["assignee"] == x["name"] && open(i)).count(); x["openIssues"] = json!(n); x }).collect();
+    let questions: Vec<Value> = s.questions().into_iter().filter(|q| q["to"] == name && q["status"] == "open").collect();
+    let answers: Vec<Value> = reasons.iter().filter(|r| r["reason"] == "answered").filter_map(|r| r["question"].as_str()).filter_map(|q| s.question(q)).collect();
+    let mut extras = prompt::Extras { roster, questions, answers, ..Default::default() };
+    if !model::is_orchestrator(agents, name) { return prompt::heartbeat_with(c, a, agents, &issues, &wake, costs_line, is_ceo_first, &extras); }
+    let chat = s.chat(0);
+    let last = a["lastRunAt"].as_u64().unwrap_or(0);
+    let first_new = chat.iter().position(|m| m["at"].as_u64().unwrap_or(0) > last).unwrap_or(chat.len());
+    extras.chat_new = chat[first_new..].to_vec();
+    extras.chat_before = chat[first_new.saturating_sub(prompt::CHAT_CONTEXT)..first_new].to_vec();
+    prompt::orchestrator(c, a, agents, &issues, &wake, costs_line, is_ceo_first, &extras)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -268,6 +283,14 @@ pub fn run_finished(svc: &Service, id: &str, exit: Option<i32>, error: Option<&s
     // the checkout lock goes with the run, always (the issue stays in_progress; the next heartbeat takes it again)
     let released = service::release_all(&s, &agent_name, None).map_err(|e| Error::status(e.status(), e.json()["error"].as_str().unwrap_or("the checkouts could not be released").to_string()))?;
     r["released"] = json!(released);
+    // a run woken by the chat that never answered with company_chat: its final text is the reply
+    if r["reasons"].as_array().map(|rs| rs.iter().any(|x| x["reason"] == "chat")).unwrap_or(false)
+        && !s.chat(0).iter().any(|m| m["run"] == id && m["who"] == "agent") {
+        if let Some(text) = r["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            let m = crate::conversation::append_message(&s, &Who::Agent(agent_name.clone()), text, Some(id), now)?;
+            r["chatFallback"] = m["id"].clone();
+        }
+    }
     s.write_run(&r)?;
     if let Some(mut a) = agent {
         if let Some(sess) = r["session"].as_str() { a["session"] = json!(sess); }

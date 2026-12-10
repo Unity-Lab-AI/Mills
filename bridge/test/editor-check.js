@@ -578,7 +578,7 @@ async function r907() {
   fakeDom();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < (ms || 3000)) await sleep(5); return f(); };
   const posts = []; let company = null;
-  const agents = [], issues = [], approvals = [], runs = [], routines = [];
+  const agents = [], issues = [], approvals = [], runs = [], routines = [], chat = [], questions = [];
   const reply = (status, data) => ({ status, ok: status < 300, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
   const api = async (p, o) => {
     o = o || {}; const method = o.method || 'GET', body = o.body ? JSON.parse(o.body) : undefined, rel = p.replace('/api/company/', '');
@@ -600,6 +600,13 @@ async function r907() {
     if (rel === 'routines') return reply(200, { routines });
     if (rel === 'routine' && method === 'POST') { routines.push(Object.assign({ id: 'rt1', enabled: true }, body)); return reply(200, { routine: routines[0] }); }
     if (rel.startsWith('activity')) return reply(200, { activity: [{ at: 1, actor: 'sam', action: 'company.create', entity: 'company', id: 'Acme' }] });
+    // round 2: the chat with the orchestrator, questions, the inbox, documents
+    if (rel.startsWith('chat?')) return reply(200, { messages: chat });
+    if (rel === 'chat' && method === 'POST') { chat.push({ id: 'm' + (chat.length + 1), at: 7, by: 'sam', who: 'person', text: body.text }); return reply(200, { message: chat[chat.length - 1] }); }
+    if (rel === 'inbox') return reply(200, { questions: questions.filter((q) => q.to === 'board' && q.status === 'open'), approvals: approvals.filter((a) => a.status === 'pending'), reviews: [], chatUnread: 0 });
+    if (rel.startsWith('questions')) return reply(200, { questions });
+    if (rel === 'question/answer') { const q = questions.find((x) => x.id === body.id); q.status = 'answered'; q.answer = { by: 'sam', text: body.text, choice: body.choice, at: 8 }; return reply(200, { question: q }); }
+    if (rel === 'issue/document') { const i = issues.find((x) => x.id === body.id); i.documents = i.documents || {}; i.documents[body.key] = { text: body.text, by: 'sam', at: 9, rev: (i.documents[body.key] ? i.documents[body.key].rev : 0) + 1 }; return reply(200, { document: i.documents[body.key] }); }
     if (rel === 'hub' && method === 'GET') return reply(200, { on: false });
     if (rel === 'hub' && method === 'POST') return reply(200, { on: body.on });
     if (rel === 'tick') return reply(200, { started: [{ run: 'r1', agent: 'ceo' }] });
@@ -618,19 +625,31 @@ async function r907() {
   const made = posts.find((p) => p[0] === 'company');
   t('Make the company posts name, goal and budget and lands on Org with a hint to hire the CEO first', made && made[1].name === 'Acme' && made[1].monthlyUsd === 50 && /Hire the CEO first/.test(text()), JSON.stringify(made));
   await click(buttons('Hire an agent')[0]); await until(() => !!byLabel('Agent name'));
-  byLabel('Agent name').value = 'ceo'; byLabel('Title').value = 'CEO'; byLabel('Role').value = 'Runs the company.'; byLabel('Monthly budget in USD').value = '20'; byLabel('Which AI runs this agent').value = 'p1|m1'; await click(buttons('OK')[0]);
+  byLabel('Agent name').value = 'ceo'; byLabel('Title').value = 'CEO'; byLabel('Role').value = 'Runs the company.'; byLabel('Capabilities').value = 'planning, delegation'; byLabel('Skills').value = 'strategy, hiring'; byLabel('Monthly budget in USD').value = '20'; byLabel('Which AI runs this agent').value = 'p1|m1'; await click(buttons('OK')[0]);
   await until(() => agents.length === 1 && /reports to the board/.test(text()));
   const hire = posts.find((p) => p[0] === 'agent');
-  t('the hire form posts name, title, role, budget and the AI choice as runtime provider / model; the org chart shows the agent reporting to the board with Wake, Pause, Edit, Terminate', hire && hire[1].name === 'ceo' && hire[1].runtime.provider === 'p1' && hire[1].runtime.model === 'm1' && hire[1].budget.monthlyUsd === 20 && hire[1].heartbeat.enabled === false && buttons('Wake').length === 1 && buttons('Pause').length === 1 && buttons('Terminate').length === 1, JSON.stringify(hire && hire[1]).slice(0, 200));
+  t('the hire form posts name, title, role, budget and the AI choice as runtime provider / model; the org chart shows the agent reporting to the board with Wake, Pause, Edit, Terminate', hire && hire[1].name === 'ceo' && hire[1].runtime.provider === 'p1' && hire[1].runtime.model === 'm1' && hire[1].budget.monthlyUsd === 20 && hire[1].heartbeat.enabled === false && hire[1].capabilities === 'planning, delegation' && hire[1].skills.join() === 'strategy,hiring' && /Good at: planning, delegation/.test(text()) && /orchestrator/.test(text()) && buttons('Wake').length === 1 && buttons('Pause').length === 1 && buttons('Terminate').length === 1, JSON.stringify(hire && hire[1]).slice(0, 200));
   await click(buttons('Hire an agent')[0]); await until(() => !!byLabel('Agent name'));
   byLabel('Agent name').value = 'cto'; byLabel('Title').value = 'CTO'; byLabel('Reports to').value = 'ceo'; await click(buttons('OK')[0]);
   await until(() => agents.length === 2 && buttons('Decide').length === 1);
-  t('a hire under another agent is pending approval: the card says so and Decide leads to Approvals, whose tab counts it', agents[1].status === 'pending_approval' && host.find((n) => n.className === 'co-count' && n.textContent === '1').length === 1, text().slice(-200));
-  inst.show('approvals'); await until(() => /1 waiting for you/.test(text()));
-  t('Approvals shows the hire with its agent and role and the three decisions', /hire agent/.test(text()) && /cto · CTO/.test(text()) && buttons('Approve').length === 1 && buttons('Reject').length === 1 && buttons('Ask for a revision').length === 1, text().slice(0, 300));
+  t('a hire under another agent is pending approval: the card says so and Decide leads to the Inbox, whose tab counts it', agents[1].status === 'pending_approval' && host.find((n) => n.className === 'co-count' && n.textContent === '1').length === 1, text().slice(-200));
+  inst.show('inbox'); await until(() => /Waiting for you/.test(text()) && buttons('Approve').length === 1);
+  t('the Inbox shows the hire with its agent and role and the three decisions', /hire agent/.test(text()) && /cto · CTO/.test(text()) && buttons('Approve').length === 1 && buttons('Reject').length === 1 && buttons('Ask for a revision').length === 1, text().slice(0, 300));
   byLabel('Decision note').value = 'welcome'; await click(buttons('Approve')[0]); await until(() => agents[1].status === 'active');
   const dec = posts.find((p) => p[0] === 'approval/decide');
   t('Approve posts the decision with the note and the agent becomes active', dec && dec[1].decision === 'approve' && dec[1].note === 'welcome' && /Nothing waits for you/.test(text()), JSON.stringify(dec));
+  // round 2: the chat with the orchestrator (the agent with no boss), and a question that came up the chain to the board
+  inst.show('chat'); await until(() => !!byLabel('Message to the orchestrator'));
+  const cta = byLabel('Message to the orchestrator'); cta.value = 'make us a plan'; cta.onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+  await until(() => chat.length === 1 && /make us a plan/.test(text()));
+  chat.push({ id: 'm2', at: 8, by: 'agent:ceo', who: 'agent', text: 'On it: I made ACME-1 and gave it to cto.' }); await inst.refresh(); await until(() => /On it: I made ACME-1/.test(text()));
+  t('Chat is the conversation with the orchestrator (the root agent): Enter posts the board\'s message and the orchestrator\'s replies show signed', posts.some((p) => p[0] === 'chat' && p[1].text === 'make us a plan') && /ceo/.test(text()) && /the board talks to it/.test(text()));
+  questions.push({ id: 'q1', from: 'agent:cto', to: 'agent:ceo', text: 'Postgres or SQLite?', status: 'escalated', escalatedTo: 'q2', createdAt: 5 }, { id: 'q2', from: 'agent:ceo', to: 'board', text: 'Postgres or SQLite?\n\n(from cto)', options: ['Postgres', 'SQLite'], status: 'open', escalatedFrom: 'q1', createdAt: 6 }, { id: 'q3', from: 'agent:cto', to: 'board', text: 'May I buy a domain?', status: 'open', direct: { reason: 'only a person can pay' }, createdAt: 7 });
+  await inst.refresh(); await until(() => host.find((n) => n.attrs['data-view'] === 'inbox' && /3/.test(n.textContent)).length === 1);
+  inst.show('inbox'); await until(() => buttons('SQLite').length === 1);
+  t('the Inbox shows the questions that reached the board: one came up through the orchestrator (asked first by cto, options as buttons), one is direct with its reason; the tab counts them', /asked first by cto/.test(text()) && buttons('Postgres').length === 1 && /direct/.test(text()) && /Why directly: only a person can pay/.test(text()), text().slice(0, 300));
+  await click(buttons('SQLite')[0]); await until(() => questions[1].status === 'answered');
+  t('picking an option answers the question (to the agent that asked the board, which passes it down)', posts.some((p) => p[0] === 'question/answer' && p[1].id === 'q2' && p[1].choice === 'SQLite'));
   inst.show('issues'); await until(() => buttons('New goal').length === 1);
   await click(buttons('New goal')[0]); await until(() => !!byLabel('Title')); byLabel('Title').value = 'A million paperclips'; await click(buttons('OK')[0]); await until(() => issues.length === 1);
   await click(buttons('New issue')[0]); await until(() => !!byLabel('Title')); byLabel('Title').value = 'Write the plan'; byLabel('Description').value = 'A plan.'; byLabel('Parent').value = 'ACME-1'; byLabel('Assignee').value = 'ceo'; await click(buttons('OK')[0]);
@@ -642,6 +661,8 @@ async function r907() {
   const ta = byLabel('Comment on ACME-2'); ta.value = 'go ahead'; ta.onkeydown({ key: 'Enter', shiftKey: false, preventDefault() {} }); await until(() => issues[1].comments.length === 1 && /go ahead/.test(text()));
   byLabel('Status').value = 'in_progress'; await byLabel('Status').onchange(); await until(() => issues[1].status === 'in_progress');
   t('a comment is posted from the drawer (Enter) and shown; changing the status posts issue/update', posts.some((p) => p[0] === 'issue/comment' && p[1].text === 'go ahead') && posts.some((p) => p[0] === 'issue/update' && p[1].status === 'in_progress'));
+  const dt = byLabel('Document plan'); dt.value = '1. ask\n2. build'; await click(buttons('Save')[0]); await until(() => issues[1].documents && issues[1].documents.plan);
+  t('the drawer edits a document of the issue (plan by default) and shows its reviewer', issues[1].documents.plan.text === '1. ask\n2. build' && !!byLabel('Reviewer'));
   await click(buttons('Wake ceo')[0]); await until(() => posts.some((p) => p[0] === 'wake' && p[1].name === 'ceo'));
   t('Wake <agent> in the drawer queues an on-demand heartbeat for the assignee', posts.some((p) => p[0] === 'wake' && p[1].name === 'ceo' && /ACME-2/.test(p[1].note || '')));
   runs.push({ id: 'r1', agent: 'ceo', issue: 'ACME-2', reason: 'assigned', reasons: ['assigned', 'commented'], status: 'succeeded', startedAt: 1, finishedAt: 60000, usd: 0.12, usage: { input: 10, output: 5 }, text: 'Did the plan.' });

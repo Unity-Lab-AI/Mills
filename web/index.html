@@ -2535,7 +2535,7 @@ async function enter() {
   $('login').hidden = true;
   showModels(me);
   renderProjects();
-  if (typeof COMPANYSCREEN !== 'undefined') COMPANYSCREEN.startBadge(); // the Company tile's badge: approvals that wait for the board
+  if (typeof COMPANYSCREEN !== 'undefined') COMPANYSCREEN.startBadge(); // the Company tile's badge: questions and approvals that wait for the board
   myShare = me.share || '';
   loadLayout();
   currentConv = (prefs().reopen && store.get('mills.conv.' + me.username)) || 'room'; // T-241: "Reopen what I had open" off = start on the team room
@@ -5633,10 +5633,11 @@ const COMPANYSCREEN = (() => {
     fill(); openProject(project);
   }
   function stop() { if (inst) { inst.destroy(); inst = null; } }
-  // the tile's badge: approvals that wait for the board across the person's projects with a company (every 90 s while signed in)
+  // the tile's badge: questions and approvals that wait for the board across the person's projects with a company (every 90 s while signed in)
   async function badge() {
     if (!me || !$('companyBadge')) return; let n = 0;
-    for (const p of projects().slice(0, 12)) { try { const r = await api('/api/company/approvals?status=pending&project=' + encodeURIComponent(p.name)); if (r.ok) { const d = await r.json(); n += (d.approvals || []).length; } } catch {} }
+    // the inbox (5.96.0: questions that reached the board and approvals); an older hub has only approvals
+    for (const p of projects().slice(0, 12)) { try { const q = '&project=' + encodeURIComponent(p.name); let r = await api('/api/company/inbox?x=1' + q); if (r.ok) { const d = await r.json(); n += (d.questions || []).length + (d.approvals || []).length; continue; } r = await api('/api/company/approvals?status=pending' + q); if (r.ok) { const d = await r.json(); n += (d.approvals || []).length; } } catch {} }
     const b = $('companyBadge'); b.textContent = n ? String(n) : ''; b.hidden = !n;
   }
   function startBadge() { clearInterval(badgeTimer); badge(); badgeTimer = setInterval(badge, 90000); }

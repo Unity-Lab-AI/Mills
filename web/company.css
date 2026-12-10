@@ -147,3 +147,20 @@
   .co-run { grid-template-columns: 48px 24px 1fr auto; } .co-run > :nth-child(n+5):not(.co-chip) { display: none; }
   .co-kv { grid-template-columns: 1fr; }
 }
+
+/* round 2 (5.96.0): the chat with the orchestrator, question cards, documents */
+.co-chat { height: 100%; box-sizing: border-box; }
+.co-chatlog { flex: 1; min-height: 200px; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
+.co-msg-row { display: flex; gap: 8px; align-items: flex-start; max-width: 760px; }
+.co-msg-row.me { flex-direction: row-reverse; align-self: flex-end; }
+.co-bubble { padding: 8px 12px; border-radius: var(--r-m, 12px); background: var(--panel); border: 1px solid var(--hairline, var(--line)); }
+.co-msg-row.me .co-bubble { background: var(--me, var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent))); color: var(--me-text, var(--text)); }
+.co-bubble p { margin: 2px 0 0; white-space: pre-wrap; line-height: 1.45; }
+.co-bubble small { color: var(--muted); }
+.co-typing { font-style: italic; }
+.co-question.direct { border-color: color-mix(in srgb, var(--warn, #e6a14f) 60%, var(--line)); }
+.co-question.st-answered, .co-question.st-escalated, .co-question.st-withdrawn { opacity: .75; }
+.co-chip.warn { color: var(--warn, #e6a14f); background: color-mix(in srgb, var(--warn, #e6a14f) 16%, transparent); }
+.co-btn.on { color: var(--text); background: var(--accent-soft, color-mix(in srgb, var(--accent) 18%, transparent)); }
+.co-docs { display: flex; flex-direction: column; gap: 6px; }
+.co-docs textarea { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }

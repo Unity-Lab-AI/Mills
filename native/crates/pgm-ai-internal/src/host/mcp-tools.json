@@ -2567,7 +2567,7 @@
   },
   {
    "name": "company_update",
-   "description": "Change an issue you hold: status (done only when verified; blocked with blockedBy or a comment saying what is needed; in_review when a person must decide), a comment, title, description, priority, assignee, blockedBy, labels.",
+   "description": "Change an issue you hold: status (done only when verified; blocked with blockedBy or a comment saying what is needed; in_review with a reviewer when a review fits), a comment, title, description, priority, assignee, reviewer, blockedBy, labels; as its reviewer, set done to approve or in_progress with a comment to ask for changes.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2613,6 +2613,10 @@
      "assignee": {
       "type": "string",
       "description": "An agent name, or @username for a person"
+     },
+     "reviewer": {
+      "type": "string",
+      "description": "Who reviews it: an agent name, or @username for a person (empty to clear)"
      },
      "blockedBy": {
       "type": "array",
@@ -2750,7 +2754,7 @@
   },
   {
    "name": "company_hire",
-   "description": "Propose a new agent (name, title, role, who it reports to, its monthly budget): the board must approve the hire before it works.",
+   "description": "Propose a new agent (name, title, role, capabilities, skills, who it reports to, its monthly budget): the board must approve the hire before it works.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2765,6 +2769,17 @@
      "role": {
       "type": "string",
       "description": "The job description (markdown)"
+     },
+     "capabilities": {
+      "type": "string",
+      "description": "What it is good at, in one short text"
+     },
+     "skills": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Its skills, e.g. rust, design, testing"
      },
      "reportsTo": {
       "type": "string",
@@ -2798,6 +2813,141 @@
      }
     },
     "required": []
+   }
+  },
+  {
+   "name": "company_chat",
+   "description": "Reply to the board in the chat (only the orchestrator): short and plain, what you understood, what you set in motion, what you need from them.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "The message (markdown)"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_ask",
+   "description": "Ask a question: by default your boss (the orchestrator: the board); to a peer by name when another specialist knows; to \"board\" directly only with a reason in direct, at most once a day. Stop working on the issue until the answer wakes you.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "The question, with what you need to know and why"
+     },
+     "to": {
+      "type": "string",
+      "description": "Who: an agent's name, or \"board\" (default: your boss)"
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The choices, when the answer is one of them"
+     },
+     "issue": {
+      "type": "string",
+      "description": "The issue it is about"
+     },
+     "direct": {
+      "type": "string",
+      "description": "Why only a person can answer this (needed to ask the board directly)"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_inbox",
+   "description": "Your inbox: the open questions sent to you and the issues in review you are the reviewer of (for a person: the board's questions, pending approvals and reviews).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_answer",
+   "description": "Answer a question sent to you; with options, give choice as one of them. The asker (and everyone it was passed up from) is woken with your answer.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The question id, like q3"
+     },
+     "text": {
+      "type": "string",
+      "description": "The answer"
+     },
+     "choice": {
+      "type": "string",
+      "description": "One of the question's options"
+     }
+    },
+    "required": [
+     "id",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_escalate",
+   "description": "Pass a question sent to you up to your boss (the orchestrator: to the board) when you cannot decide it; the answer flows back down to the asker.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The question id, like q3"
+     },
+     "note": {
+      "type": "string",
+      "description": "What you add for the one above"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_document",
+   "description": "Write a document of an issue (key plan, notes or result): the whole text; give baseRev (the rev you read) so a change by someone else is not overwritten (409).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "key": {
+      "type": "string",
+      "description": "The document key: plan, notes, result or another slug"
+     },
+     "text": {
+      "type": "string",
+      "description": "The whole document (markdown)"
+     },
+     "baseRev": {
+      "type": "number",
+      "description": "The rev you read (0 for a new document)"
+     }
+    },
+    "required": [
+     "id",
+     "key",
+     "text"
+    ]
    }
   }
  ]

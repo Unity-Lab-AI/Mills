@@ -5,7 +5,9 @@
 //! section allows (403 otherwise). Answers are JSON; a refusal is `{ error }` with 404 (no company, no such record),
 //! 409 (a checkout someone else holds, with `holder`; a company that is already there), 403 or 400. Every write holds
 //! one process-wide lock, so a checkout is atomic between the runs of one host. The host also calls [`Service::tick`],
-//! [`Service::run_started`], [`Service::run_line`] and [`Service::run_finished`] directly.
+//! [`Service::run_started`], [`Service::run_line`] and [`Service::run_finished`] directly. Round 2's routes (the chat,
+//! the questions, the inbox, an issue's documents) live in [`crate::conversation`]; the reviewer (`issue/update` with
+//! `reviewer`, and the reviewer's `done` / `in_progress` moves) is here.
 use crate::model::{self, Who, ACTIONABLE_STATUSES, APPROVAL_STATUSES, APPROVAL_TYPES, CONCURRENCY, ISSUE_KINDS, ISSUE_STATUSES, PRIORITIES, RUN_STATUSES};
 use crate::store::{self, Store};
 use crate::{budget, scheduler};
@@ -24,12 +26,12 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e|
 #[derive(Debug, Clone)]
 pub struct Service { pub root: PathBuf }
 
-type R = std::result::Result<Reply, Reply>;
-type Q = BTreeMap<String, String>;
+pub(crate) type R = std::result::Result<Reply, Reply>;
+pub(crate) type Q = BTreeMap<String, String>;
 
 pub(crate) fn err_reply(e: Error) -> Reply { let code = e.code(); Reply::error(if code == 502 { 500 } else { code }, e.to_string()) }
-fn bad(msg: impl Into<String>) -> Reply { Reply::error(400, msg) }
-fn forbidden(msg: impl Into<String>) -> Reply { Reply::error(403, msg) }
+pub(crate) fn bad(msg: impl Into<String>) -> Reply { Reply::error(400, msg) }
+pub(crate) fn forbidden(msg: impl Into<String>) -> Reply { Reply::error(403, msg) }
 fn body_json(body: &[u8]) -> std::result::Result<Value, Reply> {
     if body.iter().all(|b| b.is_ascii_whitespace()) { return Ok(json!({})); }
     serde_json::from_slice(body).map_err(|e| bad(format!("the body is not JSON: {e}")))
@@ -49,8 +51,8 @@ pub(crate) fn strs_of(v: &Value, key: &str) -> Vec<String> {
 fn one_of(v: &str, allowed: &[&str], what: &str) -> std::result::Result<(), Reply> {
     if allowed.contains(&v) { Ok(()) } else { Err(bad(format!("`{what}` must be one of {}, not \"{v}\"", allowed.join(", ")))) }
 }
-fn qs<'a>(q: &'a Q, k: &str) -> &'a str { q.get(k).map(String::as_str).unwrap_or("").trim() }
-fn q_opt<'a>(q: &'a Q, k: &str) -> Option<&'a str> { Some(qs(q, k)).filter(|s| !s.is_empty()) }
+pub(crate) fn qs<'a>(q: &'a Q, k: &str) -> &'a str { q.get(k).map(String::as_str).unwrap_or("").trim() }
+pub(crate) fn q_opt<'a>(q: &'a Q, k: &str) -> Option<&'a str> { Some(qs(q, k)).filter(|s| !s.is_empty()) }
 /// Shallow merge: every key of `from` but `skip` replaces the one in `into` (null removes it).
 pub(crate) fn merge(into: &mut Value, from: &Value, skip: &[&str]) {
     let (Some(o), Some(f)) = (into.as_object_mut(), from.as_object()) else { return };
@@ -75,6 +77,8 @@ impl Service {
     /// The files.
     pub fn store(&self) -> Store { Store::new(&self.root) }
     fn company(&self, s: &Store) -> std::result::Result<Value, Reply> { s.company().ok_or_else(|| Reply::error(404, "there is no company here yet")) }
+    /// `company.json`, or the 404 "there is no company here yet".
+    pub(crate) fn company_of(&self, s: &Store) -> std::result::Result<Value, Reply> { self.company(s) }
 
     /// One request. `method` GET / POST, `path` relative to the mount (a leading `/` is fine), `query` the raw query
     /// string, `body` the raw JSON body, `who` the caller (a username, or `agent:<name>` for an agent's run).
@@ -94,7 +98,7 @@ impl Service {
     fn get(&self, s: &Store, path: &str, q: &Q, who: &Who) -> R {
         match path {
             "company" => self.company_get(s),
-            "agents" => { self.company(s)?; Ok(Reply::ok(json!({ "agents": s.agents() }))) }
+            "agents" => { self.company(s)?; let agents = s.agents(); let orch = model::orchestrator(&agents).map(|a| a["name"].clone()); Ok(Reply::ok(json!({ "agents": agents, "orchestrator": orch }))) }
             "agent" => self.agent_get(s, q),
             "issues" => self.issues_get(s, q, who),
             "issue" => self.issue_get(s, q),
@@ -108,6 +112,10 @@ impl Service {
             "queue" => { self.company(s)?; Ok(Reply::ok(json!({ "queue": s.queue() }))) }
             "board" => { self.company(s)?; crate::board::current(self).map(Reply::ok).map_err(err_reply) }
             "export" => { self.company(s)?; Ok(Reply::ok(crate::package::export(s))) }
+            "chat" => self.chat_get(s, q),
+            "questions" => self.questions_get(s, q),
+            "question" => self.question_get(s, q),
+            "inbox" => self.inbox_get(s, who),
             _ => Err(Reply::error(404, format!("no such route: GET {path}"))),
         }
     }
@@ -144,6 +152,12 @@ impl Service {
                 scheduler::run_finished(self, &id, b["exit"].as_i64().map(|x| x as i32), b["error"].as_str(), b["status"].as_str()).map(Reply::ok).map_err(err_reply)
             }
             "board/sync" => crate::board::sync(self).map(Reply::ok).map_err(err_reply),
+            "chat" => self.chat_post(s, b, who),
+            "question" => self.question_post(s, &c, b, who),
+            "question/answer" => self.question_answer(s, b, who),
+            "question/escalate" => self.question_escalate(s, b, who),
+            "question/withdraw" => self.question_withdraw(s, b, who),
+            "issue/document" => self.document_post(s, b, who),
             _ => Err(Reply::error(404, format!("no such route: POST {path}"))),
         }
     }
@@ -174,6 +188,8 @@ impl Service {
             "agents": { "total": agents.len(), "byStatus": by_status(&agents) },
             "issues": { "total": issues.len(), "byStatus": by_status(&issues) },
             "pendingApprovals": approvals.iter().filter(|a| a["status"] == "pending").count(),
+            "boardQuestions": s.questions().iter().filter(|q| q["status"] == "open" && q["to"] == model::BOARD).count(),
+            "orchestrator": model::orchestrator(&agents).map(|a| a["name"].clone()),
             "spend": { "month": month, "totalUsd": t.total_usd, "unpricedRuns": t.unpriced_runs, "limitUsd": budget::limit_of(&c["budget"]), "state": budget::state(budget::limit_of(&c["budget"]), t.total_usd, warn_at(&c)) },
             "runs": { "live": s.runs().iter().filter(|r| is_live_run(r)).count() },
         });
@@ -244,7 +260,8 @@ impl Service {
         if let Some(m) = b["monthlyUsd"].as_f64() { budget["monthlyUsd"] = json!(m); }
         let mut a = json!({ "name": name, "title": title, "role": opt_str(b, "role"), "status": status, "budget": budget, "runtime": runtime, "heartbeat": heartbeat, "createdAt": now, "by": who.text() });
         if !reports_to.is_empty() { a["reportsTo"] = json!(reports_to); }
-        if let Some(c) = b.get("capabilities") { a["capabilities"] = c.clone(); }
+        if let Some(c) = b.get("capabilities").filter(|v| !v.is_null()) { a["capabilities"] = c.as_str().map(|t| json!(t.trim())).unwrap_or_else(|| c.clone()); }
+        if b.get("skills").is_some_and(|v| !v.is_null()) { a["skills"] = json!(strs_of(b, "skills")); }
         Ok(a)
     }
 
@@ -326,6 +343,7 @@ impl Service {
         i["ancestors"] = json!(s.ancestors(&i));
         i["children"] = json!(s.children(id));
         i["blockers"] = json!(strs_of(&i, "blockedBy").iter().filter_map(|b| s.issue(b)).collect::<Vec<_>>());
+        i["questions"] = json!(s.questions().into_iter().filter(|x| x["issue"] == id).collect::<Vec<_>>());
         Ok(Reply::ok(i))
     }
 
@@ -370,14 +388,19 @@ impl Service {
         let id = need(b, "id")?;
         let mut i = s.issue(&id).ok_or_else(|| Reply::error(404, format!("no such issue: {id}")))?;
         let cancelling_own = b["status"] == "cancelled" && model::may_cancel(who, &i) && i["checkout"].is_null();
-        if !model::may_update(who, &i) && !cancelling_own { return Err(forbidden(format!("an agent may only update an issue it holds or is assigned: {id} is {}", holder_text(&i)))); }
+        // the reviewer's two moves (done: approved; in_progress with a comment: changes requested), without holding it
+        let reviewer_act = !who.is_person() && model::reviews(who, &i)
+            && b["status"].as_str().map(|st| model::reviewer_may_transition(i["status"].as_str().unwrap_or(""), st)).unwrap_or(false)
+            && b.as_object().map(|o| o.keys().all(|k| ["id", "status", "comment"].contains(&k.as_str()))).unwrap_or(true);
+        if reviewer_act && b["status"] == "in_progress" && b["comment"].as_str().map(|c| c.trim().is_empty()).unwrap_or(true) { return Err(bad("changes requested need a comment: say what to change")); }
+        if !model::may_update(who, &i) && !cancelling_own && !reviewer_act { return Err(forbidden(format!("an agent may only update an issue it holds or is assigned: {id} is {}", holder_text(&i)))); }
         let now = now_ms();
         let mut changes = Map::new();
         let mut became_done = false;
         if let Some(st) = b["status"].as_str() {
             let from = i["status"].as_str().unwrap_or("").to_string();
             if st == "cancelled" && !model::may_cancel(who, &i) { return Err(forbidden("an agent may not cancel an issue it did not create")); }
-            model::check_transition(&from, st, who).map_err(bad)?;
+            if !reviewer_act { model::check_transition(&from, st, who).map_err(bad)?; }
             if st != from {
                 i["status"] = json!(st);
                 if st == "in_progress" && i["startedAt"].is_null() { i["startedAt"] = json!(now); }
@@ -405,11 +428,30 @@ impl Service {
                 changes.insert("assignee".into(), i["assignee"].clone());
             }
         }
-        if let Some(text) = b["comment"].as_str().filter(|t| !t.trim().is_empty()) { push_comment(&mut i, who, text, now); changes.insert("comment".into(), json!(text.trim())); }
-        if changes.is_empty() { return Err(bad("nothing to change: give status, title, description, priority, assignee, blockedBy, labels or comment")); }
+        let mut reviewer_changed = false;
+        if let Some(r) = b.get("reviewer") {
+            let r = r.as_str().unwrap_or("").trim().to_string();
+            if !r.is_empty() && !r.starts_with('@') && s.agent(&r).is_none() { return Err(bad(format!("`reviewer`: no such agent: {r} (a person is @username)"))); }
+            if i["reviewer"].as_str().unwrap_or("") != r {
+                if r.is_empty() { if let Some(o) = i.as_object_mut() { o.remove("reviewer"); } } else { i["reviewer"] = json!(r); }
+                changes.insert("reviewer".into(), i["reviewer"].clone());
+                reviewer_changed = true;
+            }
+        }
+        let mut comment: Option<Value> = None;
+        if let Some(text) = b["comment"].as_str().filter(|t| !t.trim().is_empty()) { comment = Some(push_comment(&mut i, who, text, now)); changes.insert("comment".into(), json!(text.trim())); }
+        if changes.is_empty() { return Err(bad("nothing to change: give status, title, description, priority, assignee, reviewer, blockedBy, labels or comment")); }
         s.write_issue(&i).map_err(err_reply)?;
+        let status_changed = changes.contains_key("status");
         s.append_activity(&who.text(), "update", "issue", &id, Some(Value::Object(changes))).map_err(err_reply)?;
         if let Some(a) = newly_assigned { if who.agent() != Some(a.as_str()) { s.enqueue(&a, "assigned", Some(&id), None).map_err(err_reply)?; } }
+        let agent_named = |n: Option<&str>| n.filter(|n| !n.is_empty() && !n.starts_with('@') && who.agent() != Some(*n) && s.agent(n).is_some()).map(str::to_string);
+        if i["status"] == "in_review" && (status_changed || reviewer_changed) {
+            if let Some(r) = agent_named(i["reviewer"].as_str()) { s.enqueue(&r, "review_requested", Some(&id), None).map_err(err_reply)?; }
+        }
+        if reviewer_act && i["status"] == "in_progress" && status_changed {
+            if let Some(a) = agent_named(i["assignee"].as_str()) { s.enqueue(&a, "changes_requested", Some(&id), comment).map_err(err_reply)?; }
+        }
         if became_done { scheduler::follow_ups_for(s, &i).map_err(err_reply)?; }
         Ok(Reply::ok(i))
     }
