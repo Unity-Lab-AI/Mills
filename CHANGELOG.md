@@ -11,7 +11,7 @@ logged here in the same commit, newest first (hub law 15).
 
 MINOR: **PGM Company, round 2: an orchestrator you talk to, questions that go up the chain, specialists that cooperate**
 (T-461; Sponge: *"you always talk to the main orchestrator … 9/10 the agents should push questions back up to the
-orchestrator to ask you"*; spec: plans/company.md § Round 2). Round 1 had Paperclip's bookkeeping but agents worked alone
+orchestrator to ask you"*; spec: team note plans/company-round-2.md). Round 1 had Paperclip's bookkeeping but agents worked alone
 and the board only had forms.
 - **The orchestrator** is the company's root agent (no boss). The board talks to it in the **Chat** (the Company screen's
   first view; `.company/chat.jsonl`; `GET` / `POST chat`): a message wakes it, its prompt is about delegating (the roster
