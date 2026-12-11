@@ -367,7 +367,11 @@ pub fn doctor_with(f: &Folder, ask_ollama: bool) -> Vec<Check> {
         else { ck("copy", Some(false), format!("This program runs from {here} and is not installed. Install puts it in {} (so it can update itself and start at boot).", crate::install::standard().display()), Some("install")) });
     // start at boot: there is an entry, it runs the installed program, it is switched on, and it starts at boot
     let want_exe = cp.installed_exe();
-    if let Some(h) = &snap.health { c.push(boot_check(h, snap.cfg.as_ref().and_then(|x| x.boot_mode()).as_deref())); }
+    match &snap.health {
+        Some(h) => c.push(boot_check(h, snap.cfg.as_ref().and_then(|x| x.boot_mode()).as_deref())),
+        // start at boot is switched off for this run (an install that must not touch the system's services): the row says so
+        None => c.push(ck("boot", None, "Start at boot is not looked at here (this run leaves the system's start entries alone)", None)),
+    }
     // vr-host on the PATH
     let (path_ok, path_text) = pgm_platform_internal::path::path_status(&want_exe, "vr-host");
     c.push(ck("path", Some(path_ok), path_text, if path_ok { None } else { Some("path") }));

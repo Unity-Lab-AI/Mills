@@ -10982,7 +10982,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       fs.mkdirSync(inst, { recursive: true }); fs.mkdirSync(dl, { recursive: true });
       const cfg183 = JSON.stringify({ hub: H, id: 'r183-node', token: 'r183-token-0123456789abcdef', user: 't-admin', providers: [], engines: {}, autoUpdate: false });
       for (const d of [inst, dl]) { fs.copyFileSync(NATIVE_BIN.host, path.join(d, 'vr-host')); fs.chmodSync(path.join(d, 'vr-host'), 0o755); fs.writeFileSync(path.join(d, 'ai-node.json'), cfg183, { mode: 0o600 }); }
-      fs.writeFileSync(path.join(inst, 'ai-node.lock'), String(process.pid)); // "a host runs there": this test process holds its lock
+      // "a host runs there": a host holds the folder's instance lock (an OS lock, 5.87.0) and its pid is in ai-node.lock; here
+      // flock holds the lock for it (5.97.0: a pid alone, with nobody holding the lock, is a leftover the host removes)
+      const lock183 = spawn('flock', ['-x', path.join(inst, 'ai-node.instance'), 'sleep', '120'], { stdio: 'ignore' }); await sleep(300);
+      fs.writeFileSync(path.join(inst, 'ai-node.lock'), String(lock183.pid));
       const env183 = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') };
       const runLog = path.join(inst, 'run.out'), fd183 = fs.openSync(runLog, 'a');
       const sup = spawn(path.join(inst, 'vr-host'), ['run', '--config', path.join(inst, 'ai-node.json')], { cwd: inst, env: env183, stdio: ['ignore', fd183, fd183] });
@@ -10993,6 +10996,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const st = spawnSync(path.join(dl, 'vr-host'), ['status'], { cwd: dl, env: env183, encoding: 'utf8', timeout: 30000 });
       const upd = spawnSync(path.join(dl, 'vr-host'), ['update'], { cwd: dl, env: env183, encoding: 'utf8', timeout: 30000 });
       const askedInstalled = fs.existsSync(path.join(inst, '.update-now')), askedDownload = fs.existsSync(path.join(dl, '.update-now'));
+      try { lock183.kill(); } catch {}
       const runner183 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'runner.rs'), 'utf8'), laws183 = fs.readFileSync(path.join(MILLS, 'LAWS.md'), 'utf8');
       check('R183', L183,
         stillUp && (supOut.match(/another AI host runs in this folder/g) || []).length === 1 && !/already running \(pid \d+\); nothing to do\.[\s\S]*already running/.test(supOut)

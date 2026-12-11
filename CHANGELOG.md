@@ -29,8 +29,9 @@ MINOR: **Agent messages go where they belong, and the AI host comes back after a
   and whether it is disabled, and say what to run. The host reports its start mode to the hub, and My AI hosts warns
   "won't come back after a reboot until someone signs in" or "start at boot is broken". A leftover `ai-node.lock` after
   a power cut no longer makes the host wait forever (it counts only while the instance lock is held). The hub logs host
-  offline / back / connected with how long it was down (hub-*.jsonl). The task XML builder moved into
-  pgm-platform-internal (`schtask`), shared with the linked machine's service. Windows behaviour is cross-compiled and
+  offline / back / connected with how long it was down (hub-*.jsonl). The task XML builder is
+  pgm-platform-internal's `schtask`; the linked machine's service (pgm-net-internal) keeps its own copy for now, because
+  Jcode PGM mirrors pgm-net-internal but not pgm-platform-internal (a follow-up: mirror it, then share the builder). Windows behaviour is cross-compiled and
   unit-tested here; it was not run on a Windows machine.
 
 ## 5.96.0 — 2026-12-10
