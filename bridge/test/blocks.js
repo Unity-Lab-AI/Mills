@@ -94,6 +94,7 @@ module.exports = [
   { id: 'where-working', title: 'where a person works', ids: ['R230', 'R231', 'R232', 'R233', 'R234'], needs: [], modes: ['rust'] },
   { id: 'ai-presence', title: 'presence for AIs and tools', ids: ['R250', 'R251', 'R252', 'R253', 'R254'], needs: ['chat-e2e'], modes: ['rust'] },
   { id: 'agent-talk', title: 'agent-to-agent messages', ids: ['R480', 'R481', 'R482', 'R482p', 'R483', 'R484c', 'R525', 'R484'], needs: ['chat-e2e'], modes: ['rust'] },
+  { id: 'agent-routing', title: 'Agent messages go to the session on their project, with the thread so far (5.97.0)', ids: ['R913'], needs: [], modes: ['rust'] },
   { id: 'start-work', title: 'one start-work flow', ids: ['R245', 'R246', 'R486', 'R247', 'R248', 'R249'], needs: [], modes: ['rust'] },
   { id: 'board-archive', title: 'the board\'s archive', ids: ['R487'], needs: [], modes: ['rust'] },
   { id: 'planner-assess', title: 'the planner re-assesses the board', ids: ['R490'], needs: [], modes: ['rust'] },

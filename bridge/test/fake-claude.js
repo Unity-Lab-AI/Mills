@@ -417,7 +417,9 @@ process.stdin.on('end', async () => {
         continue;
       }
       if (!echo && kind !== 'ask' && kind !== 'review') { res.push({ who, kind, thread, answered: false }); continue; }
-      const r = await tool('agent_reply', { thread, text: echo ? text : 'reply: ' + text });
+      // R913: a message with HISTORY? says whether the thread so far came with it and whether its person's own page words were marked
+      const hist = /HISTORY\?/.test(text) ? ' [history ' + (input.includes('[earlier in this thread') ? 'yes' : 'no') + ', own words ' + (/THEMSELVES, written on the page[^\n]*r913 my own decision/.test(input) ? 'yes' : 'no') + ']' : '';
+      const r = await tool('agent_reply', { thread, text: echo ? text : 'reply: ' + text + hist });
       res.push({ who, kind, thread, answered: r.ok === true, error: r.ok ? undefined : r.error });
     }
     out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'AGENTREPLY:' + JSON.stringify(res) }] } });

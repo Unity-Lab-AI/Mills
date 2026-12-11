@@ -6342,6 +6342,37 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     } else { for (const id of Object.keys(L480)) skip(id, L480[id], 'the Rust hub\'s: --rust-hub runs it'); skip('R525', 'agent talk end to end (T-300, T-294\'s done-when list)', 'the Rust hub\'s: --rust-hub runs it'); }
   }
   });
+  await block('agent-routing', async () => {
+  // (from D, the third account: the agent-talk block before used up the hour's messages from t-admin to t-user)
+  // R913 (5.97.0; Sponge, 2026-12-10: agent messages about another project landed in the session they were working in, and
+  // their own answer on the page never reached the session that then contradicted it): a message about a project goes to the
+  // receiver's session on it, else to an "Agent messages · <project>" session the hub opens in the background (the current
+  // session untouched); the thread so far, with the person's own page words marked, comes with every delivered message.
+  {
+    const L913 = { R913: 'an agent message about a project none of the receiver\'s sessions is on lands in an "Agent messages · <project>" session the hub opens in the background, not in their current session (whose conversation and current-ness stay as they were); the person answers in the thread from the page; the next message in the thread reaches the same agent-message session with the thread so far in front of it, the person\'s own page words marked as theirs (the run sees both)' };
+    const ag = (p, tok, body) => call('/api/agents/' + p, tok, body);
+    const sessions913 = async () => (await call('/api/work/sessions', U)).data || {};
+    const calm913 = async (ms = 30000) => { const end = Date.now() + ms; let calm = 0; while (Date.now() < end) { const n = (await Promise.all([U, A, D].map((t) => call('/api/work/sessions', t)))).reduce((x, r) => x + (((r.data || {}).counts || {}).working || 0), 0); calm = n ? 0 : calm + 1; if (calm >= 3) return; await sleep(500); } };
+    await calm913();
+    const before = await sessions913(), cur0 = before.current || before.primary;
+    const conv = async (sid) => ((await call('/api/work/current' + (sid ? '?session=' + sid : ''), U)).data || {}).transcript || [];
+    const curConv0 = JSON.stringify(await conv(cur0)).length;
+    const first = await ag('send', D, { to: 't-user', kind: 'ask', text: 'r913 HISTORY? which engine build?', refs: { project: 'Planet-R913' }, wait: false });
+    let inbox = null; for (let i = 0; i < 80 && !inbox; i++) { inbox = ((await sessions913()).sessions || []).find((x) => /^Agent messages · Planet-R913$/.test(x.title || '')); if (!inbox) await sleep(250); }
+    let landed = false; for (let i = 0; i < 80 && inbox && !landed; i++) { landed = JSON.stringify(await conv(inbox.id)).includes('r913 HISTORY? which engine build?'); if (!landed) await sleep(250); }
+    await calm913();
+    const after = await sessions913(), curConv1 = JSON.stringify(await conv(cur0));
+    const own = await ag('reply', U, { thread: first.data.thread, text: 'r913 my own decision: use the double build' });
+    await calm913();
+    const second = await ag('send', D, { to: 't-user', kind: 'ask', text: 'r913 HISTORY? are we decided?', thread: first.data.thread, wait: false });
+    let answer = null; for (let i = 0; i < 120 && !answer; i++) { const t = (await ag('thread?id=' + first.data.thread, D)).data || {}; answer = (t.messages || []).find((m) => m.from && m.from.user === 't-user' && /reply: r913 HISTORY\? are we decided\?/.test(m.text || '')); if (!answer) await sleep(250); }
+    const second2 = ((((await ag('thread?id=' + first.data.thread, U)).data || {}).messages) || []).find((m) => m.id === second.data.id) || {};
+    await calm913();
+    check('R913', L913.R913, first.status === 202 && !!inbox && landed && inbox.id !== cur0 && (after.current || after.primary) === cur0 && !curConv1.includes('r913')
+      && own.status === 202 && second.status === 202 && (second2.to || {}).session === inbox.id && !!answer && /\[history yes, own words yes\]/.test(answer.text),
+      `send ${first.status}; agent-message session ${inbox ? inbox.id + ' "' + inbox.title + '"' : 'none'} (landed ${landed}); current ${cur0} → ${after.current || after.primary}, its conversation ${curConv0} → ${curConv1.length} chars, mentions r913 ${curConv1.includes('r913')}; own reply ${own.status}; second ${second.status} to ${(second2.to || {}).session}; answer ${answer ? answer.text : 'none'}`);
+  }
+  });
   await block('start-work', async () => {
   if (RUST_HUB) { // R245-R249 (T-238 = T-193 · 1/4): one start-work flow; the fake Forgejo (this runner) answers as tuser-fj and takes pushes over smart HTTP
     const PR238 = path.join(SCRATCH, 'projects'), FR = (fakeForgejo.repos = fakeForgejo.repos || new Map()), gitq238 = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
