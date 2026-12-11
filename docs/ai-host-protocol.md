@@ -300,7 +300,10 @@ From `ai_hosts.rs`:
 
 - A host is online while a poll is waiting or it was seen within `aiNodeOfflineMs` (default 60 s), and not paused from
   the hub (`online_here`).
-- A 5-second loop logs each host going OFFLINE or back (`watch`).
+- A 5-second loop logs each host going OFFLINE or back (`watch`), and writes the same as a structured line to the
+  hub's log (`bridge/logs/hub-*.jsonl`, area `ai-host`: `host offline` / `host back` / `host connected`, with the host
+  id, nickname, owner, `event`, how long it was up or down in seconds (`upS` / `downS`) and its last `boot` report), so
+  "how long was Gee's host down, and why did it not come back" can be read afterwards.
 - Calls to an offline host fail at once with 503 "is offline right now" (`provider_fetch_for`, `login_fetch_for`,
   `run_work_via`). Without an engine host, Unity answers with `OFFLINE_TEXT`.
 - A queued job nobody picks up within 40 s fails (`PICKUP_MS`). A relayed call with no answer in 5 minutes fails
@@ -310,6 +313,55 @@ From `ai_hosts.rs`:
 
 On the host side, `main_loop` retries with a growing delay up to `reconnect.maxDelaySeconds`, and after a 401 it waits
 60 seconds.
+
+## Start at boot
+
+A host that nothing starts after a reboot or a power cut is gone until someone starts it by hand (2026-12-10: Gee's
+host, the team's only Claude, was down 13 h 47 min). From `pgm-platform-internal/src/service.rs`, `schtask.rs` and
+`vr-host/src/control.rs`:
+
+- **Windows modes** (`vr-host boot <mode>`): `task` (the default), `service`, `sign-in`, `off`.
+  - `task`: a per-user Scheduled Task named "VibeRoller AI Host" that runs the INSTALLED `vr-hostw.exe run --config …`
+    in the host folder. Always a logon trigger for the person. Made with administrator rights (`vr-host boot task
+    --at-boot`, or `vr-host boot boot`, which asks Windows once) it also has a boot trigger 30 s after boot and runs as
+    the person without a password (LogonType S4U, least privilege): their profile and Claude login, whether anyone signs
+    in or not. Without administrator rights: the person's interactive token, at sign-in only. One instance
+    (IgnoreNew), never stopped for batteries or a time limit, started late when a start was missed, restarted every
+    minute when it fails (999 times). The XML is written UTF-16LE with a BOM and registered with `schtasks /Create /TN
+    <name> /XML <file> /F`; the same builder makes a linked machine's task (`pgm-net-internal` `machine::service`).
+  - `service`: the VibeRollerAIHost Windows service (LocalSystem, administrator once).
+  - `sign-in`: the HKCU Run value (no restart, only when someone signs in; Task Manager → Startup apps can switch it
+    off). Kept for whoever chooses it; no longer the default.
+  - Choosing one removes the others (the task with `schtasks /Delete`, the Run value, the service).
+- **Linux modes**: `service` (the system unit, sudo), `user` (a user unit; at boot only with lingering on), `off`.
+- **The check** (`boot_health`): the entry is there, starts the installed program (`vr-hostw.exe` or `vr-host.exe` of
+  the installed folder, compared case-insensitively on Windows with `%VARIABLES%` expanded and `\\?\` dropped), is
+  switched on (the task's `Settings/Enabled`; the Run value's StartupApproved byte, odd = disabled; the unit enabled)
+  and, for the task, whether it has the boot trigger. `vr-host status` says "scheduled task, at boot and at sign-in,
+  OK", "… only at sign-in: run `vr-host boot task --at-boot` once as administrator …" or "BROKEN: points at <path> …";
+  `vr-host doctor` has a fix for each (`boot`, `atboot`).
+- **The owner's choice** is kept in ai-node.json as `bootMode` (set by `vr-host boot`, the control app, doctor's fix and
+  `install --boot`). A repair never records one.
+- **Self-repair** (`control::heal`, run by the installed host at every start and by `vr-host install`): an explicit
+  `off` is never touched; a host started by a service manager (the Windows service, a systemd unit) only says what is
+  wrong; a working entry is left alone, except the Run key, which becomes the task unless `sign-in` was chosen; a
+  missing, disabled or wrong-program entry (or a task that also has a Run value next to it) becomes the default for the
+  installed program (Windows: the task, at sign-in, never with an administrator prompt; Linux: the user unit). A broken
+  Windows service or Linux system unit needs administrator / sudo, so it is only said (on Windows repaired when the
+  process has the rights). One line in ai-node.log says what was repaired.
+- **The hub hears it**: the host's report (`POST /node/status`) carries `boot: { mode, ok, atBoot, why }` (checked at
+  start and every 10 minutes; optional, an older hub ignores it). The hub keeps it cleaned (`clean_boot`) and passes it
+  on with the host (`pub_host`, `status_for`, `overview`: `boot`). AI Admin → My AI hosts shows "won't come back after a
+  reboot until someone signs in" when `atBoot` is false and "start at boot is broken: <why>" when it is not ok.
+- **A leftover lock never keeps it down** (`Folder::host_pid`): the pid in `ai-node.lock` counts only while a process
+  holds the OS instance lock `ai-node.instance`. When that lock can be taken, nothing runs and `ai-node.lock` is removed.
+  Only a folder without an instance file (an older host, the JavaScript host) falls back to the pid, and never to this
+  process, its parent (the supervisor) or that one's parent (`vr-hostw`), whose pids Windows hands out again after a
+  reboot.
+
+Not verified on Windows (no Windows machine here): that `schtasks` accepts the XML as written, that an S4U task gets the
+person's profile and Claude login, whether a task registered with administrator rights can be replaced or deleted
+without them, and that `RestartOnFailure` restarts `vr-hostw` after a non-zero exit.
 
 ## The dev hub borrowing hosts (T-335)
 

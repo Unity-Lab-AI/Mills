@@ -16,8 +16,14 @@ pub fn standard_dir() -> PathBuf {
     else { home().join(".local").join("share").join("viberoller").join("ai-host") }
 }
 pub fn config(dir: &str) -> PathBuf { PathBuf::from(dir).join("ai-node.json") }
+/// The installed AI host program (vr-host installs itself into [`standard_dir`]), when there is one: what start at boot
+/// must run. This app's own copy goes when the app is removed or moved (vr-desktop is retired), and a start-at-boot entry
+/// pointing at it then starts nothing (VibeRoller 5.97).
+pub fn installed_exe() -> Option<PathBuf> { Some(standard_dir().join(if cfg!(windows) { "vr-host.exe" } else { "vr-host" })).filter(|p| p.exists()) }
 fn vrhost(dir: &str, args: &[&str]) -> Result<(i32, String), String> {
-    let exe = host_exe();
+    // start at boot is set by the installed program (it registers itself, and checks the entry at every start); the copy
+    // next to this app only when nothing is installed (and vr-host's `boot` registers the installed one when there is)
+    let exe = if args.first() == Some(&"boot") { installed_exe().unwrap_or_else(host_exe) } else { host_exe() };
     if !exe.exists() { return Err(format!("The AI host program is not next to this app ({}).", exe.display())); }
     let mut c = std::process::Command::new(&exe);
     c.args(args).arg("--config").arg(config(dir)).stdin(std::process::Stdio::null());
@@ -30,7 +36,7 @@ pub fn status(dir: &str) -> Value {
     if !config(dir).exists() { return json!({ "configured": false, "running": false, "installed": host_exe().exists() }); }
     match vrhost(dir, &["status", "--json"]) { Ok((_, out)) => serde_json::from_str(&out).unwrap_or_else(|_| json!({ "configured": true, "error": out })), Err(e) => json!({ "configured": true, "error": e }) }
 }
-/// "start" | "stop" | "pause" | "resume" | "restart" | "update" | "boot-user" / "boot-service" / "boot-sign-in" / "boot-off"
+/// "start" | "stop" | "pause" | "resume" | "restart" | "update" | "boot-task" / "boot-user" / "boot-service" / "boot-sign-in" / "boot-off"
 pub fn act(dir: &str, what: &str) -> Result<String, String> {
     let args: Vec<&str> = match what {
         "start" | "pause" | "resume" | "update" | "restart" => vec![what],

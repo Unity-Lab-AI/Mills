@@ -76,7 +76,6 @@ fn sd_quote(s: &str) -> String {
     if s.is_empty() || s.contains([' ', '\t', ';', '\'']) { format!("\"{s}\"") } else { s }
 }
 fn cmd_quote(s: &str) -> String { format!("\"{}\"", s.replace('"', "")) }
-fn xml(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
 fn sh_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
 
 impl Unit {
@@ -124,26 +123,15 @@ WantedBy=default.target
     }
 
     /// The Windows Scheduled Task (XML): at this person's logon, least privilege, restarted when it fails, no time limit.
+    /// pgm-platform-internal's builder (the one the AI host's start at boot uses too), declared UTF-8 here: the file is
+    /// written as UTF-8 for a person to read next to the scripts.
     pub fn task_xml(&self) -> String {
         let args = self.full_args().iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ");
-        format!(
-"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
-<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
-  <RegistrationInfo><Description>{display}: serves this computer to its owner's hub as a linked machine. Per-user, no administrator.</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{account}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id=\"Author\"><UserId>{account}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>99</Count></RestartOnFailure>
-    <Hidden>true</Hidden>
-  </Settings>
-  <Actions Context=\"Author\"><Exec><Command>{exe}</Command><Arguments>{args}</Arguments></Exec></Actions>
-</Task>
-", display = xml(&self.display), account = xml(&self.windows_account()), exe = xml(&self.exe.display().to_string()), args = xml(&args))
+        pgm_platform_internal::schtask::xml(&pgm_platform_internal::schtask::TaskDef {
+            description: format!("{}: serves this computer to its owner's hub as a linked machine. Per-user, no administrator.", self.display),
+            account: self.windows_account(), command: self.exe.display().to_string(), args, working_dir: String::new(),
+            at_boot: false, restart_count: 99, hidden: true,
+        }).replacen("encoding=\"UTF-16\"", "encoding=\"UTF-8\"", 1)
     }
 
     fn unit_file_name(&self) -> String { format!("{}.service", self.name) }
@@ -325,6 +313,7 @@ mod tests {
         assert!(!t.contains("HighestAvailable") && !t.contains("LocalSystem") && !t.contains("S-1-5-18"), "no admin, no SYSTEM");
         assert!(t.contains("<Command>C:\\Program Files\\VR\\vr-host.exe</Command>") && t.contains("machine run --state D:\\Home\\ann\\AppData\\Local\\VibeRoller\\machine"));
         assert!(t.contains("ann"));
+        assert!(t.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"), "written as UTF-8, declared so");
         let c = u.install_cmd();
         assert!(c.contains("schtasks /Create") && c.contains("/XML") && c.contains("vibe-roller-machine.task.xml") && c.contains("\r\n"));
         assert!(!c.contains("sc create") && !c.contains("LocalSystem"));

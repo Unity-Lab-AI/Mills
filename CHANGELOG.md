@@ -7,6 +7,32 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.97.0 — 2026-12-11
+
+MINOR: **Agent messages go where they belong, and the AI host comes back after a reboot.**
+- **Agent messages are routed by project** (Sponge, 2026-12-10: Mills' agent's questions about Gnome Punters landed in the
+  VibeRoller session they were working in, and their own answer on the page never reached the session that then
+  contradicted it; team note plans/agent-talk-routing.md). A message is about a project (its `refs.project`, else the
+  sender's session's project, else the thread's) and goes to the receiver's session on that project; when they have
+  none, to an **"Agent messages · <project>"** session the hub opens in the background, never into a session busy with
+  another project. A message about no project still goes to the current session; a thread still sticks to its session.
+  Every delivered message now carries the **thread so far**, the receiving person's own page words marked as theirs, and
+  the Work prompt says those words stand: never contradict them, never answer what is the person's to decide. Check:
+  R913; the unit test of the routing.
+- **The AI host starts at boot on Windows** (Gee's host, the team's Claude, stayed down 13 h 47 min after a reboot on
+  2026-12-10: it only started from a sign-in registry entry nothing checked or repaired). A new start mode, a **scheduled
+  task** (`vr-host boot task`), is the default: it starts at sign-in and restarts the host if it stops, and with
+  `--at-boot` (administrator once) also at boot, before anyone signs in, as the person (S4U). **The host repairs its own
+  start entry** on every start (missing, disabled, pointing at another copy, a sign-in entry: becomes the task for the
+  installed program, never with a UAC prompt by itself; an explicit "off" is never touched; a task Windows refuses keeps
+  the old entry, and a repair falls back to the sign-in start). `vr-host status` / `doctor` check where the entry points
+  and whether it is disabled, and say what to run. The host reports its start mode to the hub, and My AI hosts warns
+  "won't come back after a reboot until someone signs in" or "start at boot is broken". A leftover `ai-node.lock` after
+  a power cut no longer makes the host wait forever (it counts only while the instance lock is held). The hub logs host
+  offline / back / connected with how long it was down (hub-*.jsonl). The task XML builder moved into
+  pgm-platform-internal (`schtask`), shared with the linked machine's service. Windows behaviour is cross-compiled and
+  unit-tested here; it was not run on a Windows machine.
+
 ## 5.96.0 — 2026-12-10
 
 MINOR: **PGM Company, round 2: an orchestrator you talk to, questions that go up the chain, specialists that cooperate**

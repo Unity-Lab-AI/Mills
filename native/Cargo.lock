@@ -4344,6 +4344,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "pgm-core-internal",
+ "pgm-platform-internal",
  "reqwest",
  "rustls",
  "serde",

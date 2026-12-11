@@ -6226,6 +6226,9 @@ function hostLiveText(h, now) {
   for (const [pid, msg] of Object.entries(st.logins || {})) if (msg) bits.push('login ' + pid + ': ' + msg);
   if (st.lastUpdate) bits.push('last update: ' + st.lastUpdate + (st.lastUpdateAt ? ' (' + hostAgo(now - st.lastUpdateAt) + ' ago)' : ''));
   if (st.pending) bits.push(st.pending);
+  // how it starts at boot, as the host last checked (5.97: a host that only a sign-in started stayed down 13 h after a power cut)
+  const boot = h.boot || st.boot;
+  if (boot && boot.mode) bits.push(boot.ok === false ? 'start at boot is broken: ' + (boot.why || boot.mode) : boot.atBoot === false ? 'won\'t come back after a reboot until someone signs in' + (boot.mode === 'off' ? '' : ' (on the PC, once as administrator: vr-host boot task --at-boot)') : 'starts at boot');
   const sl = h.sessionLimits; // T-286: the host's own Work-session limits
   if (sl) { const ex = Object.entries(sl.exceptions || {}).map(([u, n]) => nickOf(u) + ' ' + n); bits.push('Work sessions: ' + sl.perUser + ' per person, ' + sl.perProvider + ' per provider' + (ex.length ? ' (' + ex.join(', ') + ')' : '') + (sl.ownerBypass ? ', you may exceed them' : '')); }
   if (h.control && h.online && !h.statusFresh && h.statusAgeMs) bits.push('status ' + hostAgo(h.statusAgeMs) + ' old');

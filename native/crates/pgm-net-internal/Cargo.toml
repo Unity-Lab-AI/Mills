@@ -16,6 +16,7 @@ test-hooks = []
 
 [dependencies]
 pgm-core-internal = { path = "../pgm-core-internal" }
+pgm-platform-internal = { path = "../pgm-platform-internal" }
 bytes = "1.12.1"
 ed25519-dalek = "2"
 hex = "0.4.3"

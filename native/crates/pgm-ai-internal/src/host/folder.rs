@@ -38,24 +38,48 @@ impl Folder {
     pub fn sandbox(&self) -> PathBuf { self.dir.join("..").join("Api").join("sandbox") }
     pub fn read_json(&self, p: &Path) -> Option<Value> { std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()) }
     pub fn status_json(&self) -> Value { self.read_json(&self.status()).unwrap_or_else(|| json!({})) }
-    /// The pid in the lock file, if that process is alive.
+    /// The instance lock file.
     pub fn instance(&self) -> PathBuf { self.f("ai-node.instance") }
     /// Whether a process holds this folder's instance lock right now (an OS lock: a host that ended, however it ended,
     /// holds none).
     /// Only asks: no file is made (a folder no host ever ran in has none, and nobody holds a lock that is not there).
-    pub fn instance_held(&self) -> bool {
-        let Ok(f) = std::fs::OpenOptions::new().write(true).open(self.instance()) else { return false };
-        match f.try_lock() { Ok(()) => { let _ = f.unlock(); false } Err(_) => true }
+    pub fn instance_held(&self) -> bool { self.instance_state() == Instance::Held }
+    /// The instance lock's state: no file, held by a process, or there and free.
+    pub fn instance_state(&self) -> Instance {
+        let Ok(f) = std::fs::OpenOptions::new().write(true).open(self.instance()) else { return Instance::Missing };
+        match f.try_lock() { Ok(()) => { let _ = f.unlock(); Instance::Free } Err(_) => Instance::Held }
     }
-    /// The running host's pid, when a host runs in this folder. A host holds the instance lock (5.87.0); one older than
-    /// that holds none, so its pid counts only while that pid is still a host program. VibeRoller 5.87.0: a pid alone was
-    /// trusted, and after a power-off Windows had often given the old pid to another program at boot, so the host waited
-    /// for that program "to end" for ever and never connected until it was restarted by hand.
+    /// The running host's pid, when a host runs in this folder. A host holds the instance lock (5.87.0), so the pid in
+    /// ai-node.lock counts only while that lock is held. When the lock can be taken, nothing runs here and ai-node.lock
+    /// is a leftover (a crash, a power cut): it is removed. Only a folder with no instance file at all (an older host,
+    /// the JavaScript host) falls back to the pid: alive, a host program, and neither this process, its parent (the
+    /// supervisor) nor that one's parent (vr-hostw). VibeRoller 5.87.0: a pid alone was trusted, and after a power-off
+    /// Windows had often given the old pid to another program at boot (the supervisor itself among them), so the host
+    /// waited for it "to end" for ever and never connected until it was restarted by hand.
     pub fn host_pid(&self) -> Option<u32> {
         let pid: Option<u32> = std::fs::read_to_string(self.lock()).ok().and_then(|t| t.trim().parse().ok());
-        if self.instance_held() { return Some(pid.unwrap_or(0)); }
-        let pid = pid.filter(|p| *p != 0)?;
-        (pid_alive(pid) && is_host_program(pid)).then_some(pid)
+        let me = std::process::id();
+        let parent = pgm_platform_internal::proc::parent_pid(me);
+        let grandparent = parent.and_then(pgm_platform_internal::proc::parent_pid);
+        let ours: Vec<u32> = [Some(me), parent, grandparent].into_iter().flatten().collect();
+        let (out, stale) = judge_lock(self.instance_state(), pid, &ours, &|p| pid_alive(p) && is_host_program(p));
+        // only the leftover read here (a host that took the lock since has written its own pid)
+        if stale && std::fs::read_to_string(self.lock()).ok().and_then(|t| t.trim().parse::<u32>().ok()) == pid { let _ = std::fs::remove_file(self.lock()); }
+        out
+    }
+}
+
+/// The folder's instance lock (ai-node.instance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instance { Missing, Held, Free }
+/// Which host runs, from the instance lock and the pid in ai-node.lock (pure): (the pid, or 0 when a host holds the lock
+/// and its pid is unknown; whether ai-node.lock is a leftover to remove). `ours` = this process and its parents, never a
+/// host that runs; `host_alive` = that pid is alive and a host program.
+pub fn judge_lock(state: Instance, pid: Option<u32>, ours: &[u32], host_alive: &dyn Fn(u32) -> bool) -> (Option<u32>, bool) {
+    match state {
+        Instance::Held => (Some(pid.unwrap_or(0)), false),
+        Instance::Free => (None, pid.is_some()),
+        Instance::Missing => (pid.filter(|p| *p != 0 && !ours.contains(p) && host_alive(*p)), false),
     }
 }
 
@@ -94,5 +118,38 @@ mod tests {
         std::fs::write(f.instance(), b"").unwrap();
         assert!(!f.instance_held());
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_leftover_lock_is_removed_and_a_held_one_is_trusted() {
+        let d = std::env::temp_dir().join(format!("vr-folder-stale-{}", pgm_core_internal::crypto::random_hex(4)));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = Folder { config: d.join("ai-node.json"), dir: d.clone() };
+        // after a power cut: the lock file names a pid (here this very test, alive), nobody holds the instance lock
+        std::fs::write(f.instance(), b"").unwrap();
+        std::fs::write(f.lock(), std::process::id().to_string()).unwrap();
+        assert_eq!(f.instance_state(), Instance::Free);
+        assert_eq!(f.host_pid(), None, "a free instance lock: nothing runs, whatever the pid");
+        assert!(!f.lock().exists(), "the leftover is removed");
+        // a host that runs holds the instance lock: its pid counts
+        let held = std::fs::OpenOptions::new().write(true).open(f.instance()).unwrap();
+        held.try_lock().unwrap();
+        std::fs::write(f.lock(), "4242").unwrap();
+        assert_eq!(f.host_pid(), Some(4242));
+        assert!(f.lock().exists());
+        drop(held);
+        assert_eq!(f.host_pid(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn the_supervisor_and_its_parent_are_never_the_host() {
+        let alive = |_: u32| true;
+        assert_eq!(judge_lock(Instance::Missing, Some(500), &[700, 600, 500], &alive), (None, false), "the pid is our own parent's");
+        assert_eq!(judge_lock(Instance::Missing, Some(501), &[700, 600, 500], &alive), (Some(501), false), "an older host without the instance lock");
+        assert_eq!(judge_lock(Instance::Missing, Some(501), &[700], &|_| false), (None, false), "dead, or not a host program");
+        assert_eq!(judge_lock(Instance::Missing, Some(0), &[], &alive), (None, false));
+        assert_eq!(judge_lock(Instance::Free, Some(501), &[], &alive), (None, true), "stale: remove it");
+        assert_eq!(judge_lock(Instance::Free, None, &[], &alive), (None, false));
+        assert_eq!(judge_lock(Instance::Held, None, &[], &alive), (Some(0), false));
+        assert_eq!(judge_lock(Instance::Held, Some(700), &[700], &alive), (Some(700), false), "held: the host itself asks too");
     }
 }
