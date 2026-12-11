@@ -4,7 +4,9 @@
 //! `runs/r<n>.json` with its `runs/r<n>.ndjson` stream, `queue.json` (the wake queue per agent) and `warned.json` (the
 //! budget warnings already given, `<scope>:<YYYY-MM>`). Every record is a `serde_json::Value` with its key order kept,
 //! so unknown fields survive a read and a write; every write goes through a temporary file and a rename. The counters
-//! for ids live in `company.json` (`counters: { issue, run, approval, routine }`).
+//! for ids live in `company.json` (`counters: { issue, run, approval, routine }`). Round 2 adds `questions/q<n>.json`
+//! (counter `question`, made on first use) and the chat with the orchestrator, `chat.jsonl` (one message per line,
+//! counter `message`; a read keeps the last [`CHAT_KEEP`]), and wakes that carry a question or a message id.
 use crate::model::check_id;
 use pgm_core_internal::{now_ms, Error, Result};
 use serde_json::{json, Map, Value};
@@ -15,6 +17,9 @@ use std::path::{Path, PathBuf};
 pub const DIR: &str = ".company";
 /// What `.company/.gitignore` says: the run records, the wake queue and the warning marks are this machine's.
 pub const GITIGNORE: &str = "runs/\nqueue.json\nwarned.json\n";
+
+/// A read of the chat keeps at most this many of the last messages (the file itself may be longer).
+pub const CHAT_KEEP: usize = 400;
 
 /// The files of one company folder.
 #[derive(Debug, Clone)]
@@ -161,6 +166,23 @@ impl Store {
     /// Writes a routine record.
     pub fn write_routine(&self, v: &Value) -> Result<()> { write_json(&self.record("routines", v["id"].as_str().unwrap_or(""))?, v) }
 
+    /// Every question, in the order they were made.
+    pub fn questions(&self) -> Vec<Value> { every_json(&self.path("questions")) }
+    /// One question by id.
+    pub fn question(&self, id: &str) -> Option<Value> { self.record("questions", id).ok().and_then(|p| read_json(&p)) }
+    /// Writes a question record (by its `id`; the folder is made on first use).
+    pub fn write_question(&self, v: &Value) -> Result<()> { write_json(&self.record("questions", v["id"].as_str().unwrap_or(""))?, v) }
+
+    /// Appends one chat message `{ id, at, by, who, text, run? }` to `chat.jsonl`.
+    pub fn append_chat(&self, msg: &Value) -> Result<()> { append_line(&self.path("chat.jsonl"), msg) }
+    /// The chat's last `limit` messages, oldest first (at most [`CHAT_KEEP`]; 0 means [`CHAT_KEEP`]).
+    pub fn chat(&self, limit: usize) -> Vec<Value> {
+        let all = read_lines(&self.path("chat.jsonl"));
+        let n = if limit == 0 { CHAT_KEEP } else { limit.min(CHAT_KEEP) };
+        let start = all.len().saturating_sub(n);
+        all[start..].to_vec()
+    }
+
     /// Every run record (local), in the order they were made.
     pub fn runs(&self) -> Vec<Value> { every_json(&self.path("runs")) }
     /// One run by id.
@@ -199,6 +221,22 @@ impl Store {
         let mut r = json!({ "reason": reason, "at": now_ms() });
         if let Some(i) = issue { r["issue"] = json!(i); }
         if let Some(c) = comment { r["comment"] = c; }
+        if let Some(a) = entry["reasons"].as_array_mut() { a.push(r); }
+        self.write_queue(&q)?;
+        Ok(true)
+    }
+    /// Queues a wake with extra fields (`{ question: id }`, `{ message: id }` ...): `{ reason, issue?, at, ...extra }`.
+    /// The same reason with the same issue and the same extra fields is kept once. True when something was added.
+    pub fn enqueue_with(&self, agent: &str, reason: &str, issue: Option<&str>, extra: Value) -> Result<bool> {
+        let mut q = self.queue();
+        let entry = q.entry(agent.to_string()).or_insert_with(|| json!({ "reasons": [] }));
+        if !entry["reasons"].is_array() { entry["reasons"] = json!([]); }
+        let fields = extra.as_object().cloned().unwrap_or_default();
+        let same = |r: &Value| r["reason"] == reason && r["issue"].as_str() == issue && r["comment"].is_null() && fields.iter().all(|(k, v)| r.get(k) == Some(v));
+        if entry["reasons"].as_array().map(|a| a.iter().any(same)).unwrap_or(false) { return Ok(false); }
+        let mut r = json!({ "reason": reason, "at": now_ms() });
+        if let Some(i) = issue { r["issue"] = json!(i); }
+        for (k, v) in fields { if k != "reason" && k != "at" { r[k] = v; } }
         if let Some(a) = entry["reasons"].as_array_mut() { a.push(r); }
         self.write_queue(&q)?;
         Ok(true)
@@ -289,6 +327,26 @@ mod tests {
         s.append_run_line("r1", "{\"type\":\"start\"}\n").unwrap();
         s.append_run_line("r1", "{\"type\":\"done\"}").unwrap();
         assert_eq!(s.run_log("r1", 1), vec!["{\"type\":\"done\"}"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn questions_the_chat_and_wakes_with_extra_fields() {
+        let root = tmp("round2");
+        let s = Store::new(&root);
+        s.create(&json!({ "schema": 1, "name": "Acme", "prefix": "ACME", "counters": { "issue": 0 } })).unwrap();
+        assert_eq!(s.next("question").unwrap(), 1, "the counter is made on first use");
+        s.write_question(&json!({ "id": "q1", "from": "agent:dev", "to": "ceo", "text": "Which?", "status": "open", "createdAt": 1 })).unwrap();
+        s.write_question(&json!({ "id": "q2", "from": "agent:ceo", "to": "board", "text": "Which?", "status": "open", "createdAt": 1 })).unwrap();
+        assert_eq!(s.questions().iter().map(|q| q["id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["q1", "q2"]);
+        assert_eq!(s.question("q2").unwrap()["to"], "board");
+        for n in 1..=5 { s.append_chat(&json!({ "id": format!("m{n}"), "text": n })).unwrap(); }
+        assert_eq!(s.chat(2).iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["m4", "m5"]);
+        assert_eq!(s.chat(0).len(), 5);
+        assert!(s.enqueue_with("ceo", "question", None, json!({ "question": "q1" })).unwrap());
+        assert!(!s.enqueue_with("ceo", "question", None, json!({ "question": "q1" })).unwrap(), "kept once");
+        assert!(s.enqueue_with("ceo", "question", None, json!({ "question": "q2" })).unwrap());
+        assert_eq!(s.take_queue("ceo").unwrap()[1]["question"], "q2");
         let _ = std::fs::remove_dir_all(root);
     }
 }

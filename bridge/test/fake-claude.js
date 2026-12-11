@@ -348,8 +348,27 @@ process.stdin.on('end', async () => {
   // ("You are <agent>, <title> at <company>, a company of agents working in this folder." … "Why you are awake" … the
   // contract). The fake does what the contract says for its first issue: company_me (the hub names it as the agent), checks the
   // issue out, comments, marks it done with a comment; the answer prints "HB:" + what it saw, and the result carries a cost.
-  if (/^You are .+, a company of agents working in this folder\./m.test(input) && /Why you are awake/.test(input)) {
+  if (/^You are .+, a company of agents working in this folder\./m.test(input)) {
     const tool = relayTool();
+    // round 2 (5.96.0, R912): an orchestrator, a lead and a specialist. Words in the prompt steer it: R912CHAT (a board
+    // message: the orchestrator answers with company_chat), R912ASK on the specialist's issue (it asks its boss, with
+    // options), R912UP in a question (whoever gets it passes it up: the lead to the orchestrator, the orchestrator to the
+    // board), R912ANSWER (the board's answer reached the specialist: it comments it on its issue)
+    if (/R912/.test(input)) {
+      const meR = ((await tool('company_me', {})).result) || {}, acts = [];
+      const issue = (input.match(/^- ([A-Z0-9]+-\d+) \[/m) || [])[1] || '';
+      const ib = await tool('company_inbox', {});
+      for (const q of ((ib.ok && ib.result.questions) || []).filter((x) => x.status === 'open')) {
+        if (/R912UP/.test(q.text)) { const r = await tool('company_escalate', { id: q.id, note: 'I cannot decide this' }); acts.push(['escalate', q.id, r.ok === true, r.error]); }
+        else { const r = await tool('company_answer', { id: q.id, text: 'peer says: use the cache' }); acts.push(['answer', q.id, r.ok === true, r.error]); }
+      }
+      if (meR.isOrchestrator && /R912CHAT/.test(input)) { const r = await tool('company_chat', { text: 'R912 heard you: I will hand it to the team.' }); acts.push(['chat', r.ok === true, r.error]); }
+      if (!meR.isOrchestrator && /R912ANSWER/.test(input) && issue) { const r = await tool('company_comment', { id: issue, text: 'R912 got the answer: ' + ((input.match(/R912ANSWER (\w+)/) || [])[1] || '?') }); acts.push(['comment', r.ok === true, r.error]); }
+      else if (!meR.isOrchestrator && /R912ASK/.test(input) && issue && !/R912ANSWER/.test(input)) { const r = await tool('company_ask', { text: 'R912UP Postgres or SQLite?', options: ['Postgres', 'SQLite'], issue }); acts.push(['ask', r.ok === true, r.error]); }
+      out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: 'R912:' + JSON.stringify({ me: meR.name || (meR.agent && meR.agent.name), orchestrator: !!meR.isOrchestrator, acts }) }] } });
+      out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: session, uuid: crypto.randomUUID(), result: 'heartbeat done', total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+      return;
+    }
     const id = (input.match(/^- ([A-Z0-9]+-\d+) \[/m) || [])[1] || '';
     const me = await tool('company_me', {});
     const co = id ? await tool('company_checkout', { id }) : { ok: false, error: 'no issue in the prompt' };
@@ -398,7 +417,9 @@ process.stdin.on('end', async () => {
         continue;
       }
       if (!echo && kind !== 'ask' && kind !== 'review') { res.push({ who, kind, thread, answered: false }); continue; }
-      const r = await tool('agent_reply', { thread, text: echo ? text : 'reply: ' + text });
+      // R913: a message with HISTORY? says whether the thread so far came with it and whether its person's own page words were marked
+      const hist = /HISTORY\?/.test(text) ? ' [history ' + (input.includes('[earlier in this thread') ? 'yes' : 'no') + ', own words ' + (/THEMSELVES, written on the page[^\n]*r913 my own decision/.test(input) ? 'yes' : 'no') + ']' : '';
+      const r = await tool('agent_reply', { thread, text: echo ? text : 'reply: ' + text + hist });
       res.push({ who, kind, thread, answered: r.ok === true, error: r.ok ? undefined : r.error });
     }
     out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'AGENTREPLY:' + JSON.stringify(res) }] } });

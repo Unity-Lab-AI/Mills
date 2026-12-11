@@ -6,6 +6,9 @@
 // Hire), Issues (columns by status with an issue drawer: ancestry, comments, status, assignee, checkout), Approvals (what
 // waits for the board: approve / reject / ask for a revision, with the payload), Runs (every heartbeat with its agent, issue,
 // cost, and its log), Costs (the month by agent and model, every budget with its state), Routines (the recurring work).
+// Round 2 (5.96.0): Chat (the board and the orchestrator, the root agent) comes first; Inbox (questions that reached the
+// board, mostly through the orchestrator, then approvals and reviews) replaces Approvals; agents show what they are good
+// at; the issue drawer has the reviewer, the documents and the issue's questions.
 // Nothing is assigned as HTML: all text goes in through textContent. The screen refreshes itself every `refreshMs` (10 s)
 // while it is on screen; every action refreshes at once.
 
@@ -16,8 +19,8 @@
   const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done', 'cancelled'];
   const STATUS_LABEL = { backlog: 'Backlog', todo: 'To do', in_progress: 'In progress', in_review: 'In review', blocked: 'Blocked', done: 'Done', cancelled: 'Cancelled' };
   const PRIORITIES = ['critical', 'high', 'medium', 'low'];
-  const VIEWS = [['overview', 'Overview', 'board'], ['org', 'Org', 'users'], ['issues', 'Issues', 'tasks'], ['approvals', 'Approvals', 'check'], ['runs', 'Runs', 'play'], ['costs', 'Costs', 'chart'], ['routines', 'Routines', 'repeat']];
-  const REASON = { timer: 'timer', assigned: 'assigned work', commented: 'a comment', on_demand: 'woken by hand', routine: 'a routine', approval_decided: 'an approval decided', blockers_resolved: 'blockers resolved', children_completed: 'sub-issues done' };
+  const VIEWS = [['chat', 'Chat', 'chat'], ['inbox', 'Inbox', 'mail'], ['overview', 'Overview', 'board'], ['org', 'Org', 'users'], ['issues', 'Issues', 'tasks'], ['runs', 'Runs', 'play'], ['costs', 'Costs', 'chart'], ['routines', 'Routines', 'repeat']];
+  const REASON = { timer: 'timer', assigned: 'assigned work', commented: 'a comment', on_demand: 'woken by hand', routine: 'a routine', approval_decided: 'an approval decided', blockers_resolved: 'blockers resolved', children_completed: 'sub-issues done', chat: 'the board in the chat', question: 'a question', answered: 'an answer', review_requested: 'a review', changes_requested: 'changes requested' };
 
   // ---- the client over the service: request(method, path, body) through the page's api() when given, else fetch
   function client(o) {
@@ -45,6 +48,11 @@
       routines: () => get('routines'), routine: (b) => post('routine', b), routineRun: (id) => post('routine/run', { id }), routinePause: (id) => post('routine/pause', { id }), routineResume: (id) => post('routine/resume', { id }),
       activity: (limit) => get('activity?limit=' + (limit || 60)), queue: () => get('queue'), tick: () => post('tick'),
       board: () => post('board/sync'), hubGet: () => get('hub'), hubSet: (on) => post('hub', { on }),
+      // round 2 (5.96.0): the chat with the orchestrator, questions up the chain, the board's inbox, documents
+      chat: (limit) => get('chat?limit=' + (limit || 100)), chatPost: (text) => post('chat', { text }),
+      inbox: () => get('inbox'), questions: (q) => get('questions' + (q ? '?' + q : '')), question: (id) => get('question?id=' + enc(id)),
+      ask: (b) => post('question', b), answer: (id, text, choice) => post('question/answer', { id, text, choice }), escalate: (id, note) => post('question/escalate', { id, note }), withdraw: (id) => post('question/withdraw', { id }),
+      document: (id, key, text, baseRev) => post('issue/document', { id, key, text, baseRev }),
     };
   }
 
@@ -58,7 +66,7 @@
     opts = opts || {};
     const cl = client(opts), by = opts.by || 'you', refreshMs = opts.refreshMs === undefined ? 10000 : opts.refreshMs;
     const icon = (name) => { if (opts.icon) return opts.icon(name); const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); s.setAttribute('class', 'ic'); s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
-    const S = { view: 'overview', company: null, agents: [], issues: [], approvals: [], runs: [], costs: null, routines: [], activity: [], hub: null, open: null, openRun: null, month: '', error: '', loading: false, gen: 0, timer: null, destroyed: false };
+    const S = { view: 'chat', company: null, agents: [], issues: [], approvals: [], runs: [], costs: null, routines: [], activity: [], chat: [], inbox: { questions: [], approvals: [], reviews: [], chatUnread: 0 }, questions: [], docKey: 'plan', hub: null, open: null, openRun: null, month: '', error: '', loading: false, gen: 0, timer: null, destroyed: false };
     const btn = (label, onclick, cls, title, ico) => h('button', { type: 'button', class: 'co-btn' + (cls ? ' ' + cls : ''), title, on: { click: (ev) => { ev.stopPropagation(); return onclick(ev); } } }, [ico ? icon(ico) : null, label ? label : null]);
     const field = (label, input) => h('label', { class: 'co-field' }, [h('span', { text: label }), input]);
     const input = (attrs) => h('input', Object.assign({ type: 'text' }, attrs));
@@ -77,6 +85,10 @@
           const [agents, issues, approvals, runs, costs, routines, activity] = await Promise.all([cl.agents(), cl.issues(), cl.approvals(), cl.runs('limit=60'), cl.costs(S.month), cl.routines(), cl.activity(40)]);
           if (g !== S.gen) return;
           S.agents = agents.agents || agents || []; S.issues = issues.issues || issues || []; S.approvals = approvals.approvals || approvals || []; S.runs = runs.runs || runs || []; S.costs = costs; S.routines = routines.routines || routines || []; S.activity = activity.activity || activity || [];
+          // round 2 (an older service has none of these: empty, never an error)
+          const [chat, inbox, questions] = await Promise.all([cl.chat().catch(() => ({})), cl.inbox().catch(() => ({})), cl.questions().catch(() => ({}))]);
+          if (g !== S.gen) return;
+          S.chat = chat.messages || []; S.inbox = Object.assign({ questions: [], approvals: [], reviews: [], chatUnread: 0 }, inbox); S.questions = questions.questions || [];
           if (opts.hub) { try { S.hub = await cl.hubGet(); } catch { S.hub = null; } }
         }
         say('');
@@ -86,6 +98,10 @@
     const agent = (name) => S.agents.find((a) => a.name === name);
     const issue = (id) => S.issues.find((i) => i.id === id);
     const pending = () => S.approvals.filter((a) => a.status === 'pending');
+    const boardQuestions = () => S.questions.filter((q) => q.to === 'board' && q.status === 'open');
+    const waiting = () => pending().length + boardQuestions().length;
+    // the orchestrator: the root agent (no boss), the one the board talks to
+    const orchestrator = () => S.agents.filter((a) => !a.reportsTo && a.status !== 'terminated').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0] || null;
 
     // ---- the frame
     const rail = h('nav', { class: 'co-rail', 'aria-label': 'Company views' }), body = h('div', { class: 'co-body' }), top = h('div', { class: 'co-top' }), msg = h('span', { class: 'co-msg' }); S.msgEl = msg;
@@ -98,7 +114,7 @@
       if (c) {
         top.append(h('span', { class: 'co-goal', text: c.goal || '', title: c.goal || '' }));
         top.append(h('span', { class: 'co-chip st-' + (c.status || 'active'), text: c.status === 'paused' ? 'Paused' + (c.pausedReason ? ' · ' + c.pausedReason : '') : 'Active' }));
-        const pend = pending().length; if (pend) top.append(btn(pend + ' waiting for you', () => show('approvals'), 'warn', 'Approvals that wait for the board'));
+        const pend = waiting(); if (pend) top.append(btn(pend + ' waiting for you', () => show('inbox'), 'warn', 'Questions and approvals that wait for the board'));
       }
       top.append(h('span', { class: 'grow' }));
       top.append(msg);
@@ -113,7 +129,8 @@
       rail.textContent = '';
       for (const [id, label, ico] of VIEWS) {
         const b = h('button', { type: 'button', class: 'co-tab' + (S.view === id ? ' on' : ''), 'data-view': id, on: { click: () => show(id) } }, [icon(ico), h('span', { text: label })]);
-        if (id === 'approvals' && pending().length) b.append(h('b', { class: 'co-count', text: String(pending().length) }));
+        if (id === 'inbox' && waiting()) b.append(h('b', { class: 'co-count', text: String(waiting()) }));
+        if (id === 'chat' && S.inbox.chatUnread) b.append(h('b', { class: 'co-count live', text: String(S.inbox.chatUnread) }));
         if (id === 'runs') { const running = S.runs.filter((r) => r.status === 'running' || r.status === 'queued').length; if (running) b.append(h('b', { class: 'co-count live', text: String(running) })); }
         rail.append(b);
       }
@@ -122,7 +139,7 @@
     function draw() {
       drawTop(); drawRail(); body.textContent = '';
       if (!S.company) return body.append(drawCreate());
-      const v = { overview: drawOverview, org: drawOrg, issues: drawIssues, approvals: drawApprovals, runs: drawRuns, costs: drawCosts, routines: drawRoutines }[S.view] || drawOverview;
+      const v = { chat: drawChat, inbox: drawInbox, approvals: drawInbox, overview: drawOverview, org: drawOrg, issues: drawIssues, runs: drawRuns, costs: drawCosts, routines: drawRoutines }[S.view] || drawOverview;
       body.append(v());
     }
 
@@ -198,6 +215,8 @@
         const card = h('div', { class: 'co-agent st-' + a.status, style: 'margin-left:' + (depth * 28) + 'px' }, [
           h('div', { class: 'co-agent-head' }, [h('span', { class: 'co-avatar', text: initials(a.name) }), h('div', {}, [h('b', { text: a.name }), h('small', { text: (a.title || '') + (a.reportsTo ? ' · reports to ' + a.reportsTo : ' · reports to the board') })]), h('span', { class: 'co-chip st-' + a.status, text: a.status.replace('_', ' ') + (a.pausedReason ? ' · ' + a.pausedReason : '') })]),
           h('p', { class: 'co-role', text: (a.role || '').slice(0, 240) }),
+          a.capabilities || (a.skills || []).length ? h('div', { class: 'co-agent-meta' }, [a.capabilities ? h('small', { text: 'Good at: ' + a.capabilities }) : null, (a.skills || []).length ? h('small', { text: 'Skills: ' + a.skills.join(', ') }) : null]) : null,
+          !a.reportsTo && a.status !== 'terminated' ? h('span', { class: 'co-chip live', text: 'orchestrator', title: 'The board talks to this agent in the Chat; it hands work to the others' }) : null,
           h('div', { class: 'co-agent-meta' }, [h('small', { text: (a.runtime && (a.runtime.provider || a.runtime.model)) ? [a.runtime.provider, a.runtime.model].filter(Boolean).join(' · ') : 'the default AI' }), h('small', { text: a.heartbeat && a.heartbeat.enabled ? 'timer every ' + Math.round((a.heartbeat.intervalSec || 3600) / 60) + ' min' : 'wakes on demand' }), h('small', { text: a.lastRunAt ? 'last run ' + ago(a.lastRunAt) : 'never ran' })]),
           b ? budgetBar(b) : null,
           h('div', { class: 'co-row' }, [
@@ -220,6 +239,7 @@
       const edit = !!a; a = a || {};
       const name = input({ value: a.name || '', placeholder: 'ceo', disabled: edit, 'aria-label': 'Agent name' }), title = input({ value: a.title || '', placeholder: 'Chief Executive Officer', 'aria-label': 'Title' });
       const role = h('textarea', { rows: 5, placeholder: 'The job description: what it owns, how it works, what it never does', 'aria-label': 'Role' }); role.value = a.role || '';
+      const caps = input({ value: a.capabilities || '', placeholder: 'What it is good at, in a line (the orchestrator picks by this)', 'aria-label': 'Capabilities' }), skills = input({ value: (a.skills || []).join(', '), placeholder: 'rust, frontend, docs', 'aria-label': 'Skills' });
       const reports = select([['', 'the board (you)']].concat(S.agents.filter((x) => x.name !== a.name && x.status !== 'terminated').map((x) => [x.name, x.name + (x.title ? ' · ' + x.title : '')])), a.reportsTo || '', { 'aria-label': 'Reports to' });
       const budget = input({ type: 'number', min: 0, step: 1, value: a.budget && a.budget.monthlyUsd != null ? a.budget.monthlyUsd : '', placeholder: '20', 'aria-label': 'Monthly budget in USD' });
       const choices = (opts.aiChoices ? opts.aiChoices() : []) || [], rt = a.runtime || {}, cur = (rt.provider || '') + '|' + (rt.model || '');
@@ -227,11 +247,11 @@
       const perm = select([['', 'as configured'], ['ask', 'ask before risky tools'], ['allow_list', 'allow list'], ['always', 'allow everything'], ['planner', 'planner (no changes)']], rt.permissionMode || '', { 'aria-label': 'Permission mode' });
       const hb = a.heartbeat || {}, timer = h('input', { type: 'checkbox' }); timer.checked = !!hb.enabled; const every = input({ type: 'number', min: 1, step: 1, value: Math.round((hb.intervalSec || 3600) / 60), 'aria-label': 'Timer interval in minutes' });
       dialog(edit ? 'Edit ' + a.name : 'Hire an agent', [
-        field('Name (a slug)', name), field('Title', title), field('Role', role), field('Reports to', reports), field('Monthly budget (USD, empty = none)', budget), field('AI', ai), field('Permissions', perm),
+        field('Name (a slug)', name), field('Title', title), field('Role', role), field('Good at', caps), field('Skills (comma separated)', skills), field('Reports to', reports), field('Monthly budget (USD, empty = none)', budget), field('AI', ai), field('Permissions', perm),
         h('label', { class: 'co-switch' }, [timer, h('span', { text: 'Also wake on a timer, every' }), every, h('span', { text: 'minutes (otherwise it wakes only when given work, a comment or a wake)' })]),
       ], () => act(async () => {
         const [prov, model] = ai.value.split('|');
-        const b = { name: name.value.trim(), title: title.value.trim(), role: role.value.trim(), reportsTo: reports.value || null, budget: { monthlyUsd: budget.value === '' ? null : Number(budget.value) }, runtime: Object.assign({}, rt, { provider: prov || null, model: model || null, permissionMode: perm.value || null }), heartbeat: Object.assign({}, hb, { enabled: timer.checked, intervalSec: Math.max(1, Number(every.value) || 60) * 60 }) };
+        const b = { name: name.value.trim(), title: title.value.trim(), role: role.value.trim(), capabilities: caps.value.trim(), skills: skills.value.split(',').map((x) => x.trim()).filter(Boolean), reportsTo: reports.value || null, budget: { monthlyUsd: budget.value === '' ? null : Number(budget.value) }, runtime: Object.assign({}, rt, { provider: prov || null, model: model || null, permissionMode: perm.value || null }), heartbeat: Object.assign({}, hb, { enabled: timer.checked, intervalSec: Math.max(1, Number(every.value) || 60) * 60 }) };
         if (!b.name) throw new Error('Give the agent a name.');
         if (edit) await cl.agentUpdate(b); else { const r = await cl.hire(b); say(r.approval ? 'The hire waits for the board: approve it under Approvals.' : b.name + ' is hired and active.'); }
       }));
@@ -271,12 +291,26 @@
       const agents = S.agents.filter((x) => x.status !== 'terminated').map((x) => [x.name, x.name + (x.title ? ' · ' + x.title : '')]);
       const st = select(STATUSES.map((s) => [s, STATUS_LABEL[s]]), i.status, { 'aria-label': 'Status' }), as = select([['', 'nobody']].concat(agents, [['@' + by, 'me (' + by + ')']]), i.assignee || '', { 'aria-label': 'Assignee' }), pr = select(PRIORITIES, i.priority || 'medium', { 'aria-label': 'Priority' });
       st.onchange = () => act(() => cl.issueUpdate({ id, status: st.value })); as.onchange = () => act(() => cl.issueUpdate({ id, assignee: as.value || null })); pr.onchange = () => act(() => cl.issueUpdate({ id, priority: pr.value }));
-      d.append(h('div', { class: 'co-form inline' }, [field('Status', st), field('Assignee', as), field('Priority', pr)]));
+      const rv = select([['', 'nobody']].concat(agents, [['@' + by, 'me (' + by + ')']]), i.reviewer || '', { 'aria-label': 'Reviewer' });
+      rv.onchange = () => act(() => cl.issueUpdate({ id, reviewer: rv.value || null }));
+      d.append(h('div', { class: 'co-form inline' }, [field('Status', st), field('Assignee', as), field('Priority', pr), field('Reviewer', rv)]));
+      if (i.waitingOn) d.append(h('p', { class: 'co-muted', text: 'Waiting on the answer to ' + i.waitingOn }));
       if (i.checkout) d.append(h('div', { class: 'co-row' }, [h('span', { class: 'co-chip live', text: 'Checked out by ' + i.checkout.agent + ' · run ' + i.checkout.run + ' · ' + ago(i.checkout.at) }), btn('Release', () => act(() => cl.release(id)), '', 'Take the lock away (the run may still be going)')]));
       if ((i.blockedBy || []).length) d.append(h('p', { class: 'co-muted', text: 'Blocked by ' + i.blockedBy.join(', ') }));
       const kids = S.issues.filter((x) => x.parent === id);
       if (kids.length) { const k = h('div', { class: 'co-kids' }, [h('h4', { text: 'Sub-issues' })]); for (const c of kids) k.append(h('button', { type: 'button', class: 'co-kid st-' + c.status, on: { click: () => { S.open = c.id; draw(); } } }, [h('small', { text: c.id }), h('span', { text: c.title }), h('small', { text: STATUS_LABEL[c.status] })])); d.append(k); }
       d.append(h('div', { class: 'co-row' }, [btn('Sub-issue', () => newIssue('issue', id), '', '', 'plus'), btn('Edit', () => editIssue(i), '', '', 'edit'), i.assignee && agent(whoName(i.assignee)) ? btn('Wake ' + whoName(i.assignee), () => act(() => cl.wake(whoName(i.assignee), 'Please look at ' + i.id)), '', 'A heartbeat for its assignee now', 'play') : null]));
+      // documents (a plan, notes, the result): tabs, the text, edit and save with its revision
+      const docs = i.documents || {}, keys = Object.keys(docs);
+      const dv = h('div', { class: 'co-docs' }, [h('h4', { text: 'Documents' })]);
+      const key = keys.includes(S.docKey) ? S.docKey : (keys[0] || 'plan');
+      dv.append(h('div', { class: 'co-row' }, keys.map((k) => btn(k, () => { S.docKey = k; draw(); }, k === key ? 'on' : ''))));
+      const dt = h('textarea', { rows: 6, placeholder: 'A ' + key + ' for this issue (markdown)', 'aria-label': 'Document ' + key }); dt.value = docs[key] ? docs[key].text : '';
+      const dk = input({ value: key, 'aria-label': 'Document name', maxlength: 32 });
+      dv.append(dt, h('div', { class: 'co-row' }, [dk, docs[key] ? h('small', { class: 'co-muted', text: 'rev ' + docs[key].rev + ' by ' + whoName(docs[key].by) + ' · ' + ago(docs[key].at) }) : null, h('span', { class: 'grow' }), btn('Save', () => act(async () => { const k = (dk.value.trim() || key).toLowerCase(); await cl.document(id, k, dt.value, docs[k] ? docs[k].rev : undefined); S.docKey = k; }), '', '', 'check')]));
+      d.append(dv);
+      const iq = S.questions.filter((q) => q.issue === id);
+      if (iq.length) { const qv = h('div', { class: 'co-comments' }, [h('h4', { text: 'Questions' })]); for (const q of iq) qv.append(h('div', { class: 'co-comment' }, [h('span', { class: 'co-avatar sm', text: initials(q.from) }), h('div', {}, [h('small', { text: whoName(q.from) + ' → ' + whoName(q.to) + ' · ' + q.status }), h('p', { text: q.text }), q.answer ? h('p', { class: 'co-muted', text: '↳ ' + whoName(q.answer.by) + ': ' + (q.answer.choice || q.answer.text) }) : null])])); d.append(qv); }
       const cm = h('div', { class: 'co-comments' }, [h('h4', { text: 'Comments' })]);
       for (const c of (i.comments || []).slice(-30)) cm.append(h('div', { class: 'co-comment' + (c.by === by ? ' me' : '') }, [h('span', { class: 'co-avatar sm', text: initials(c.by) }), h('div', {}, [h('small', { text: whoName(c.by) + ' · ' + ago(c.at) }), h('p', { text: c.text })])]));
       const ta = h('textarea', { rows: 2, placeholder: 'A comment (it wakes the assignee)', 'aria-label': 'Comment on ' + i.id });
@@ -303,14 +337,60 @@
       dialog('Edit ' + i.id, [field('Title', title), field('Description', desc), field('Blocked by (ids, comma separated)', blocked), field('Labels', labels)], () => act(() => cl.issueUpdate({ id: i.id, title: title.value.trim(), description: desc.value, blockedBy: blocked.value.split(',').map((s) => s.trim()).filter(Boolean), labels: labels.value.split(',').map((s) => s.trim()).filter(Boolean) })));
     }
 
-    // ---- Approvals
-    function drawApprovals() {
-      const wrap = h('div', { class: 'co-view co-approvals' });
-      const pend = pending(), hist = S.approvals.filter((a) => a.status !== 'pending');
-      wrap.append(h('h3', { text: pend.length ? pend.length + ' waiting for you' : 'Nothing waits for you' }));
-      for (const a of pend) wrap.append(approvalCard(a, true));
-      if (hist.length) { wrap.append(h('h3', { class: 'co-muted', text: 'Decided' })); for (const a of hist.slice(-20).reverse()) wrap.append(approvalCard(a, false)); }
+    // ---- Chat: the board and the orchestrator (round 2). The board always talks to the orchestrator; it hands the work to
+    // the specialists and brings their questions up.
+    function drawChat() {
+      const wrap = h('div', { class: 'co-view co-chat' }), o = orchestrator();
+      if (!o) { wrap.append(h('div', { class: 'co-empty' }, [h('h2', { text: 'No orchestrator yet' }), h('p', { text: 'The company\'s first agent (the one that reports to you) is its orchestrator: you talk to it here, it breaks the work down and hands it to the specialists, and brings their questions up to you. Hire it under Org.' }), btn('Hire the orchestrator', () => { show('org'); hireForm(); }, 'primary', '', 'plus')])); return wrap; }
+      const busy = S.runs.some((r) => r.agent === o.name && (r.status === 'running' || r.status === 'queued'));
+      wrap.append(h('div', { class: 'co-row' }, [h('span', { class: 'co-avatar', text: initials(o.name) }), h('b', { text: o.name }), h('small', { class: 'co-muted', text: (o.title || 'Orchestrator') + ' · the board talks to it; it hands work to the specialists and brings their questions to you' }), h('span', { class: 'grow' }), boardQuestions().length ? btn(boardQuestions().length + ' question' + (boardQuestions().length > 1 ? 's' : '') + ' for you', () => show('inbox'), 'warn', '', 'mail') : null]));
+      const log = h('div', { class: 'co-chatlog', role: 'log', 'aria-label': 'The conversation with ' + o.name });
+      if (!S.chat.length) log.append(h('p', { class: 'co-muted', text: 'Tell ' + o.name + ' what you want the company to do. It answers here, makes the goals and issues, and hands them to the right agents.' }));
+      for (const m of S.chat) {
+        const mine = m.who === 'person';
+        log.append(h('div', { class: 'co-msg-row' + (mine ? ' me' : '') }, [h('span', { class: 'co-avatar sm', text: initials(m.by) }), h('div', { class: 'co-bubble' }, [h('small', { text: whoName(m.by) + ' · ' + ago(m.at) }), h('p', { text: m.text })])]));
+      }
+      if (busy) log.append(h('p', { class: 'co-muted co-typing', text: o.name + ' is working on it…' }));
+      wrap.append(log);
+      const ta = h('textarea', { rows: 3, placeholder: 'A message to ' + o.name + ' (Enter sends, Shift+Enter a new line)', 'aria-label': 'Message to the orchestrator' });
+      const send = () => { const t = ta.value.trim(); if (!t) return; ta.value = ''; act(async () => { await cl.chatPost(t); say(o.name + ' wakes to answer (the next tick starts it).'); }); };
+      ta.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); } };
+      wrap.append(h('div', { class: 'co-compose' }, [ta, btn('', send, 'icon primary', 'Send', 'send')]));
       return wrap;
+    }
+
+    // ---- Inbox: what waits for the board. Questions (most come up through the orchestrator; a specialist's direct one is
+    // marked with its reason), then approvals, then reviews a person was asked for. Your answer goes to the agent who asked.
+    function drawInbox() {
+      const wrap = h('div', { class: 'co-view co-inbox' });
+      const qs = boardQuestions(), pend = pending(), reviews = S.inbox.reviews || [];
+      wrap.append(h('h3', { text: waiting() || reviews.length ? 'Waiting for you' : 'Nothing waits for you' }));
+      if (qs.length) wrap.append(h('h4', { class: 'co-muted', text: 'Questions' }));
+      for (const q of qs) wrap.append(questionCard(q));
+      if (pend.length) wrap.append(h('h4', { class: 'co-muted', text: 'Approvals' }));
+      for (const a of pend) wrap.append(approvalCard(a, true));
+      if (reviews.length) { wrap.append(h('h4', { class: 'co-muted', text: 'Reviews' })); for (const i of reviews) wrap.append(h('button', { type: 'button', class: 'co-goal-row', on: { click: () => { S.view = 'issues'; S.open = i.id; draw(); } } }, [h('b', { text: i.id + ' · ' + i.title }), h('small', { text: 'in review, waiting for ' + whoName(i.reviewer || '') })])); }
+      const answered = S.questions.filter((q) => q.to === 'board' && q.status !== 'open'), hist = S.approvals.filter((a) => a.status !== 'pending');
+      if (answered.length || hist.length) wrap.append(h('h3', { class: 'co-muted', text: 'Decided' }));
+      for (const q of answered.slice(-10).reverse()) wrap.append(questionCard(q));
+      for (const a of hist.slice(-10).reverse()) wrap.append(approvalCard(a, false));
+      return wrap;
+    }
+    const chainOf = (q) => { const out = []; let cur = q; const seen = new Set(); while (cur && cur.escalatedFrom && !seen.has(cur.escalatedFrom)) { seen.add(cur.escalatedFrom); cur = S.questions.find((x) => x.id === cur.escalatedFrom); if (cur) out.unshift(whoName(cur.from)); } return out; };
+    function questionCard(q) {
+      const open = q.status === 'open', via = chainOf(q);
+      const card = h('section', { class: 'co-card co-question st-' + q.status + (q.direct ? ' direct' : '') });
+      card.append(h('div', { class: 'co-row' }, [h('span', { class: 'co-avatar sm', text: initials(q.from) }), h('b', { text: whoName(q.from) }), via.length ? h('small', { class: 'co-muted', text: 'asked first by ' + via.join(' → ') }) : null, q.direct ? h('span', { class: 'co-chip warn', text: 'direct', title: 'Sent straight to the board: ' + (q.direct.reason || '') }) : null, q.issue ? h('button', { type: 'button', class: 'co-chip', text: q.issue, on: { click: () => { S.view = 'issues'; S.open = q.issue; draw(); } } }) : null, h('span', { class: 'grow' }), h('small', { text: ago(q.createdAt) })]));
+      card.append(h('p', { class: 'co-pre', text: q.text }));
+      if (q.direct && q.direct.reason) card.append(h('small', { class: 'co-muted', text: 'Why directly: ' + q.direct.reason }));
+      if (open) {
+        const ta = h('textarea', { rows: 2, placeholder: 'Your answer (it wakes ' + whoName(q.from) + ')', 'aria-label': 'Answer to ' + q.id });
+        const opts2 = (q.options || []).map((o) => btn(o, () => act(() => cl.answer(q.id, ta.value.trim() || o, o)), '', 'Answer: ' + o));
+        card.append(h('div', { class: 'co-row' }, opts2));
+        card.append(h('div', { class: 'co-compose' }, [ta, btn('Answer', () => { if (!ta.value.trim()) return say('Write an answer or pick an option.', true); act(() => cl.answer(q.id, ta.value.trim())); }, 'primary', '', 'send')]));
+      } else if (q.answer) card.append(h('small', { class: 'co-muted', text: 'Answered by ' + whoName(q.answer.by) + (q.answer.choice ? ': ' + q.answer.choice : '') + (q.answer.text && q.answer.text !== q.answer.choice ? ' · ' + q.answer.text : '') }));
+      else card.append(h('small', { class: 'co-muted', text: q.status }));
+      return card;
     }
     function approvalCard(a, open) {
       const p = a.payload || {}, card = h('section', { class: 'co-card co-approval tp-' + a.type + ' st-' + a.status });

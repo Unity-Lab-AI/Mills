@@ -219,7 +219,16 @@ impl AiHosts {
                 let prev = h.was_up.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
                 match prev {
                     None => { if h.live.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) { h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms())); } }
-                    Some((p, since)) if p != up => { println!("[ai-host] {} is {} ({} for {} s)", r["nickname"].as_str().unwrap_or(&id), if up { "back" } else { "OFFLINE" }, if up { "away" } else { "up" }, (now_ms() - since) / 1000); h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms())); }
+                    Some((p, since)) if p != up => {
+                        let secs = now_ms().saturating_sub(since) / 1000;
+                        println!("[ai-host] {} is {} ({} for {} s)", r["nickname"].as_str().unwrap_or(&id), if up { "back" } else { "OFFLINE" }, if up { "away" } else { "up" }, secs);
+                        // the record of up and down (bridge/logs/hub-*.jsonl): how long a host was gone, and how it starts at boot
+                        let boot = h.live.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|n| n.status["boot"].clone()).unwrap_or(Value::Null);
+                        let owner = h.owner_of(&r);
+                        if up { pgm_core_internal::obs::info("ai-host", "host back", json!({ "host": id, "nickname": r["nickname"], "owner": owner, "event": "back", "downS": secs, "boot": boot })); }
+                        else { pgm_core_internal::obs::warn("ai-host", "host offline", json!({ "host": id, "nickname": r["nickname"], "owner": owner, "event": "offline", "upS": secs, "boot": boot })); }
+                        h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms()));
+                    }
                     _ => {}
                 }
             }
@@ -734,6 +743,7 @@ impl AiHosts {
                 { let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner()); let n = live.entry(id.clone()).or_default(); n.key = Some(key); n.kid = kid.clone(); n.limits = None; n.hello = Some(hello.clone()); n.relay_ok = Map::new(); }
                 self.save_sessions();
                 println!("[ai-host] {} ({}) connected: {} provider(s), engines {}, key {kid}{}", r["nickname"].as_str().unwrap_or(""), if hello["user"].as_str().unwrap_or("").is_empty() { "no owner" } else { hello["user"].as_str().unwrap_or("") }, hello["providers"].as_array().map(|a| a.len()).unwrap_or(0), if hello["engines"].as_array().map(|a| a.is_empty()).unwrap_or(true) { "none".to_string() } else { hello["engines"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join(", ") }, if caps.is_empty() { ", an older host".to_string() } else { format!(", can {}", caps.join(" ")) });
+                pgm_core_internal::obs::info("ai-host", "host connected", json!({ "host": id, "nickname": r["nickname"], "owner": hello["user"], "event": "connected", "version": hello["version"], "os": hello["os"], "kid": kid }));
                 if !caps.iter().any(|c| c == "relay") { self.probe_relays(id.clone()); }
                 (200, Ok(json!({ "id": id, "nickname": r["nickname"], "user": r["user"], "serverNonce": server_nonce, "kid": kid, "pollMs": POLL_MS, "offlineMs": self.offline_ms, "hubKey": self.sign.as_ref().map(|k| k.public_hex()).unwrap_or_default(), "hubKid": self.sign.as_ref().map(|k| k.kid()).unwrap_or_default(), "machine": { "v": pgm_net_internal::compat::MACHINE_V }, "group": clean_users(self.cfg.get("hostGroup").unwrap_or(&Value::Null)), "update": { "version": self.release().0, "commit": self.release().1 } })))
             }
@@ -842,7 +852,9 @@ impl AiHosts {
         json!({ "id": id, "nickname": r["nickname"], "user": r["user"], "paused": paused, "connected": connected, "legacy": r["legacy"].as_bool().unwrap_or(false), "createdAt": r["createdAt"], "online": online,
             "seen": n.filter(|n| n.seen > 0).map(|n| json!(pgm_core_internal::time::iso_at(n.seen as i64))).unwrap_or(Value::Null), "kid": n.map(|n| n.kid.clone()).unwrap_or_default(),
             "version": n.and_then(|n| n.hello.as_ref().map(|h| h["version"].clone())).unwrap_or(json!("")), "os": n.and_then(|n| n.hello.as_ref().map(|h| h["os"].clone())).unwrap_or(json!("")),
-            "engines": n.and_then(|n| n.hello.as_ref().map(|h| h["engines"].clone())).unwrap_or(json!([])), "providers": providers })
+            "engines": n.and_then(|n| n.hello.as_ref().map(|h| h["engines"].clone())).unwrap_or(json!([])), "providers": providers,
+            // how it starts at boot, as it last reported (Null: an older host, or no report yet)
+            "boot": n.map(|n| n.status["boot"].clone()).filter(Value::is_object).unwrap_or(Value::Null) })
     }
     pub fn mine(&self, user: &str) -> Vec<Value> { let recs: Vec<Value> = self.db.lock().unwrap_or_else(|e| e.into_inner())["hosts"].as_object().map(|m| m.values().filter(|r| r["user"] == json!(user)).cloned().collect()).unwrap_or_default(); recs.iter().map(|r| self.pub_host(r)).collect() }
     pub fn all(&self) -> Vec<Value> { self.all_records().iter().map(|r| self.pub_host(r)).collect() }
@@ -954,7 +966,7 @@ impl AiHosts {
             let id = r["id"].as_str().unwrap_or(""); let base = self.pub_host(r);
             let mut users: Vec<String> = base["providers"].as_array().into_iter().flatten().flat_map(|p| p["allowedUsers"].as_array().cloned().unwrap_or_default()).filter_map(|u| u.as_str().map(String::from)).collect();
             users.sort(); users.dedup();
-            json!({ "id": id, "nickname": r["nickname"], "owner": self.owner_of(r), "online": base["online"], "paused": base["paused"], "version": base["version"], "seen": base["seen"],
+            json!({ "id": id, "nickname": r["nickname"], "owner": self.owner_of(r), "online": base["online"], "paused": base["paused"], "version": base["version"], "seen": base["seen"], "boot": base["boot"],
                 "inUse": pend.iter().filter(|(h, _)| h == id).map(|(_, v)| v.clone()).collect::<Vec<_>>(), "users": users })
         }).collect()
     }
@@ -1003,7 +1015,7 @@ impl AiHosts {
             let caps: Vec<Value> = n.and_then(|n| n.hello.as_ref().and_then(|h| h["caps"].as_array().cloned())).unwrap_or_default();
             let fresh = n.map(|n| now_ms().saturating_sub(n.status_at) < 60_000).unwrap_or(false);
             json!({ "id": id, "nickname": r["nickname"], "online": base["online"], "paused": base["paused"], "since": was.get(id).map(|(_, s)| json!(pgm_core_internal::time::iso_at(*s as i64))).unwrap_or(Value::Null),
-                "seen": base["seen"], "version": base["version"], "os": base["os"], "caps": caps, "control": can_control(&caps), "sessionLimits": n.and_then(limits_of), // (from the entry held here: session_limits() would take the same lock again)
+                "seen": base["seen"], "version": base["version"], "os": base["os"], "boot": base["boot"], "caps": caps, "control": can_control(&caps), "sessionLimits": n.and_then(limits_of), // (from the entry held here: session_limits() would take the same lock again)
                 "status": n.map(|n| n.status.clone()).filter(|s| s.is_object()).unwrap_or(Value::Null), "statusAgeMs": n.filter(|n| n.status_at > 0).map(|n| now_ms().saturating_sub(n.status_at)).unwrap_or(0), "statusFresh": fresh,
                 "queued": n.map(|n| n.queue.len()).unwrap_or(0), "inUse": pend.iter().filter(|(h, _)| h == id).map(|(_, v)| v.clone()).collect::<Vec<_>>(),
                 "providers": base["providers"].as_array().map(|a| a.iter().map(|p| json!({ "id": p["id"], "label": p["label"], "kind": p["kind"], "usage": p["usage"], "max5h": p["max5h"], "max7d": p["max7d"], "capped": p["capped"] })).collect::<Vec<_>>()).unwrap_or_default() })
@@ -1077,7 +1089,14 @@ pub fn clean_status(b: &Value) -> Value {
     let logins: Map<String, Value> = b["logins"].as_object().map(|m| m.iter().take(20).map(|(k, v)| (k.chars().take(32).collect::<String>(), match v.as_str() { Some(s) => json!(s.chars().filter(|c| !c.is_control()).take(200).collect::<String>()), None => Value::Null })).collect()).unwrap_or_default();
     json!({ "version": text("version", 20), "target": text("target", 40), "startedAt": num("startedAt"), "paused": b["paused"] == json!(true), "pausedBy": text("pausedBy", 10),
         "active": num("active"), "runs": num("runs"), "lastJobAt": num("lastJobAt"), "lastUpdate": text("lastUpdate", 200), "lastUpdateAt": num("lastUpdateAt"), "pending": text("pending", 100),
-        "usage": usage, "logins": logins })
+        "usage": usage, "logins": logins, "boot": clean_boot(&b["boot"]) })
+}
+/// How a host is started at boot, as it reported it (`{ mode, ok, atBoot, why }`), cleaned; Null when it said nothing
+/// (an older host).
+pub fn clean_boot(v: &Value) -> Value {
+    if !v.is_object() { return Value::Null; }
+    let text = |k: &str, n: usize| json!(v[k].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(n).collect::<String>());
+    json!({ "mode": text("mode", 12), "ok": v["ok"] == json!(true), "atBoot": v["atBoot"] == json!(true), "why": text("why", 300) })
 }
 /// What the checkout above `root` runs: (version, commit) (pgm-dist-internal's version stamp).
 pub fn release_now(root: &std::path::Path) -> (String, String) { pgm_dist_internal::version::release_of(&root.join("..")) }
@@ -1172,6 +1191,10 @@ mod tests {
         assert_eq!(st["usage"]["claude"]["five_hour"]["utilization"], json!(1.0)); // clamped to a fraction
         assert_eq!(st["usage"]["claude"]["seven_day"]["utilization"], json!(0.25)); assert!(st["logins"]["claude"].is_null() && st["logins"]["codex"] == json!("no login"));
         assert!(clean_status(&json!(null))["usage"].as_object().unwrap().is_empty());
+        assert!(st["boot"].is_null(), "an older host says nothing about its start at boot");
+        let b = clean_status(&json!({ "boot": { "mode": "task", "ok": true, "atBoot": false, "why": "a scheduled task,\n only at sign-in", "extra": 1 } }))["boot"].clone();
+        assert_eq!(b, json!({ "mode": "task", "ok": true, "atBoot": false, "why": "a scheduled task, only at sign-in" }));
+        assert_eq!(clean_boot(&json!({ "ok": "yes" })), json!({ "mode": "", "ok": false, "atBoot": false, "why": "" }));
         let u = use_of("work", "gee", "Gee", "demo-app", 5, true);
         assert_eq!(u["person"], json!("Gee")); assert_eq!(u["project"], json!("demo-app")); assert_eq!(u["kind"], json!("work"));
         assert_eq!(use_of("provider", "someone", "Someone", "", 5, true)["person"], json!(""));

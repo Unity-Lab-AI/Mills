@@ -6342,6 +6342,37 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     } else { for (const id of Object.keys(L480)) skip(id, L480[id], 'the Rust hub\'s: --rust-hub runs it'); skip('R525', 'agent talk end to end (T-300, T-294\'s done-when list)', 'the Rust hub\'s: --rust-hub runs it'); }
   }
   });
+  await block('agent-routing', async () => {
+  // (from D, the third account: the agent-talk block before used up the hour's messages from t-admin to t-user)
+  // R913 (5.97.0; Sponge, 2026-12-10: agent messages about another project landed in the session they were working in, and
+  // their own answer on the page never reached the session that then contradicted it): a message about a project goes to the
+  // receiver's session on it, else to an "Agent messages · <project>" session the hub opens in the background (the current
+  // session untouched); the thread so far, with the person's own page words marked, comes with every delivered message.
+  {
+    const L913 = { R913: 'an agent message about a project none of the receiver\'s sessions is on lands in an "Agent messages · <project>" session the hub opens in the background, not in their current session (whose conversation and current-ness stay as they were); the person answers in the thread from the page; the next message in the thread reaches the same agent-message session with the thread so far in front of it, the person\'s own page words marked as theirs (the run sees both)' };
+    const ag = (p, tok, body) => call('/api/agents/' + p, tok, body);
+    const sessions913 = async () => (await call('/api/work/sessions', U)).data || {};
+    const calm913 = async (ms = 30000) => { const end = Date.now() + ms; let calm = 0; while (Date.now() < end) { const n = (await Promise.all([U, A, D].map((t) => call('/api/work/sessions', t)))).reduce((x, r) => x + (((r.data || {}).counts || {}).working || 0), 0); calm = n ? 0 : calm + 1; if (calm >= 3) return; await sleep(500); } };
+    await calm913();
+    const before = await sessions913(), cur0 = before.current || before.primary;
+    const conv = async (sid) => ((await call('/api/work/current' + (sid ? '?session=' + sid : ''), U)).data || {}).transcript || [];
+    const curConv0 = JSON.stringify(await conv(cur0)).length;
+    const first = await ag('send', D, { to: 't-user', kind: 'ask', text: 'r913 HISTORY? which engine build?', refs: { project: 'Planet-R913' }, wait: false });
+    let inbox = null; for (let i = 0; i < 80 && !inbox; i++) { inbox = ((await sessions913()).sessions || []).find((x) => /^Agent messages · Planet-R913$/.test(x.title || '')); if (!inbox) await sleep(250); }
+    let landed = false; for (let i = 0; i < 80 && inbox && !landed; i++) { landed = JSON.stringify(await conv(inbox.id)).includes('r913 HISTORY? which engine build?'); if (!landed) await sleep(250); }
+    await calm913();
+    const after = await sessions913(), curConv1 = JSON.stringify(await conv(cur0));
+    const own = await ag('reply', U, { thread: first.data.thread, text: 'r913 my own decision: use the double build' });
+    await calm913();
+    const second = await ag('send', D, { to: 't-user', kind: 'ask', text: 'r913 HISTORY? are we decided?', thread: first.data.thread, wait: false });
+    let answer = null; for (let i = 0; i < 120 && !answer; i++) { const t = (await ag('thread?id=' + first.data.thread, D)).data || {}; answer = (t.messages || []).find((m) => m.from && m.from.user === 't-user' && /reply: r913 HISTORY\? are we decided\?/.test(m.text || '')); if (!answer) await sleep(250); }
+    const second2 = ((((await ag('thread?id=' + first.data.thread, U)).data || {}).messages) || []).find((m) => m.id === second.data.id) || {};
+    await calm913();
+    check('R913', L913.R913, first.status === 202 && !!inbox && landed && inbox.id !== cur0 && (after.current || after.primary) === cur0 && !curConv1.includes('r913')
+      && own.status === 202 && second.status === 202 && (second2.to || {}).session === inbox.id && !!answer && /\[history yes, own words yes\]/.test(answer.text),
+      `send ${first.status}; agent-message session ${inbox ? inbox.id + ' "' + inbox.title + '"' : 'none'} (landed ${landed}); current ${cur0} → ${after.current || after.primary}, its conversation ${curConv0} → ${curConv1.length} chars, mentions r913 ${curConv1.includes('r913')}; own reply ${own.status}; second ${second.status} to ${(second2.to || {}).session}; answer ${answer ? answer.text : 'none'}`);
+  }
+  });
   await block('start-work', async () => {
   if (RUST_HUB) { // R245-R249 (T-238 = T-193 · 1/4): one start-work flow; the fake Forgejo (this runner) answers as tuser-fj and takes pushes over smart HTTP
     const PR238 = path.join(SCRATCH, 'projects'), FR = (fakeForgejo.repos = fakeForgejo.repos || new Map()), gitq238 = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -10951,7 +10982,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       fs.mkdirSync(inst, { recursive: true }); fs.mkdirSync(dl, { recursive: true });
       const cfg183 = JSON.stringify({ hub: H, id: 'r183-node', token: 'r183-token-0123456789abcdef', user: 't-admin', providers: [], engines: {}, autoUpdate: false });
       for (const d of [inst, dl]) { fs.copyFileSync(NATIVE_BIN.host, path.join(d, 'vr-host')); fs.chmodSync(path.join(d, 'vr-host'), 0o755); fs.writeFileSync(path.join(d, 'ai-node.json'), cfg183, { mode: 0o600 }); }
-      fs.writeFileSync(path.join(inst, 'ai-node.lock'), String(process.pid)); // "a host runs there": this test process holds its lock
+      // "a host runs there": a host holds the folder's instance lock (an OS lock, 5.87.0) and its pid is in ai-node.lock; here
+      // flock holds the lock for it (5.97.0: a pid alone, with nobody holding the lock, is a leftover the host removes)
+      const lock183 = spawn('flock', ['-x', path.join(inst, 'ai-node.instance'), 'sleep', '120'], { stdio: 'ignore' }); await sleep(300);
+      fs.writeFileSync(path.join(inst, 'ai-node.lock'), String(lock183.pid));
       const env183 = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') };
       const runLog = path.join(inst, 'run.out'), fd183 = fs.openSync(runLog, 'a');
       const sup = spawn(path.join(inst, 'vr-host'), ['run', '--config', path.join(inst, 'ai-node.json')], { cwd: inst, env: env183, stdio: ['ignore', fd183, fd183] });
@@ -10962,6 +10996,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const st = spawnSync(path.join(dl, 'vr-host'), ['status'], { cwd: dl, env: env183, encoding: 'utf8', timeout: 30000 });
       const upd = spawnSync(path.join(dl, 'vr-host'), ['update'], { cwd: dl, env: env183, encoding: 'utf8', timeout: 30000 });
       const askedInstalled = fs.existsSync(path.join(inst, '.update-now')), askedDownload = fs.existsSync(path.join(dl, '.update-now'));
+      try { lock183.kill(); } catch {}
       const runner183 = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'runner.rs'), 'utf8'), laws183 = fs.readFileSync(path.join(MILLS, 'LAWS.md'), 'utf8');
       check('R183', L183,
         stillUp && (supOut.match(/another AI host runs in this folder/g) || []).length === 1 && !/already running \(pid \d+\); nothing to do\.[\s\S]*already running/.test(supOut)
@@ -15520,6 +15555,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       R908: 'a project gets a company (by ?project=, no Work session): POST company makes <worktree>/.company/company.json (a second one is 409), GET company answers it with its summary; the person (the board) hires the CEO and a report under it, both active at once with the AI choice kept as the runtime and nothing waiting for approval; an unknown project is 404, nobody signed out gets in (401); GET tools gives the library\'s tool set and both team MCP servers offer every one of them',
       R909: 'goals and issues: a goal is a root, an issue under it assigned to an agent queues an assigned wake, GET issue gives its ancestors; checkout is atomic (the holder may repeat it, another agent gets 409 with the holder, a person may release it); a person\'s Work run reaches the company through the team tools as the person (company_me names them), reads the issue with its ancestors and comments on it',
       R910: 'a heartbeat on the hub: Tick starts a Work run of the owner for the woken agent in a session of its own (Company · <agent>, in the background), the run acts as the agent (company_me names it), checks its issue out, comments, marks it done and hires a report (which waits for the board as a hire_agent approval; approving it makes the agent active); the run record ends succeeded with the session, the usage and the cost the harness reported, the checkout is released, the agent keeps its session for the next heartbeat, and the costs of the month count the run by agent',
+      R912: 'the board talks to the orchestrator and questions go up the chain (5.96.0): a message in the Chat wakes the orchestrator, whose company_chat reply shows in the Chat; a specialist asks its boss (company_ask with options, on its issue), the lead passes it up to the orchestrator and the orchestrator to the board (company_escalate), so the board\'s inbox holds one question with the whole chain behind it (three questions, nothing direct); the board answers it with an option and the answer reaches every question down the chain and wakes the specialist, who carries on with it (comments it on its issue)',
       R911: 'budgets and the hub switch: a cost over the agent\'s monthly limit pauses it (pausedReason budget) and opens a budget_override approval; approving it with a new limit raises the budget and resumes the agent; GET costs lists every budget with its state; an agent may not approve (403 through the tools); POST hub { on } is kept per owner and project and GET hub reads it back',
     };
     const co = (p, tok, body) => call('/api/company/' + p + (p.includes('?') ? '&' : '?') + 'project=VibeRoller', tok, body);
@@ -15592,6 +15628,29 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && bud.limitUsd === 100 && ['healthy', 'warning'].includes(bud.state) && (costs906.budgets || []).some((b) => b.scope === 'company') && ask.status === 200 && !!askId
       && hubOn.status === 200 && hubOn.data.on === true && hubGet.data.on === true && hubOff.data.on === false && hubGet2.data.on === false,
       `cost ${over.status}; ceo ${ceoPaused.status}/${ceoPaused.pausedReason}; override ${pend906.id} raise ${raise.status} → ${ceoBack.status} limit ${ceoBack.budget && ceoBack.budget.monthlyUsd}; budget ${JSON.stringify(bud)}; ask ${ask.status} ${askId}; agent decide ${agentDecide.status}; hub ${hubOn.data && hubOn.data.on}/${hubGet.data && hubGet.data.on}/${hubOff.data && hubOff.data.on}`);
+    // R912 (5.96.0, round 2): the board talks to the orchestrator; a specialist's question goes up the chain and the answer comes down
+    fs.rmSync(coDir, { recursive: true, force: true });
+    await co('company', A, { name: 'Chain', goal: 'R912', prefix: 'CH' });
+    const hb0 = { cooldownSec: 0 };
+    await co('agent', A, { name: 'boss', title: 'CEO', role: 'Orchestrates.', capabilities: 'planning', heartbeat: hb0 });
+    await co('agent', A, { name: 'lead', title: 'Lead', role: 'Leads the builders.', reportsTo: 'boss', capabilities: 'architecture', heartbeat: hb0 });
+    await co('agent', A, { name: 'dev', title: 'Developer', role: 'Builds.', reportsTo: 'lead', capabilities: 'rust', skills: ['rust'], heartbeat: hb0 });
+    const settle = async () => { for (let i = 0; i < 160; i++) { const rs = ((await co('runs?limit=50', A)).data || {}).runs || []; if (!rs.some((r) => r.status === 'running' || r.status === 'queued')) return; await sleep(250); } };
+    const tickAll = async (n) => { const who = []; for (let i = 0; i < (n || 1); i++) { const t = await co('tick', A, {}); who.push(...(((t.data || {}).started || []).map((x) => x.agent))); await settle(); } return who; };
+    const said = await co('chat', A, { text: 'R912CHAT please plan the work' });
+    const w1 = await tickAll(1), chat912 = ((await co('chat', A)).data || {}).messages || [];
+    const g912 = await co('issue', A, { title: 'R912 goal', kind: 'goal' }), gid912 = ((g912.data || {}).issue || g912.data || {}).id;
+    const i912 = await co('issue', A, { title: 'R912 store', description: 'R912ASK pick the database', parent: gid912, assignee: 'dev' }), iid912 = ((i912.data || {}).issue || i912.data || {}).id;
+    const w2 = await tickAll(4);
+    const inbox912 = (await co('inbox', A)).data || {}, top = (inbox912.questions || [])[0] || {};
+    const q912 = (await co('question?id=' + encodeURIComponent(top.id || ''), A)).data || {}, chain912 = (q912.chain || []).length;
+    const ans912 = await co('question/answer', A, { id: top.id, text: 'R912ANSWER SQLite', choice: 'SQLite' });
+    const w3 = await tickAll(3);
+    const qs912 = ((await co('questions', A)).data || {}).questions || [], iss912 = (await co('issue?id=' + encodeURIComponent(iid912 || ''), A)).data || {}, comments912 = ((iss912.issue || iss912).comments) || [];
+    check('R912', L903.R912, said.status === 200 && w1.includes('boss') && chat912.some((m) => m.who === 'agent' && /R912 heard you/.test(m.text))
+      && w2.includes('dev') && w2.includes('lead') && w2.includes('boss') && top.to === 'board' && /R912UP/.test(top.text || '') && (top.options || []).includes('SQLite') && !top.direct && chain912 === 3
+      && ans912.status === 200 && qs912.length === 3 && qs912.every((q) => q.answer && q.answer.choice === 'SQLite') && w3.includes('dev') && comments912.some((c) => c.by === 'agent:dev' && /R912 got the answer: SQLite/.test(c.text)),
+      `chat ${said.status}, woke ${w1.join(',')}, replies ${chat912.filter((m) => m.who === 'agent').map((m) => m.text).join(' | ').slice(0, 120)}; ask round woke ${w2.join(',')}; board inbox ${(inbox912.questions || []).length}: ${JSON.stringify(top).slice(0, 220)}; chain ${chain912}; answer ${ans912.status}; then woke ${w3.join(',')}; questions ${qs912.map((q) => q.id + ':' + q.status + (q.answer ? '=' + q.answer.choice : '')).join(' ')}; comments ${comments912.map((c) => c.by + ': ' + c.text).join(' | ').slice(0, 200)}`);
     fs.rmSync(coDir, { recursive: true, force: true });
   }
   });
@@ -15620,7 +15679,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // every budget's state; routines; the hub switch and Tick; index.html's tile, screen, routes and the service worker's list.
   {
     const L907 = {
-      R907: 'the Company screen (web/company-ui.js on a stub service): with no company it offers to make one (name, goal, prefix, budget) and lands on Org; the hire form posts name, title, role, budget and the AI choice as the runtime and the org chart shows the agent with Wake / Pause / Edit / Terminate; a hire under another agent is pending and Approvals shows it with its role and the three decisions, Approve (with a note) activates it; New goal makes a root goal and New issue posts title, description, parent, assignee and opens the drawer with the goal as a crumb; the columns are by status; a comment posts from the drawer and a status change posts issue/update; Wake <agent> queues a heartbeat; Runs lists heartbeats with why they woke and their cost and opens the log; Costs shows every budget\'s state; New routine posts its schedule; Overview has the hub switch and Tick; index.html has the Company tile, screen, routes and the badge, the screen asks by project and the service worker caches the files',
+      R907: 'the Company screen (web/company-ui.js on a stub service): with no company it offers to make one (name, goal, prefix, budget) and lands on Org; the hire form posts name, title, role, what it is good at, skills, budget and the AI choice as the runtime and the org chart shows the agent (the root one marked orchestrator) with Wake / Pause / Edit / Terminate; a hire under another agent is pending and the Inbox shows it with its role and the three decisions, Approve (with a note) activates it; Chat is the conversation with the orchestrator (Enter posts, its replies show signed); the Inbox shows the questions that reached the board (one escalated, with who asked first and its options as buttons; one direct, with its reason) and an option answers it; the issue drawer edits a document and has a reviewer; New goal makes a root goal and New issue posts title, description, parent, assignee and opens the drawer with the goal as a crumb; the columns are by status; a comment posts from the drawer and a status change posts issue/update; Wake <agent> queues a heartbeat; Runs lists heartbeats with why they woke and their cost and opens the log; Costs shows every budget\'s state; New routine posts its schedule; Overview has the hub switch and Tick; index.html has the Company tile, screen, routes and the badge, the screen asks by project and the service worker caches the files',
     };
     const ec = await require('./editor-check.js').run(Object.keys(L907));
     for (const id of Object.keys(L907)) check(id, L907[id], ec[id].ok, ec[id].detail);

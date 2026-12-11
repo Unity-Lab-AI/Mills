@@ -7,6 +7,56 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.97.0 — 2026-12-11
+
+MINOR: **Agent messages go where they belong, and the AI host comes back after a reboot.**
+- **Agent messages are routed by project** (Sponge, 2026-12-10: Mills' agent's questions about Gnome Punters landed in the
+  VibeRoller session they were working in, and their own answer on the page never reached the session that then
+  contradicted it; team note plans/agent-talk-routing.md). A message is about a project (its `refs.project`, else the
+  sender's session's project, else the thread's) and goes to the receiver's session on that project; when they have
+  none, to an **"Agent messages · <project>"** session the hub opens in the background, never into a session busy with
+  another project. A message about no project still goes to the current session; a thread still sticks to its session.
+  Every delivered message now carries the **thread so far**, the receiving person's own page words marked as theirs, and
+  the Work prompt says those words stand: never contradict them, never answer what is the person's to decide. Check:
+  R913; the unit test of the routing.
+- **The AI host starts at boot on Windows** (Gee's host, the team's Claude, stayed down 13 h 47 min after a reboot on
+  2026-12-10: it only started from a sign-in registry entry nothing checked or repaired). A new start mode, a **scheduled
+  task** (`vr-host boot task`), is the default: it starts at sign-in and restarts the host if it stops, and with
+  `--at-boot` (administrator once) also at boot, before anyone signs in, as the person (S4U). **The host repairs its own
+  start entry** on every start (missing, disabled, pointing at another copy, a sign-in entry: becomes the task for the
+  installed program, never with a UAC prompt by itself; an explicit "off" is never touched; a task Windows refuses keeps
+  the old entry, and a repair falls back to the sign-in start). `vr-host status` / `doctor` check where the entry points
+  and whether it is disabled, and say what to run. The host reports its start mode to the hub, and My AI hosts warns
+  "won't come back after a reboot until someone signs in" or "start at boot is broken". A leftover `ai-node.lock` after
+  a power cut no longer makes the host wait forever (it counts only while the instance lock is held). The hub logs host
+  offline / back / connected with how long it was down (hub-*.jsonl). The task XML builder is
+  pgm-platform-internal's `schtask`; the linked machine's service (pgm-net-internal) keeps its own copy for now, because
+  Jcode PGM mirrors pgm-net-internal but not pgm-platform-internal (a follow-up: mirror it, then share the builder). Windows behaviour is cross-compiled and
+  unit-tested here; it was not run on a Windows machine.
+
+## 5.96.0 — 2026-12-10
+
+MINOR: **PGM Company, round 2: an orchestrator you talk to, questions that go up the chain, specialists that cooperate**
+(T-461; Sponge: *"you always talk to the main orchestrator … 9/10 the agents should push questions back up to the
+orchestrator to ask you"*; spec: team note plans/company-round-2.md). Round 1 had Paperclip's bookkeeping but agents worked alone
+and the board only had forms.
+- **The orchestrator** is the company's root agent (no boss). The board talks to it in the **Chat** (the Company screen's
+  first view; `.company/chat.jsonl`; `GET` / `POST chat`): a message wakes it, its prompt is about delegating (the roster
+  with what each agent is good at, the new messages, the questions to it; never do a specialist's work) and it answers with
+  `company_chat`; a chat-woken run that never called it still has its final text kept in the chat.
+- **Questions** (`.company/questions/`, `company_ask` / `company_answer` / `company_escalate` / `company_inbox`): an
+  agent's question goes to its boss by default and wakes it; the boss answers or passes it up (`escalate`), the
+  orchestrator to the board. Answers flow down the whole chain and wake each asker. A specialist may ask the board directly
+  only with a reason, once a day (`directPerDay`); peers may ask each other.
+- **The Inbox** (replaces Approvals): questions that reached the board (who asked first, options as buttons, direct ones
+  marked with their reason), approvals, reviews a person was asked for. The tile's badge counts questions + approvals.
+- **Specialists**: agents gain `capabilities` and `skills` (the hire form, the org chart, the orchestrator's roster);
+  issues gain a `reviewer` (an agent reviewer is woken by `in_review` and approves with done or sends it back with a
+  comment) and `documents` (a plan, notes; `company_document`, revisioned).
+- Six new tools (eighteen in all) in both team MCP servers; five new wake reasons. Additive: round-1 files stay as they
+  are. Checks: R912 (the whole chain on the hub: chat, a question from a specialist up to the board, the answer back
+  down), R907 extended (Chat, Inbox, capabilities, documents), the library's 40 tests.
+
 ## 5.95.0 — 2026-12-09
 
 MINOR: **PGM Company** (T-461 phases 5–6; the spec: team note plans/company.md, after a look at Paperclip, Hermes Agent's

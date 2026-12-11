@@ -76,6 +76,38 @@ pub fn pid_image(pid: u32) -> Option<String> {
     { let _ = pid; None }
 }
 
+/// The parent of a process (Linux: /proc/<pid>/stat; Windows: a ToolHelp snapshot), None when it cannot be told.
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // "pid (name) S ppid …": the name may hold spaces and brackets, so read after the last ')'
+        return st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE { return None; }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = None;
+            if Process32FirstW(snap, &mut e) != 0 {
+                loop {
+                    if e.th32ProcessID == pid { found = Some(e.th32ParentProcessID); break; }
+                    if Process32NextW(snap, &mut e) == 0 { break; }
+                }
+            }
+            CloseHandle(snap);
+            return found;
+        }
+    }
+    #[allow(unreachable_code)]
+    { let _ = pid; None }
+}
+
 /// Is that process still there? (Unix: kill(pid, 0), also when it belongs to someone else; Windows: its exit code.)
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -146,6 +178,8 @@ mod tests {
     #[test]
     fn finds_and_runs() {
         assert!(super::pid_alive(std::process::id()));
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::parent_pid(std::process::id()), Some(std::os::unix::process::parent_id()));
         if cfg!(unix) { assert!(super::which("sh").is_some()); let (ok, out) = super::run("sh", &["-c", "echo hi"]); assert!(ok && out.trim() == "hi"); }
         #[cfg(target_os = "linux")]
         { // an ended child its parent has not collected yet (a zombie) is not alive

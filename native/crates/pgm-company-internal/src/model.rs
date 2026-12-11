@@ -1,6 +1,8 @@
 //! The words of the company (spec plans/company.md): the statuses of issues, agents, runs and approvals, the status
 //! moves an agent may make (a person may make any), the id makers, the agent name check, `who` (a person's username or
-//! an agent run `agent:<name>`) and the rules of the spec's "Who" section as plain functions.
+//! an agent run `agent:<name>`) and the rules of the spec's "Who" section as plain functions. Round 2 (5.96.0) adds the
+//! orchestrator (the root agent the board talks to in the chat), the question statuses and who may answer, escalate or
+//! withdraw a question, who may write an issue's documents, and the reviewer's two moves.
 use serde_json::{json, Value};
 
 /// An issue's statuses, in the order of a normal life.
@@ -22,7 +24,14 @@ pub const PRIORITIES: &[&str] = &["critical", "high", "medium", "low"];
 /// The kinds of an issue record.
 pub const ISSUE_KINDS: &[&str] = &["goal", "issue"];
 /// Why an agent wakes.
-pub const WAKE_REASONS: &[&str] = &["assigned", "commented", "on_demand", "approval_decided", "children_completed", "blockers_resolved", "timer", "routine"];
+pub const WAKE_REASONS: &[&str] = &["assigned", "commented", "on_demand", "approval_decided", "children_completed", "blockers_resolved", "timer", "routine", "chat", "question", "answered", "review_requested", "changes_requested"];
+/// A question's statuses (`open` waits for its recipient; `escalated` waits for the question it was passed up as).
+pub const QUESTION_STATUSES: &[&str] = &["open", "answered", "escalated", "withdrawn"];
+/// The recipient of a question to the board (the people), in a question's `to`.
+pub const BOARD: &str = "board";
+/// How many direct questions to the board an agent that is not the orchestrator may ask per UTC day when
+/// `company.directPerDay` is not set.
+pub const DEFAULT_DIRECT_PER_DAY: u64 = 1;
 /// A routine's concurrency rules: `coalesce` and `skip` hold a due run while the last issue is open, `enqueue` always creates.
 pub const CONCURRENCY: &[&str] = &["coalesce", "skip", "enqueue"];
 
@@ -58,6 +67,15 @@ pub fn run_id(n: u64) -> String { format!("r{n}") }
 pub fn approval_id(n: u64) -> String { format!("a{n}") }
 /// `rt<n>`: a routine id.
 pub fn routine_id(n: u64) -> String { format!("rt{n}") }
+/// `q<n>`: a question id.
+pub fn question_id(n: u64) -> String { format!("q{n}") }
+/// `m<n>`: a chat message id.
+pub fn message_id(n: u64) -> String { format!("m{n}") }
+
+/// A document key of an issue is a slug like an agent name (`plan`, `notes`, `result`).
+pub fn check_doc_key(key: &str) -> Result<(), String> {
+    check_slug(key).map_err(|_| format!("\"{key}\" is not a document key: 1 to 40 of a-z, 0-9 and - (plan, notes, result)"))
+}
 
 /// An agent name is a slug: 1 to 40 of a-z, 0-9 and -, starting with a letter or digit.
 pub fn check_slug(name: &str) -> Result<(), String> {
@@ -119,10 +137,35 @@ pub fn may_update(who: &Who, issue: &Value) -> bool {
     who.is_person() || holds(who, issue) || (assigned_to(who, issue) && issue["checkout"].is_null())
 }
 
-/// May `who` comment on this issue: a person always; an agent one it holds, is assigned, or created.
+/// May `who` comment on this issue: a person always; an agent one it holds, is assigned, created, or reviews.
 pub fn may_comment(who: &Who, issue: &Value) -> bool {
-    who.is_person() || holds(who, issue) || assigned_to(who, issue) || issue["createdBy"].as_str() == Some(who.text().as_str())
+    who.is_person() || holds(who, issue) || assigned_to(who, issue) || issue["createdBy"].as_str() == Some(who.text().as_str()) || reviews(who, issue)
 }
+
+/// Is `who` the issue's reviewer (an agent by name, a person as `@username`)?
+pub fn reviews(who: &Who, issue: &Value) -> bool { issue["reviewer"].as_str().map(|r| !r.is_empty() && r == who.as_assignee()).unwrap_or(false) }
+
+/// The reviewer's two moves on an issue in review, allowed although it does not hold the issue: `done` (approved) and
+/// `in_progress` (changes requested, with a comment).
+pub fn reviewer_may_transition(from: &str, to: &str) -> bool { from == "in_review" && (to == "done" || to == "in_progress") }
+
+/// May `who` write one of the issue's documents: a person, the assignee, the holder, the reviewer or the orchestrator
+/// (`orchestrator` is its name, empty when there is none).
+pub fn may_document(who: &Who, issue: &Value, orchestrator: &str) -> bool {
+    who.is_person() || holds(who, issue) || assigned_to(who, issue) || reviews(who, issue) || (!orchestrator.is_empty() && who.agent() == Some(orchestrator))
+}
+
+/// May `who` answer this question: any person (the board, who may also override an agent's answer); an agent only a
+/// question sent to it.
+pub fn may_answer(who: &Who, question: &Value) -> bool {
+    match who { Who::Person(_) => true, Who::Agent(n) => question["to"].as_str() == Some(n.as_str()) }
+}
+
+/// May `who` escalate this question: only the agent it was sent to.
+pub fn may_escalate(who: &Who, question: &Value) -> bool { who.agent().map(|n| question["to"].as_str() == Some(n)).unwrap_or(false) }
+
+/// May `who` withdraw this question: its asker or a person.
+pub fn may_withdraw(who: &Who, question: &Value) -> bool { who.is_person() || question["from"].as_str() == Some(who.text().as_str()) }
 
 /// Is this issue in the agent's own tree: it, or an ancestor, is assigned to the agent or was created by it?
 /// `ancestry` is the issue followed by its parent, grandparent ... (any order works).
@@ -131,8 +174,30 @@ pub fn in_tree(agent: &str, ancestry: &[Value]) -> bool {
     ancestry.iter().any(|i| i["assignee"].as_str() == Some(agent) || i["createdBy"].as_str() == Some(me.as_str()))
 }
 
-/// The CEO: the agent with no `reportsTo`, the first one created (by `createdAt`, then name). None without agents.
+fn is_top(a: &Value) -> bool { a["reportsTo"].as_str().map(|r| r.is_empty()).unwrap_or(true) }
+fn created_key(a: &Value) -> (u64, String) { (a["createdAt"].as_u64().unwrap_or(0), a["name"].as_str().unwrap_or("").to_string()) }
+
+/// The orchestrator: the company's root agent the board talks to, the first active agent with no `reportsTo` (by
+/// `createdAt`, then name; a record without a status counts as active). None when there is no such agent.
+pub fn orchestrator(agents: &[Value]) -> Option<&Value> {
+    agents.iter().filter(|a| is_top(a) && a["status"].as_str().map(|s| s == "active").unwrap_or(true)).min_by_key(|a| created_key(a))
+}
+
+/// Is `name` the orchestrator among `agents`?
+pub fn is_orchestrator(agents: &[Value], name: &str) -> bool { orchestrator(agents).map(|a| a["name"] == name).unwrap_or(false) }
+
+/// Where an agent's question goes up: its boss (`reportsTo`, when that agent exists), else the orchestrator (when it is
+/// not the agent itself), else the board.
+pub fn up_of(agents: &[Value], name: &str) -> String {
+    let me = agents.iter().find(|a| a["name"] == name);
+    if let Some(b) = me.and_then(|a| a["reportsTo"].as_str()).filter(|b| !b.is_empty() && agents.iter().any(|a| a["name"] == *b)) { return b.to_string(); }
+    match orchestrator(agents).and_then(|o| o["name"].as_str()) { Some(o) if o != name => o.to_string(), _ => BOARD.to_string() }
+}
+
+/// The CEO: an alias of [`orchestrator`]; when no root agent is active it falls back to round 1's choice (the first
+/// agent with no `reportsTo`, else the first agent), so the org order always has a top. None without agents.
 pub fn ceo(agents: &[Value]) -> Option<&Value> {
+    if let Some(o) = orchestrator(agents) { return Some(o); }
     let mut tops: Vec<&Value> = agents.iter().filter(|a| a["reportsTo"].as_str().map(|r| r.is_empty()).unwrap_or(true)).collect();
     tops.sort_by_key(|a| (a["createdAt"].as_u64().unwrap_or(0), a["name"].as_str().unwrap_or("").to_string()));
     tops.first().copied().or_else(|| { let mut all: Vec<&Value> = agents.iter().collect(); all.sort_by_key(|a| (a["createdAt"].as_u64().unwrap_or(0), a["name"].as_str().unwrap_or("").to_string())); all.first().copied() })
@@ -200,5 +265,25 @@ mod tests {
         assert_eq!(board_status("in_review"), "doing");
         assert!(in_tree("dev", &[json!({ "id": "A-2", "assignee": "qa" }), json!({ "id": "A-1", "createdBy": "agent:dev" })]));
         assert!(!in_tree("dev", &[json!({ "id": "A-2", "assignee": "qa" })]));
+    }
+
+    #[test]
+    fn the_orchestrator_is_the_first_active_root_and_questions_go_up_to_it() {
+        let agents = vec![json!({ "name": "old", "status": "terminated", "createdAt": 0 }), json!({ "name": "ceo", "status": "active", "createdAt": 1 }),
+            json!({ "name": "lead", "reportsTo": "ceo", "status": "active", "createdAt": 2 }), json!({ "name": "dev", "reportsTo": "lead", "status": "active", "createdAt": 3 }), json!({ "name": "stray", "reportsTo": "gone", "status": "active", "createdAt": 4 })];
+        assert_eq!(orchestrator(&agents).unwrap()["name"], "ceo");
+        assert_eq!(ceo(&agents).unwrap()["name"], "ceo", "the alias");
+        assert!(is_orchestrator(&agents, "ceo") && !is_orchestrator(&agents, "dev"));
+        assert_eq!((up_of(&agents, "dev"), up_of(&agents, "lead"), up_of(&agents, "ceo"), up_of(&agents, "stray")), ("lead".into(), "ceo".into(), "board".into(), "ceo".into()));
+        assert_eq!((question_id(3), message_id(4)), ("q3".into(), "m4".into()));
+        let q = json!({ "from": "agent:dev", "to": "lead" });
+        let (dev, lead, person) = (Who::parse("agent:dev"), Who::parse("agent:lead"), Who::parse("sponge"));
+        assert!(may_answer(&lead, &q) && !may_answer(&dev, &q) && may_answer(&person, &q));
+        assert!(may_escalate(&lead, &q) && !may_escalate(&person, &q));
+        assert!(may_withdraw(&dev, &q) && !may_withdraw(&lead, &q) && may_withdraw(&person, &q));
+        let issue = json!({ "assignee": "dev", "reviewer": "lead", "status": "in_review" });
+        assert!(reviews(&lead, &issue) && may_document(&lead, &issue, "ceo") && may_document(&Who::parse("agent:ceo"), &issue, "ceo") && !may_document(&Who::parse("agent:qa"), &issue, "ceo"));
+        assert!(reviewer_may_transition("in_review", "in_progress") && !reviewer_may_transition("todo", "done"));
+        assert!(check_doc_key("plan").is_ok() && check_doc_key("../x").is_err());
     }
 }

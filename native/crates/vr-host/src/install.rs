@@ -4,8 +4,9 @@
 //! keeping that install's own ai-node.json, logs and settings. With nothing installed it installs into the standard
 //! folder (Windows: %LOCALAPPDATA%\VibeRoller\AIHost, Linux: ~/.local/share/viberoller/ai-host). A running host there is
 //! asked to stop first and is started again on the new version. A host that runs from a git checkout is left alone.
-//! Install also puts `vr-host` on the PATH and, when nothing starts the host at boot yet and a config exists, sets the
-//! default start (Linux: a user service, Windows: at sign-in) and starts it.
+//! Install also puts `vr-host` on the PATH and, when nothing (or something broken) starts the host at boot and a config
+//! exists, sets the default start (Linux: a user service, Windows: the scheduled task) and starts it; the installed host
+//! repeats that check at every start (`ensure_setup`), unless its owner chose "off".
 //!
 //! Two environment switches keep tests (and the careful) off the machine: VR_HOST_NO_BOOT=1 leaves systemd / the
 //! Windows service and the sign-in entry alone (and does not even read them); VR_HOST_NO_PATH=1 leaves the PATH alone.
@@ -97,8 +98,8 @@ pub fn copies() -> Copies {
 /// updates. Hosts update themselves in place and restart through `vr-host host`, so a step added here reaches every
 /// machine at its next update: an update that needs more setup adds it here. Idempotent, never fails the caller; returns
 /// what it did (nothing when everything was in place). Today: `vr-host` on the PATH, VERSION.txt following the program,
-/// the previous version's file removed once the update is confirmed, and a start-at-boot entry that runs another copy
-/// is reported.
+/// the previous version's file removed once the update is confirmed, and the start at boot checked and repaired
+/// (`control::heal`: missing, the Run key, another copy, disabled; never an explicit "off", never an administrator prompt).
 pub fn ensure_setup(f: &Folder) -> Vec<String> {
     let Ok(exe) = std::env::current_exe() else { return vec![] };
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
@@ -115,7 +116,9 @@ fn path_step(home: &Path, exe: &Path) -> Option<(String, bool)> {
     })
 }
 /// The steps for the folder `f` whose program is `exe`, with the home folder given (tests use a scratch one).
-pub fn setup_in(f: &Folder, exe: &Path, home: &Path) -> Vec<String> {
+pub fn setup_in(f: &Folder, exe: &Path, home: &Path) -> Vec<String> { setup_steps(f, exe, home, true) }
+/// [`setup_in`]; `boot` false leaves the start at boot to the caller (install does it its own way).
+fn setup_steps(f: &Folder, exe: &Path, home: &Path, boot: bool) -> Vec<String> {
     let mut said = vec![];
     if let Some((m, changed)) = path_step(home, exe) { if changed { said.push(m); } }
     // VERSION.txt (a download's note) follows the program it sits next to
@@ -130,12 +133,10 @@ pub fn setup_in(f: &Folder, exe: &Path, home: &Path) -> Vec<String> {
             if old.exists() && std::fs::remove_file(&old).is_ok() { said.push(format!("removed the previous version's file {n}.old")); }
         }
     }
-    // a start-at-boot entry that runs another copy: said, never rewritten from inside the running service
-    if !no_boot() {
-        let svc = control::service();
-        if let Some(p) = pgm_platform_internal::service::program(control::SVC, &svc) {
-            if !same_path(&p, exe) { said.push(format!("the start-at-boot entry runs {} but the installed program is {}: `vr-host boot {}` from the installed copy points it here", p.display(), exe.display(), if svc.scope == "user" { "user" } else { "service" })); }
-        }
+    // the start at boot: checked, repaired when it is missing or broken (VibeRoller 5.97: Gee's host stayed down 13 h
+    // after a power cut, because only a sign-in started it)
+    if boot && !no_boot() && f.config.exists() {
+        if let Some((l, _)) = control::heal(f, &exe.display().to_string()) { said.push(l); }
     }
     said
 }
@@ -192,25 +193,30 @@ pub fn install_to(args: &[&str], say: &mut dyn FnMut(String)) -> i32 {
     }
     // vr-host on the PATH, and whatever else the installed program needs (see ensure_setup)
     match path_step(&home(), &target_exe) { Some((m, _)) => say(m), None => {} }
-    let mut svc_lines = setup_in(&f, &target_exe, &home());
+    let mut svc_lines = setup_steps(&f, &target_exe, &home(), false);
     svc_lines.retain(|l| !l.starts_with("vr-host: ") && !l.starts_with("could not put vr-host"));
     for l in svc_lines { say(l); }
-    // start at boot: asked for (--boot service | sign-in | user | off), else the entry that exists follows this version, else
-    // the default when nothing starts the host yet and there is a config to start it with
+    // start at boot: asked for (--boot task | service | sign-in | user | off), else the service that exists follows this
+    // version, else the entry is checked and repaired (control::heal: the default when nothing, or something broken,
+    // starts the host and there is a config to start it with)
     let exe_s = target_exe.display().to_string();
     let mut defaulted = false;
     if no_boot() { say("(start at boot left alone: VR_HOST_NO_BOOT is set)".into()); }
-    else if let Some(m) = args.iter().position(|a| *a == "--boot").and_then(|i| args.get(i + 1)) { for l in control::set_boot_for(&f, &exe_s, m) { say(l); } }
+    else if let Some(m) = args.iter().position(|a| *a == "--boot").and_then(|i| args.get(i + 1)) {
+        // --boot task --at-boot: the scheduled task at boot too (administrator once)
+        control::record_boot(&f, m);
+        for l in control::apply_boot(&f, &exe_s, m, control::BootOpts { at_boot: args.contains(&"--at-boot"), no_elevate: false }) { say(l); }
+    }
     else {
         let svc = control::service();
-        if svc.exists {
-            // the entry now runs this version (a service pointing at another copy is repointed here)
-            if pgm_platform_internal::service::program(control::SVC, &svc).map(|p| same_path(&p, &target_exe)).unwrap_or(false) { say("The start-at-boot entry already runs this program.".into()); }
-            else { for l in control::set_boot_for(&f, &exe_s, if svc.scope == "user" { "user" } else { "service" }) { say(l); } }
-        } else if control::boot_mode(&svc) == "off" && f.config.exists() {
-            say(format!("Nothing starts the host at boot yet: setting the default ({}).", control::boot_label(control::default_boot())));
-            for l in control::set_boot_for(&f, &exe_s, control::default_boot()) { say(l); }
-            defaulted = true;
+        if svc.exists && svc.auto && !pgm_platform_internal::service::program(control::SVC, &svc).map(|p| same_path(&p, &target_exe)).unwrap_or(false) {
+            // the service now runs this version (one pointing at another copy is repointed here; install may ask for rights)
+            for l in control::apply_boot(&f, &exe_s, if svc.scope == "user" { "user" } else { "service" }, control::BootOpts::default()) { say(l); }
+        } else if f.config.exists() {
+            match control::heal(&f, &exe_s) {
+                Some((l, made)) => { say(l); defaulted = made; }
+                None => say("The start-at-boot entry already runs this program.".into()),
+            }
         }
     }
     if !no_boot() && f.config.exists() && (was_running || defaulted) && f.host_pid().is_none() && !control::service().running { say(control::start_for(&f, &exe_s)); }

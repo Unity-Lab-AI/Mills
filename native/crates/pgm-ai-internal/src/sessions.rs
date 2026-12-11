@@ -14,6 +14,7 @@
 //! - Every session can be deleted, the first one too (T-341, plans/multi-session.md § 4a): the next one is promoted into the
 //!   first session's files (work.json, work-current.json, work-journal.jsonl), or a fresh empty one is made; the person's
 //!   own worktree (work/<user>) is never touched. A promoted session keeps its own worktree (meta `ownTree`).
+use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -184,6 +185,38 @@ pub(crate) fn ext_live(user: &str, now: u64) -> Vec<Value> {
     m.retain(|_, (exp, _)| *exp > now);
     let mut v: Vec<Value> = m.iter().filter(|(k, _)| k.0 == user).flat_map(|(_, (_, l))| l.clone()).collect();
     v.sort_by_key(|x| std::cmp::Reverse(x["updatedAt"].as_u64().unwrap_or(0))); v
+}
+/// Every session's project, by id, as the session list names it (NO_PROJECT for a session with no project, the hub's own
+/// project's name for the default): what an agent message's project is matched against (agents::resolve).
+pub(crate) fn projects_by_session(w: &Work, a: &Account, index: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for sid in index["sessions"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        let st = sstate(w, a, &sx_in(a, index, &sid));
+        let p = s(&st, "project");
+        out.insert(sid, if st["noProject"] == json!(true) { NO_PROJECT.to_string() } else if p.is_empty() { pgm_collab_internal::worktree::HUB_PROJECT.to_string() } else { p });
+    }
+    out
+}
+/// A new session the hub opens for a person by itself, in the background (never made current, so it never takes over
+/// their screen): on `project` when that is a project of the hub they may open (in their own session worktree of it),
+/// else with no project (the scratch folder). Its meta carries `about` (why it was made). Answers its id. Used for agent
+/// messages that belong to none of the person's sessions (agents::Target::Inbox).
+pub(crate) fn new_background(w: &Work, a: &Account, title: &str, project: &str, about: Value) -> Result<String, String> {
+    if index(a)["sessions"].as_object().map(|o| o.len()).unwrap_or(0) >= MAX_SESSIONS { return Err(format!("{} has {MAX_SESSIONS} sessions already.", a.username)); }
+    let sid = new_sid();
+    let mut st = Map::new();
+    let pj = if project.is_empty() || project == NO_PROJECT { None } else { w.wt.project(project).ok().filter(|p| w.may_open(a, &p.name)) };
+    let hex = sid.trim_start_matches("s-").to_string();
+    let landed = match &pj {
+        Some(p) => { if !p.hub { st.insert("project".into(), json!(p.name)); } let name = p.name.clone(); let u = a.username.clone(); tokio::task::block_in_place(|| w.wt.ensure_session(&u, &hex, &name))? }
+        None => { st.insert("noProject".into(), json!(true)); let u = a.username.clone(); tokio::task::block_in_place(|| w.wt.scratch(&u))? }
+    };
+    save_file(a, &sid, &json!({ "state": st, "current": {} }));
+    let mut meta = meta_new(&one_line(&json!(title), 120));
+    meta["worktree"] = json!({ "path": landed.dir.display().to_string(), "branch": landed.branch, "project": landed.project });
+    meta["about"] = about;
+    with_index(a, |v| { v["sessions"][&sid] = meta; let mut order = vec![json!(sid)]; order.extend(v["order"].as_array().cloned().unwrap_or_default()); v["order"] = json!(order); });
+    Ok(sid)
 }
 /// The host a provider runs on ("hub" = this hub's own Claude).
 pub fn host_of(provider: &str) -> String { provider.strip_prefix("h:").and_then(|x| x.split('/').next()).map(String::from).unwrap_or_else(|| "hub".into()) }

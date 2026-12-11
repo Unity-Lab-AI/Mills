@@ -1,8 +1,11 @@
 //! The heart & knife control app's commands (bridge/vr-host.js): status, start / stop / restart / pause / resume /
 //! update, the log, every setting, locking the config down, and start at boot:
-//!   Windows: the VibeRollerAIHost service (from boot, before anyone signs in; administrator once) / at sign-in (a
-//!            background start, no window; no administrator) / off
+//!   Windows: a scheduled task (the default: at sign-in, restarted when it stops; at boot too, before anyone signs in,
+//!            when made once with administrator rights) / the VibeRollerAIHost service (from boot; administrator once) /
+//!            at sign-in (the Run key: a background start, no window, nothing restarts it) / off
 //!   Linux:   the system service (sudo once) / a user service (no sudo) / off
+//! The entry is checked (`boot_health`: there, the installed program, switched on, at boot or only at sign-in) and
+//! repaired by the installed host at every start (`heal`), unless its owner chose "off" (`bootMode` in ai-node.json).
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -22,12 +25,16 @@ pub use pgm_platform_internal::service::Service;
 /// The installed service / unit / sign-in entry (VR_HOST_NO_BOOT=1: none, and nothing is read from the machine).
 pub fn service() -> Service { if crate::install::no_boot() { Service::default() } else { pgm_platform_internal::service::status(SVC) } }
 fn names() -> pgm_platform_internal::service::ServiceSpec { pgm_platform_internal::service::ServiceSpec { name: SVC.into(), display: "VibeRoller AI Host".into(), ..Default::default() } }
-pub fn boot_mode(s: &Service) -> &'static str { pgm_platform_internal::service::boot_mode(&names(), s) }
 pub fn boot_label(m: &str) -> String { pgm_platform_internal::service::boot_label(&names(), m) }
 pub fn boot_modes() -> &'static [&'static str] { pgm_platform_internal::service::boot_modes() }
 
-/// The command line the service / the background start / the user unit run.
-fn run_line(f: &Folder, exe: &str) -> (String, Vec<String>) { (exe.to_string(), vec!["run".into(), "--config".into(), f.config.display().to_string()]) }
+/// A path as Windows' own tools take it: without the `\\?\` prefix canonicalize puts in front (`\\?\UNC\` = `\\`).
+pub fn plain_path(p: &str) -> String {
+    if let Some(r) = p.strip_prefix(r"\\?\UNC\") { return format!(r"\\{r}"); }
+    p.strip_prefix(r"\\?\").unwrap_or(p).to_string()
+}
+/// The command line the service / the task / the background start / the user unit run.
+fn run_line(f: &Folder, exe: &str) -> (String, Vec<String>) { (plain_path(exe), vec!["run".into(), "--config".into(), plain_path(&f.config.display().to_string())]) }
 /// The VibeRoller AI Host as a service, running the program at `exe`.
 fn spec(f: &Folder, exe: &str) -> pgm_platform_internal::service::ServiceSpec {
     let (exe, args) = run_line(f, exe);
@@ -40,12 +47,26 @@ fn spec(f: &Folder, exe: &str) -> pgm_platform_internal::service::ServiceSpec {
         exe, args, dir: f.dir.clone(), log: f.log(), log_name: "ai-node.log".into(),
     }
 }
-pub fn set_boot(f: &Folder, mode: &str) -> Vec<String> { set_boot_for(f, &exe(), mode) }
-/// Start at boot for the program at `exe` (an install sets it for the installed program, not for the download it runs from).
-pub fn set_boot_for(f: &Folder, exe: &str, mode: &str) -> Vec<String> {
+/// The owner's choice of start at boot, for the INSTALLED program (never a download or the desktop app's own copy, which
+/// can vanish): recorded in ai-node.json (`bootMode`) and set.
+pub fn set_boot(f: &Folder, mode: &str) -> Vec<String> { set_boot_at(f, mode, false) }
+/// [`set_boot`]; `at_boot` (Windows "task"): at boot too, asking for administrator rights when needed.
+pub fn set_boot_at(f: &Folder, mode: &str, at_boot: bool) -> Vec<String> {
+    let exe = crate::install::copies().installed_exe().display().to_string();
+    record_boot(f, mode);
+    apply_boot(f, &exe, mode, BootOpts { at_boot, no_elevate: false })
+}
+/// The owner's choice kept in ai-node.json (`bootMode`), written only when it changes.
+pub fn record_boot(f: &Folder, mode: &str) {
+    if crate::install::no_boot() { return; }
+    if let Ok(mut c) = HostSettings::load(&f.config) { if c.boot_mode().as_deref() != Some(mode) { c.set_boot_mode(mode); let _ = c.save(); } }
+}
+pub use pgm_platform_internal::service::{BootHealth, BootOpts};
+/// Sets start at boot without recording it as the owner's choice (a repair, an update repointing the entry).
+pub fn apply_boot(f: &Folder, exe: &str, mode: &str, o: BootOpts) -> Vec<String> {
     if crate::install::no_boot() { return vec!["(start at boot left alone: VR_HOST_NO_BOOT is set)".into()]; }
     #[allow(unused_mut)] // only Windows adds to it
-    let mut lines = pgm_platform_internal::service::set_boot(&spec(f, exe), mode);
+    let mut lines = pgm_platform_internal::service::set_boot_with(&spec(f, exe), mode, o);
     // the JavaScript host's own start at sign-in would start a second host (the one this replaced) next to this one
     #[cfg(windows)]
     if mode != "off" {
@@ -73,8 +94,90 @@ pub fn remove_legacy_startup(dir: &std::path::Path) -> Vec<String> {
     }
     out
 }
-/// What starts the host when nothing does yet: Windows at sign-in (no administrator), Linux a user service (no sudo).
-pub fn default_boot() -> &'static str { if WIN { "sign-in" } else { "user" } }
+/// What starts the host when nothing does yet: Windows the scheduled task (at sign-in without administrator, restarted when
+/// it stops), Linux a user service (no sudo).
+pub fn default_boot() -> &'static str { if WIN { "task" } else { "user" } }
+
+/// The entry that starts the host, checked against the program at `exe` (None: VR_HOST_NO_BOOT, nothing is read).
+pub fn health_for(f: &Folder, exe: &str) -> Option<BootHealth> { if crate::install::no_boot() { None } else { Some(pgm_platform_internal::service::boot_health(&spec(f, exe))) } }
+/// [`health_for`] the installed program.
+pub fn health(f: &Folder) -> Option<BootHealth> { health_for(f, &crate::install::copies().installed_exe().display().to_string()) }
+/// What the host tells the hub about it (`boot` in its report).
+pub fn boot_json(h: &BootHealth) -> Value { serde_json::json!({ "mode": h.mode, "ok": h.ok, "atBoot": h.at_boot, "why": h.why }) }
+/// The health in words for the dashboard and `vr-host status`, with its tone.
+pub fn health_text(h: &BootHealth) -> (String, &'static str) {
+    if h.mode == "off" { return ("not at boot (start it by hand): `vr-host boot task` makes it start at sign-in and restart when it stops".replace("task", default_boot()), "warn"); }
+    if !h.ok { return (format!("BROKEN: {}", h.why), "bad"); }
+    match (h.mode.as_str(), h.at_boot) {
+        ("task", true) => ("scheduled task, at boot and at sign-in, OK".into(), "ok"),
+        ("task", false) => ("scheduled task, only at sign-in: run `vr-host boot task --at-boot` once as administrator so it comes back after a reboot before anyone signs in".into(), "warn"),
+        ("sign-in", _) => ("only at sign-in, from the Run key, and nothing restarts it: `vr-host boot task` (a scheduled task) does both".into(), "warn"),
+        ("user", false) => (format!("user service, only while you are signed in: `sudo loginctl enable-linger {}` so it starts at boot", std::env::var("USER").unwrap_or_default()), "warn"),
+        ("user", true) => ("user service, from boot (lingering on), OK".into(), "ok"),
+        _ => (format!("{}, OK", boot_label("service")), "ok"),
+    }
+}
+
+/// What the installed host does about its start at boot at a start ([`heal_decision`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heal {
+    Nothing,
+    /// register this mode for the installed program, without asking for administrator rights (why: what was wrong)
+    Register { mode: &'static str, why: String },
+    /// say what is wrong and what to run (it needs rights the host does not ask for by itself)
+    Tell(String),
+}
+/// Whether to repair the start at boot (pure). `explicit` = the owner's recorded choice (`bootMode`); `managed` = this host
+/// was started by a service manager (the Windows service as LocalSystem, a systemd unit), which must not get a per-user
+/// entry made for it; `admin` = this process has administrator rights (Windows).
+///  - "off" chosen explicitly: never touched.
+///  - started by a service manager: only said.
+///  - working (ok): left alone, except Windows' Run key ("sign-in": once at sign-in, nothing restarts it), which becomes
+///    the scheduled task unless "sign-in" was chosen explicitly.
+///  - not working: the Windows service (or the Linux system service) needs administrator / sudo to change: said (on
+///    Windows done when this process has the rights); anything else (missing, wrong program, disabled, the Run key, a
+///    task that points elsewhere) gets the default for the installed program: Windows the scheduled task at sign-in,
+///    Linux the user service.
+pub fn heal_decision(explicit: Option<&str>, h: &BootHealth, win: bool, admin: bool, managed: bool) -> Heal {
+    if explicit == Some("off") { return Heal::Nothing; }
+    let def: &'static str = if win { "task" } else { "user" };
+    if h.ok {
+        if win && h.mode == "sign-in" && explicit != Some("sign-in") && !managed { return Heal::Register { mode: def, why: "it started only at sign-in, from the Run key, and nothing restarted it".into() }; }
+        return Heal::Nothing;
+    }
+    if managed { return Heal::Tell(format!("start at boot: {} (the installed host repairs it when it is started from the installed folder, not by a service: `vr-host boot {def}` there)", h.why)); }
+    if h.mode == "service" && !(win && admin) {
+        return Heal::Tell(if win { format!("start at boot: {}; changing the {SVC} service needs administrator rights: run `vr-host boot task --at-boot` once as administrator", h.why) } else { format!("start at boot: {}; the system service is changed with sudo: run `vr-host boot service` (or `vr-host boot user`)", h.why) });
+    }
+    Heal::Register { mode: def, why: h.why.clone() }
+}
+/// The repair itself, for the program at `exe` in the folder `f`: one line saying what was repaired or what to run, None
+/// when nothing was wrong (and the second part: an entry was made). Never asks for administrator rights.
+pub fn heal(f: &Folder, exe: &str) -> Option<(String, bool)> {
+    let h = health_for(f, exe)?;
+    let explicit = HostSettings::load(&f.config).ok().and_then(|c| c.boot_mode());
+    #[cfg(windows)]
+    let admin = pgm_platform_internal::proc::is_admin();
+    #[cfg(not(windows))]
+    let admin = false;
+    let managed = std::env::var_os("VR_LOGIN_HOME").is_some() || (!WIN && std::env::var_os("INVOCATION_ID").is_some());
+    match heal_decision(explicit.as_deref(), &h, WIN, admin, managed) {
+        Heal::Nothing => None,
+        Heal::Tell(t) => Some((t, false)),
+        Heal::Register { mode, why } => {
+            let mut lines = apply_boot(f, exe, mode, BootOpts { at_boot: false, no_elevate: true });
+            let mut after = health_for(f, exe);
+            // Windows refused the scheduled task and nothing starts it now: the sign-in start (the Run value) instead, so a
+            // repair never leaves the host with no way to come back by itself
+            if WIN && mode == "task" && after.as_ref().map(|a| a.mode == "off").unwrap_or(true) {
+                lines.extend(apply_boot(f, exe, "sign-in", BootOpts { at_boot: false, no_elevate: true }));
+                after = health_for(f, exe);
+            }
+            let worked = after.as_ref().map(|a| a.ok).unwrap_or(false);
+            Some((format!("start at boot repaired ({why}): {}{}", if worked { after.map(|a| health_text(&a).0).unwrap_or_default() } else { "it did not take".into() }, if worked { String::new() } else { format!(" ({})", lines.join(" ")) }), worked))
+        }
+    }
+}
 /// The window-less starter next to this program on Windows (vr-hostw.exe), else this program.
 pub fn hostw(exe: &str) -> String {
     let p = PathBuf::from(exe).with_file_name(if WIN { "vr-hostw.exe" } else { "vr-hostw" });
@@ -139,6 +242,8 @@ pub fn config_private(f: &Folder) -> Option<bool> {
 
 /// Everything the dashboard shows, in one read.
 pub struct Snapshot { pub cfg: Option<HostSettings>, pub st: Value, pub pid: Option<u32>, pub svc: Service, pub live: bool, pub connected: bool, pub paused: bool, pub boot: &'static str, pub version: String,
+    /// the start-at-boot entry checked against the installed program (None: VR_HOST_NO_BOOT)
+    pub health: Option<BootHealth>,
     /// each login-relay provider (Claude / Codex) with why it cannot answer, if it cannot
     pub logins: Vec<(String, Option<String>)> }
 /// What `login_problem` says, short enough for a dashboard row (its first sentence).
@@ -154,7 +259,8 @@ pub fn snapshot(f: &Folder) -> Snapshot {
     let svc = service();
     let live = pid.is_some() && st["pid"].as_u64() == pid.map(|p| p as u64);
     let connected = live && st["connected"].as_bool() == Some(true) && vr_core::now_ms().saturating_sub(st["lastOkAt"].as_u64().unwrap_or(0)) < 90_000;
-    let boot = boot_mode(&svc);
+    let health = health(f);
+    let boot = match health.as_ref().map(|h| h.mode.as_str()) { Some("task") => "task", Some("service") => "service", Some("user") => "user", Some("sign-in") => "sign-in", _ => "off" };
     // the version of the program in that folder: what its running host says, else this program's own when it is that
     // program, else VERSION.txt (a download's note, which an update in place does not rewrite: it said 5.6.0 after 5.7.1)
     let same_exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()) == std::fs::canonicalize(f.f(crate::install::exe_name())).ok();
@@ -163,7 +269,7 @@ pub fn snapshot(f: &Folder) -> Snapshot {
         .or_else(|| std::fs::read_to_string(f.f("VERSION.txt")).ok().map(|s| s.trim().to_string()))
         .unwrap_or_else(|| crate::runner::VERSION.to_string());
     let logins = logins(cfg.as_ref());
-    Snapshot { paused: f.off().exists(), cfg, st, pid, svc, live, connected, boot, version, logins }
+    Snapshot { paused: f.off().exists(), cfg, st, pid, svc, live, connected, boot, version, logins, health }
 }
 pub fn ago(t: u64) -> String { if t == 0 { return "never".into(); } let s = vr_core::now_ms().saturating_sub(t) / 1000; if s < 60 { format!("{s} s ago") } else if s < 3600 { format!("{} min ago", s / 60) } else { format!("{} h ago", s / 3600) } }
 pub fn dur(t: u64) -> String { if t == 0 { return String::new(); } let s = vr_core::now_ms().saturating_sub(t) / 1000; let (h, m) = (s / 3600, (s / 60) % 60); if h > 0 { format!("{h} h {m} min") } else if m > 0 { format!("{m} min") } else { format!("{s} s") } }
@@ -175,7 +281,7 @@ pub fn rows(s: &Snapshot, f: &Folder) -> Vec<(String, String, &'static str)> {
     let n = |k: &str| st[k].as_u64().unwrap_or(0);
     r.push(("Host".into(), format!("{}{}", st["nickname"].as_str().map(String::from).or_else(|| cfg.map(|c| c.nickname())).unwrap_or_else(|| "(no ai-node.json yet)".into()), cfg.map(|c| c.user()).filter(|u| !u.is_empty()).map(|u| format!("  · owner {u}")).unwrap_or_default()), ""));
     r.push(("Running".into(), match s.pid { Some(pid) => format!("YES (pid {pid}{}){}{}", if s.live && n("startedAt") > 0 { format!(", up {}", dur(n("startedAt"))) } else { String::new() }, if s.svc.exists { format!(" · service {}", if s.svc.running { "running" } else { "stopped" }) } else { String::new() }, if s.paused { "  PAUSED (the knife)" } else { "" }), None => "NO".into() }, if s.pid.is_some() { if s.paused { "warn" } else { "ok" } } else { "bad" }));
-    r.push(("At boot".into(), boot_label(s.boot).into(), ""));
+    match &s.health { Some(h) => { let (t, tone) = health_text(h); r.push(("At boot".into(), t, tone)); } None => r.push(("At boot".into(), boot_label(s.boot), "")) }
     let hub = cfg.map(|c| c.hub()).unwrap_or_default();
     r.push(("Hub".into(), if s.connected { format!("CONNECTED to {hub} since {} · heartbeat {}{}", dur(n("connectedAt")), ago(n("lastOkAt")), st["hubVersion"].as_str().filter(|v| !v.is_empty()).map(|v| format!(" · hub {v}")).unwrap_or_default()) } else if s.pid.is_some() { format!("NOT CONNECTED{}{} (it keeps reconnecting)", if n("downSince") > 0 { format!(" for {}", dur(n("downSince"))) } else { String::new() }, st["lastError"].as_str().filter(|e| !e.is_empty()).map(|e| format!(" · {e}")).unwrap_or_default()) } else { "—".into() }, if s.connected { "ok" } else if s.pid.is_some() { "bad" } else { "" }));
     r.push(("In use".into(), if s.live { format!("{} · last job {}{}", if n("active") > 0 || n("runs") > 0 { format!("{} answer(s) in flight{}", n("active"), if n("runs") > 0 { format!(", {} Work run(s)", n("runs")) } else { String::new() }) } else { "idle".into() }, ago(n("lastJobAt")), st["pending"].as_str().map(|p| format!("  {p}")).unwrap_or_default()) } else { "—".into() }, if n("active") > 0 { "warn" } else { "" }));
@@ -221,7 +327,7 @@ pub fn rows(s: &Snapshot, f: &Folder) -> Vec<(String, String, &'static str)> {
 }
 
 /// One line of `vr-host doctor`: ok Some(true) = fine, Some(false) = needs fixing, None = information. `fix` names the
-/// repair `control::fix` can do ("lockdown", "path", "boot", "install"); a row without one says in its text what to do.
+/// repair `control::fix` can do ("lockdown", "path", "boot", "atboot", "install"); a row without one says in its text what to do.
 #[derive(Clone, Debug)]
 pub struct Check { pub id: &'static str, pub ok: Option<bool>, pub text: String, pub fix: Option<&'static str> }
 fn ck(id: &'static str, ok: Option<bool>, text: impl Into<String>, fix: Option<&'static str>) -> Check { Check { id, ok, text: text.into(), fix } }
@@ -259,12 +365,13 @@ pub fn doctor_with(f: &Folder, ask_ollama: bool) -> Vec<Check> {
     c.push(if cp.this_installed { ck("copy", Some(true), format!("This is the installed AI host (version {}, in {here})", crate::runner::VERSION), None) }
         else if let Some(i) = &cp.installed { ck("copy", Some(false), format!("This is a download copy (version {}, in {here}). The installed host in {} {} version {}.", crate::runner::VERSION, i.dir.display(), if cp.installed_running { "runs" } else { "is stopped and has" }, cp.installed_version), Some("install")) }
         else { ck("copy", Some(false), format!("This program runs from {here} and is not installed. Install puts it in {} (so it can update itself and start at boot).", crate::install::standard().display()), Some("install")) });
-    // start at boot: there is an entry, and it runs the installed program
+    // start at boot: there is an entry, it runs the installed program, it is switched on, and it starts at boot
     let want_exe = cp.installed_exe();
-    let program = pgm_platform_internal::service::program(SVC, &snap.svc);
-    c.push(if snap.boot == "off" { ck("boot", Some(false), "Nothing starts the host at boot or sign-in: it runs only when started by hand", Some("boot")) }
-        else if let Some(p) = program.filter(|p| !same_file(p, &want_exe)) { ck("boot", Some(false), format!("The start-at-boot entry runs {} but the installed program is {}", p.display(), want_exe.display()), Some("boot")) }
-        else { ck("boot", Some(true), format!("Starts at boot: {}", boot_label(snap.boot)), None) });
+    match &snap.health {
+        Some(h) => c.push(boot_check(h, snap.cfg.as_ref().and_then(|x| x.boot_mode()).as_deref())),
+        // start at boot is switched off for this run (an install that must not touch the system's services): the row says so
+        None => c.push(ck("boot", None, "Start at boot is not looked at here (this run leaves the system's start entries alone)", None)),
+    }
     // vr-host on the PATH
     let (path_ok, path_text) = pgm_platform_internal::path::path_status(&want_exe, "vr-host");
     c.push(ck("path", Some(path_ok), path_text, if path_ok { None } else { Some("path") }));
@@ -293,7 +400,18 @@ pub fn doctor_with(f: &Folder, ask_ollama: bool) -> Vec<Check> {
         else { ck("updates", Some(true), format!("Automatic updates are on (this program {}{})", crate::runner::VERSION, if snap.live && !hub_v.is_empty() { if hub_v == snap.version { format!("; the hub is on {hub_v}, the same") } else { format!("; the hub is on {hub_v}: it updates itself at a quiet moment") } } else { String::new() }), None) });
     c
 }
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool { a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y) }
+/// The doctor's row about start at boot, with its fix: "boot" (set the default / repair it), "atboot" (Windows: the task
+/// at boot too, as administrator once).
+pub fn boot_check(h: &BootHealth, explicit: Option<&str>) -> Check {
+    if h.mode == "off" { return if explicit == Some("off") { ck("boot", None, "Start at boot is off (you chose it): the host runs only when started by hand", Some("boot")) } else { ck("boot", Some(false), "Nothing starts the host at boot or sign-in: it runs only when started by hand", Some("boot")) }; }
+    if !h.ok { return ck("boot", Some(false), format!("Start at boot is broken: {}", h.why), Some("boot")); }
+    match (h.mode.as_str(), h.at_boot) {
+        ("sign-in", _) => ck("boot", Some(false), "The host starts only at sign-in, from the Run key, and nothing restarts it if it stops: the scheduled task does both", Some("boot")),
+        ("task", false) => ck("boot", Some(false), "The scheduled task starts the host only at sign-in: after a reboot or a power cut it stays down until someone signs in. Once with administrator rights it starts at boot too", Some("atboot")),
+        ("user", false) => ck("boot", None, format!("The user service starts the host only while you are signed in; `sudo loginctl enable-linger {}` starts it at boot", std::env::var("USER").unwrap_or_default()), None),
+        _ => { let (t, _) = health_text(h); ck("boot", Some(true), format!("Starts at boot: {t}"), None) }
+    }
+}
 
 /// Does the repair a FIX row names (see Check::fix); what happened, in words. It may ask for sudo / administrator rights:
 /// the caller gives the terminal back first.
@@ -307,10 +425,15 @@ pub fn fix(f: &Folder, id: &str) -> String {
         "boot" => {
             let cp = crate::install::copies();
             if !cp.this_installed { return "Start at boot is set from the installed copy: install this one first (the \"install\" fix), then run `vr-host` from there.".into(); }
-            let m = match boot_mode(&service()) { "off" => default_boot(), m => m };
+            let h = health(f);
+            let m = match h.as_ref().map(|h| (h.mode.as_str(), h.ok)) { Some(("service", true)) => "service", Some(("user", _)) => "user", Some(("service", false)) if !WIN => "service", _ => default_boot() };
             let mut lines = set_boot(f, m);
             if f.host_pid().is_none() && !service().running && f.config.exists() { lines.push(start(f)); }
             lines.join(" ")
+        }
+        "atboot" => {
+            if !crate::install::copies().this_installed { return "Start at boot is set from the installed copy: install this one first (the \"install\" fix), then run `vr-host` from there.".into(); }
+            set_boot_at(f, "task", true).join(" ")
         }
         "install" => { let mut lines = vec![]; crate::install::install_to(&["install"], &mut |l| lines.push(l)); lines.join(" ") }
         _ => format!("Nothing to fix for \"{id}\"."),
@@ -364,6 +487,54 @@ mod tests {
         assert!(j["id"] == "config" && j["ok"] == true && j["fix"].is_null());
         assert_eq!(row(&private, "config").unwrap().tag(), "OK  ");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    fn h(mode: &str, ok: bool, at_boot: bool) -> BootHealth { BootHealth { mode: mode.into(), program: None, at_boot, disabled: false, ok, why: if ok { "fine".into() } else { "points at C:\\old\\vr-hostw.exe, not the installed program C:\\AIHost\\vr-hostw.exe".into() } } }
+    #[test]
+    fn what_the_host_repairs_by_itself() {
+        let reg = |e: Option<&str>, x: &BootHealth, win: bool| heal_decision(e, x, win, false, false);
+        // an explicit "off" is never touched, broken or missing
+        assert_eq!(reg(Some("off"), &h("off", false, false), true), Heal::Nothing);
+        assert_eq!(reg(Some("off"), &h("sign-in", false, false), true), Heal::Nothing);
+        // missing: the scheduled task (Windows), the user service (Linux)
+        assert!(matches!(reg(None, &h("off", false, false), true), Heal::Register { mode: "task", .. }));
+        assert!(matches!(reg(Some("service"), &h("off", false, false), true), Heal::Register { mode: "task", .. }), "the chosen service is gone: the task, without administrator");
+        assert!(matches!(reg(None, &h("off", false, false), false), Heal::Register { mode: "user", .. }));
+        // working: left alone; Gee's Run key becomes the task unless "sign-in" was chosen
+        assert_eq!(reg(None, &h("task", true, true), true), Heal::Nothing);
+        assert_eq!(reg(None, &h("task", true, false), true), Heal::Nothing, "only at sign-in is said by status / doctor, not repaired without administrator");
+        assert!(matches!(reg(None, &h("sign-in", true, false), true), Heal::Register { mode: "task", .. }));
+        assert_eq!(reg(Some("sign-in"), &h("sign-in", true, false), true), Heal::Nothing);
+        assert_eq!(reg(None, &h("user", true, false), false), Heal::Nothing);
+        // wrong program / disabled: re-registered
+        assert!(matches!(reg(None, &h("task", false, true), true), Heal::Register { mode: "task", .. }));
+        assert!(matches!(reg(None, &h("sign-in", false, false), true), Heal::Register { mode: "task", .. }));
+        assert!(matches!(reg(None, &h("user", false, false), false), Heal::Register { mode: "user", .. }));
+        // a broken (foreign, legacy) service needs administrator / sudo: said, done only with the rights
+        assert!(matches!(reg(None, &h("service", false, true), true), Heal::Tell(t) if t.contains("administrator") && t.contains("--at-boot")));
+        assert!(matches!(heal_decision(None, &h("service", false, true), true, true, false), Heal::Register { mode: "task", .. }));
+        assert!(matches!(reg(None, &h("service", false, true), false), Heal::Tell(t) if t.contains("sudo")));
+        // started by a service manager: said only
+        assert!(matches!(heal_decision(None, &h("off", false, false), true, false, true), Heal::Tell(_)));
+        assert_eq!(heal_decision(None, &h("sign-in", true, false), true, false, true), Heal::Nothing);
+    }
+    #[test]
+    fn status_and_doctor_say_how_it_starts() {
+        assert_eq!(health_text(&h("task", true, true)), ("scheduled task, at boot and at sign-in, OK".to_string(), "ok"));
+        let (t, tone) = health_text(&h("task", true, false));
+        assert!(t.starts_with("scheduled task, only at sign-in: run `vr-host boot task --at-boot` once as administrator") && tone == "warn", "{t}");
+        let (t, tone) = health_text(&h("sign-in", false, false));
+        assert!(t.starts_with("BROKEN: points at C:\\old\\vr-hostw.exe") && tone == "bad", "{t}");
+        let c = boot_check(&h("task", true, false), None);
+        assert_eq!((c.ok, c.fix), (Some(false), Some("atboot")));
+        let c = boot_check(&h("sign-in", true, false), None);
+        assert_eq!((c.ok, c.fix), (Some(false), Some("boot")));
+        let c = boot_check(&h("off", false, false), Some("off"));
+        assert_eq!(c.ok, None, "an explicit off is information");
+        assert_eq!(boot_check(&h("task", true, true), None).ok, Some(true));
+        assert_eq!(boot_json(&h("task", true, false)), serde_json::json!({ "mode": "task", "ok": true, "atBoot": false, "why": "fine" }));
+        assert_eq!(plain_path(r"\\?\C:\AIHost\vr-host.exe"), r"C:\AIHost\vr-host.exe");
+        assert_eq!(plain_path(r"\\?\UNC\srv\share\vr-host.exe"), r"\\srv\share\vr-host.exe");
+        assert_eq!(plain_path("/home/a/vr-host"), "/home/a/vr-host");
     }
     #[test]
     fn short_reasons_and_unknown_fixes() {
