@@ -372,14 +372,14 @@ mod tests {
         assert_eq!(super::sc_binary_program("        BINARY_PATH_NAME   : \"D:\\Apps\\vr-host.exe\" service-run --config x\n").as_deref(), Some("D:\\Apps\\vr-host.exe"));
     }
     /// `reg query HKCU\...\Run /v "VibeRoller AI Host"` and the StartupApproved twin, as Windows prints them.
-    const RUN_OUT: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    VibeRoller AI Host    REG_SZ    \"C:\\Users\\gee\\AppData\\Local\\VibeRoller\\AIHost\\vr-hostw.exe\" run --config \"C:\\Users\\gee\\AppData\\Local\\VibeRoller\\AIHost\\ai-node.json\"\r\n\r\n";
+    const RUN_OUT: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    VibeRoller AI Host    REG_SZ    \"C:\\AIHost\\vr-hostw.exe\" run --config \"C:\\AIHost\\ai-node.json\"\r\n\r\n";
     const APPROVED_OFF: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run\r\n    VibeRoller AI Host    REG_BINARY    030000006D2F4A1C8B5ADB01\r\n\r\n";
     const APPROVED_ON: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run\r\n    OneDrive    REG_BINARY    030000000000000000000000\r\n    VibeRoller AI Host    REG_BINARY    020000000000000000000000\r\n\r\n";
     #[test]
     fn reads_the_run_value_and_whether_task_manager_switched_it_off() {
         let cmd = super::reg_value(RUN_OUT, "VibeRoller AI Host").unwrap();
-        assert!(cmd.starts_with("\"C:\\Users\\gee\\AppData\\Local\\VibeRoller\\AIHost\\vr-hostw.exe\" run --config"), "{cmd}");
-        assert_eq!(super::command_program(&cmd).as_deref(), Some("C:\\Users\\gee\\AppData\\Local\\VibeRoller\\AIHost\\vr-hostw.exe"));
+        assert!(cmd.starts_with("\"C:\\AIHost\\vr-hostw.exe\" run --config"), "{cmd}");
+        assert_eq!(super::command_program(&cmd).as_deref(), Some("C:\\AIHost\\vr-hostw.exe"));
         assert_eq!(super::command_program("C:\\vr\\vr-hostw.exe run").as_deref(), Some("C:\\vr\\vr-hostw.exe"));
         assert!(super::reg_value(RUN_OUT, "Other").is_none() && super::reg_value("ERROR: The system was unable to find the specified registry key or value.", "VibeRoller AI Host").is_none());
         assert!(super::startup_disabled(APPROVED_OFF, "VibeRoller AI Host"), "03… = disabled");
@@ -388,7 +388,7 @@ mod tests {
     }
     #[test]
     fn paths_compare_the_way_windows_reads_them() {
-        assert_eq!(super::norm_program("\"\\\\?\\C:/Users/Gee/AppData/Local/VibeRoller/AIHost/VR-HOSTW.EXE\"", true), "c:\\users\\gee\\appdata\\local\\viberoller\\aihost\\vr-hostw.exe");
+        assert_eq!(super::norm_program("\"\\\\?\\C:/AIHost/Bin/VR-HOSTW.EXE\"", true), "c:\\aihost\\bin\\vr-hostw.exe");
         assert_eq!(super::norm_program("/home/a/VR-host", false), "/home/a/VR-host", "Linux keeps its case");
     }
     #[test]

@@ -161,8 +161,8 @@ pub fn delete(name: &str) -> bool {
 mod tests {
     use super::*;
     fn def() -> TaskDef {
-        TaskDef { description: "VibeRoller AI Host: lends this PC's AI".into(), account: "PC-1\\person".into(), command: "C:\\Users\\person\\AppData\\Local\\VibeRoller\\AIHost\\vr-hostw.exe".into(),
-            args: "run --config \"C:\\Users\\person\\AppData\\Local\\VibeRoller\\AIHost\\ai-node.json\"".into(), working_dir: "C:\\Users\\person\\AppData\\Local\\VibeRoller\\AIHost".into(), at_boot: false, restart_count: 999, hidden: false }
+        TaskDef { description: "VibeRoller AI Host: lends this PC's AI".into(), account: "PC-1\\person".into(), command: "C:\\AIHost\\vr-hostw.exe".into(),
+            args: "run --config \"C:\\AIHost\\ai-node.json\"".into(), working_dir: "C:\\AIHost".into(), at_boot: false, restart_count: 999, hidden: false }
     }
     #[test]
     fn the_xml_escapes_and_has_the_boot_trigger_only_at_boot() {
@@ -170,9 +170,9 @@ mod tests {
         d.command = "C:\\A&B <x>\\vr-hostw.exe".into(); d.description = "Tom's \"host\"".into();
         let x = xml(&d);
         assert!(x.contains("<Command>C:\\A&amp;B &lt;x&gt;\\vr-hostw.exe</Command>"), "{x}");
-        assert!(x.contains("<Arguments>run --config &quot;C:\\Users"), "{x}");
+        assert!(x.contains("<Arguments>run --config &quot;C:\\AIHost"), "{x}");
         assert!(x.contains("<Description>Tom&apos;s &quot;host&quot;</Description>"));
-        assert!(x.contains("<WorkingDirectory>C:\\Users\\person\\AppData\\Local\\VibeRoller\\AIHost</WorkingDirectory>"));
+        assert!(x.contains("<WorkingDirectory>C:\\AIHost</WorkingDirectory>"));
         assert!(x.contains("<LogonTrigger><Enabled>true</Enabled><UserId>PC-1\\person</UserId></LogonTrigger>"));
         assert!(!x.contains("BootTrigger") && x.contains("<LogonType>InteractiveToken</LogonType>") && !x.contains("S4U"));
         for s in ["<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "<AllowHardTerminate>true</AllowHardTerminate>", "<StartWhenAvailable>true</StartWhenAvailable>", "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>", "<Enabled>true</Enabled>", "<RunLevel>LeastPrivilege</RunLevel>"] { assert!(x.contains(s), "{s} in {x}"); }
@@ -238,7 +238,7 @@ mod tests {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>"C:\Users\person\Downloads\VibeRoller\vr-hostw.exe"</Command>
+      <Command>"C:\Downloads\VibeRoller\vr-hostw.exe"</Command>
       <Arguments>run --config "C:\x\ai-node.json"</Arguments>
     </Exec>
   </Actions>
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn a_queried_task_is_read() {
         let i = parse(QUERIED);
-        assert_eq!(i.command.as_deref(), Some("C:\\Users\\person\\Downloads\\VibeRoller\\vr-hostw.exe"));
+        assert_eq!(i.command.as_deref(), Some("C:\\Downloads\\VibeRoller\\vr-hostw.exe"));
         assert!(!i.enabled, "disabled in the Task Scheduler");
         assert!(!i.at_boot, "its boot trigger is turned off");
         assert!(i.at_logon && i.logon_type == "S4U");
