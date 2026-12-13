@@ -33,7 +33,7 @@ module.exports = [
   { id: 'page-csp', title: 'the page: the markdown renderer, no emoji, the vendored libraries', ids: ['R96', 'R97', 'R102'], needs: [], modes: ['js'] },
   { id: 'page-shell', title: 'the page: manifest, service worker, board script', ids: ['R114'], needs: [], modes: ['js', 'rust'] },
   { id: 'page-units', title: 'the page\'s own code in a vm: the slash menu, the board\'s order; its static facts', ids: ['R115', 'R659', 'R95'], needs: [], modes: ['js'] },
-  { id: 'calls', title: 'calls: who is in which call, relayed set-up', ids: ['R275', 'R50', 'R672', 'R52'], needs: ['work-basics', 'chat-e2e'], modes: ['js', 'rust'] },
+  { id: 'calls', title: 'calls: who is in which call, relayed set-up', ids: ['R275', 'R50', 'R672', 'R914', 'R52'], needs: ['work-basics', 'chat-e2e'], modes: ['js', 'rust'] },
   { id: 'board', title: 'the team board: tasks, claims, revisions, recurrence', ids: ['R99'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },
   { id: 'handoffs', title: 'task hand-offs', ids: ['R516', 'R517', 'R518', 'R519'], needs: [], modes: ['rust'] },
   { id: 'board-calendar', title: 'Claude plans with the board and calendar', ids: ['R116'], needs: [], modes: ['js', 'rust'] },

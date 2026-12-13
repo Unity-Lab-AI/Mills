@@ -4049,18 +4049,35 @@ async function run() {
   uPartial = (await call('/api/usage', A)).data;
   await chat(A, 'brand new session', { fresh: true });
   const uFresh = (await call('/api/usage', A)).data;
-  // T-400: the cache ledger behind the cache view over time (the Rust hub's): the USAGE run above is one request in it
+  // T-400 / 5.98.0: the cache view over time is the Jcode PGM / OpenRouter side. A Work run on Claude Code (the USAGE run
+  // above) adds no row; a jcode run does. The team view leaves the Claude rows the ledger already holds out; an admin adds
+  // claude=1 for the one-off analysis, and only then is the Claude fit counted.
   if (RUST_HUB) {
+    const jc = (await call('/api/providers/add', A, { kind: 'jcode', label: 'Cache view jcode (R672)', command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')], provider: 'viberoller', models: 'claude-haiku-5-5', shared: false })).data.provider || {};
+    const pickJ = await call('/api/model', A, { provider: jc.id, model: 'claude-haiku-5-5' });
+    const jRun = await chat(A, 'CACHE ledger R672', { fresh: true });
+    await call('/api/model', A, { model: 'claude-opus-5-5', provider: 'host' });
+    if (jc.id) await call('/api/providers/remove', A, { id: jc.id });
+    // a Claude row the ledger already held before 5.98.0: history, for the analysis view only (never written by a run now)
+    fs.appendFileSync(path.join(SB, 'cache-ledger.jsonl'), JSON.stringify({ at_ms: Date.now() - 1500, person: 't-admin', session: 'cache-history-r914', engine: 'work-claude', model: 'claude-opus-5-5', usage: { input: 9000, output: 1000, cache_read: 45000, cache_write: 0 }, usd: null, source: 'h:test/claude' }) + '\n');
     const cs = (await call('/api/cache-stats?by=engine&days=7', A)).data || {};
     const csTeam = (await call('/api/cache-stats?by=person&days=7&team=1', A)).data || {};
+    const csClaude = (await call('/api/cache-stats?by=engine&days=7&team=1&claude=1', A)).data || {};
     const csUser = (await call('/api/cache-stats?by=person&team=1', U)).data || {};
-    const g = (cs.groups || []).find((x) => x.key === 'work-claude');
-    const people = (csTeam.groups || []).map((x) => x.key);
-    check('R672', 'the prompt cache over time (T-400): a Work run\'s request lands in the cache ledger with its person, session and engine, so the person sees it in /api/cache-stats (45 000 of its 54 000 input tokens read from the cache), an admin sees the whole team by person, and someone who is not an admin asking for the team sees only their own requests',
-      cs.ok === true && cs.team === false && !!g && g.stats.usage.cache_read >= 45000 && g.stats.usage.cache_read % 45000 === 0 && Math.abs(g.stats.hit_ratio - 45000 / 54000) < 0.01 && g.stats.sessions >= 1
-      && csTeam.team === true && people.includes('t-admin') && csUser.team === false && (csUser.groups || []).every((x) => x.key === 't-user'),
-      `mine ${JSON.stringify(g ? { turns: g.stats.turns, read: g.stats.usage.cache_read, hit: g.stats.hit_ratio } : cs).slice(0, 160)} · team ${csTeam.team} [${people.join(',')}] · t-user asking for the team: team ${csUser.team} [${(csUser.groups || []).map((x) => x.key).join(',')}]`);
-  } else skip('R672', 'the prompt cache over time', 'the Rust hub\'s: --rust-hub runs it');
+    const g = (cs.groups || []).find((x) => x.key === 'work-jcode');
+    const claudeInOwn = (cs.groups || []).some((x) => x.key === 'work-claude'), claudeInTeam = (csTeam.groups || []).some((x) => x.key === 'work-claude');
+    const teammate = (csTeam.groups || []).some((x) => x.key === 't-admin');
+    const gClaude = (csClaude.groups || []).find((x) => x.key === 'work-claude');
+    check('R672', 'the prompt cache over time (T-400) is the Jcode PGM / OpenRouter side (5.98.0): a Claude Code Work run adds no row to the cache ledger, a Jcode PGM run does (its tokens there, its person shown), the person sees their own rows and an admin the team\'s, and someone who is not an admin asking for the team sees only their own requests',
+      pickJ.status === 200 && !!jc.id && !!g && g.stats.turns >= 1 && g.stats.usage.input >= 120 && g.stats.usage.input % 120 === 0
+      && cs.ok === true && cs.team === false && csTeam.team === true && !!teammate && !claudeInOwn && !claudeInTeam
+      && csUser.team === false && (csUser.groups || []).every((x) => x.key === 't-user'),
+      `jcode ${JSON.stringify(g ? { turns: g.stats.turns, input: g.stats.usage.input } : (cs.groups || []).map((x) => x.key)).slice(0, 140)} · claude in own view ${claudeInOwn}, in team ${claudeInTeam} · team ${csTeam.team} [${(csTeam.groups || []).map((x) => x.key).join(',')}] · t-user asking for the team: team ${csUser.team} [${(csUser.groups || []).map((x) => x.key).join(',')}]`);
+    check('R914', 'the Claude Code cache rows the ledger already holds are an admin\'s one-off analysis only (5.98.0, ?claude=1): with the flag the row is there (45 000 of its 54 000 input tokens read from the cache), while the ordinary view and the ordinary team view count none of it',
+      csClaude.ok === true && !!gClaude && gClaude.stats.usage.cache_read >= 45000 && Math.abs(gClaude.stats.hit_ratio - 45000 / 54000) < 0.01
+      && csTeam.ok === true && !claudeInTeam,
+      `claude view ${JSON.stringify(gClaude ? { turns: gClaude.stats.turns, read: gClaude.stats.usage.cache_read } : (csClaude.groups || []).map((x) => x.key)).slice(0, 160)} · windowWeights ${JSON.stringify(csClaude.windowWeights).slice(0, 80)}`);
+  } else { skip('R672', 'the prompt cache over time is the Jcode PGM / OpenRouter side', 'the Rust hub\'s: --rust-hub runs it'); skip('R914', 'the Claude Code cache rows are an analysis view only', 'the Rust hub\'s: --rust-hub runs it'); }
   const in2h = uAfter.five_hour && uAfter.five_hour.resetsAt - Date.now();
   check('R52', 'usage: windows estimated before Claude reports them, then Claude\'s utilization + reset time; context 54k/200k per account + session, cleared by a new session',
     uBefore.five_hour && uBefore.five_hour.source === 'estimate' && uBefore.seven_day && uBefore.seven_day.resetsAt > Date.now()

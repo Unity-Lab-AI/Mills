@@ -1,5 +1,5 @@
 {
-  "project": "5.97.0",
+  "project": "5.98.0",
   "modules": {
     "bridge/ai-node.js": "3.4.2",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -41,7 +41,7 @@
     "bridge/work-state.js": "1.0.0",
     "bridge/worktree.js": "2.7.0",
     "web/agents.js": "1.0.0",
-    "web/aiadmin.js": "1.9.0",
+    "web/aiadmin.js": "1.10.0",
     "web/apisetup.js": "1.0.1",
     "web/app.js": "1.1.4",
     "web/appsignin.js": "1.0.0",

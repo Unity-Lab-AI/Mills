@@ -248,6 +248,15 @@ Server's) then gets the cache ledger and keep-warm, including the calls of peopl
 run it at a quiet moment and announce it first. `sh deploy/setup-cache-proxy.sh live off` sends live straight to
 OpenRouter again.
 
+**Since 5.98.0 the cache hit machinery is the jcode / OpenRouter side only** (Sponge, 2026-12-13: it was running on the
+Claude subscription and eating Gee's windows): a Claude Code run (`work-claude`, `host-claude`, Unity's `claude-cli`)
+writes no `cache-ledger.jsonl` row and no `window-ledger.jsonl` reading, and the cache view (`/api/cache-stats`) leaves
+the Claude rows it already holds out. An admin sees them for the one-off analysis with `claude=1` (the page's "Claude
+Code rows (analysis only)" tick), and config `cache.recordClaude: true` starts recording them again. The proxy's
+keep-warm never ran on a subscription login (`--keep-warm-subscription` is off by default), and the hub's own keep-warm
+budget is 100 pings a day (was 500) so it stays a short-pause saving, not a background loop across the team. Reinstall
+the unit (`sh deploy/setup-cache-proxy.sh [dev|live]`) for a changed `ExecStart` to take effect.
+
 ## Settings: `deploy/config.local.example.json`
 
 `deploy/setup-server.sh` writes `bridge/config.local.json` from this file, with a fresh node secret. It is laid over

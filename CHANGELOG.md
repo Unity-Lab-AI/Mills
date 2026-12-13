@@ -7,6 +7,38 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.98.0 — 2026-12-13
+
+MINOR: **The cache hit machinery is the Jcode PGM / OpenRouter side only; the Claude subscription is left alone**
+(Sponge, 2026-12-13: "the caching system … got enabled on the claude subscription, and it keeps running … it is EATTING
+away at the claude subscription in the background when nothing is going on … keep the cache hit stuff ONLY on the jcode
+part of the backend hub").
+
+**What the live data showed (7 days of `cache-ledger.jsonl`, read before the change):** 6 034 Claude requests,
+93–95 % of their prompt read from the cache, but **1.58 billion cache-read tokens** and 116 M cache writes: the median
+prompt was 173 k tokens and 1 126 requests carried more than 500 k (227 over 800 k), because long Work sessions run at
+the 1 M context. The cache did its job; the cache *reads* of those huge prefixes are what moves Gee's 5-hour and 7-day
+windows. No keep-warm ping ever ran on the subscription: the live proxy's status says `subscription:false, pings:0`, and
+the `keep-warm` columns in the team view are a simulation, not pings. The OpenRouter side works well (63 requests, 95 %
+hits, no pings); the review also found the hub's cache proxy had been idle since it was installed (its ledger held only
+today's run).
+
+- **A Claude Code run writes no cache row** (`usage.rs`): `note_turn` and `note_window_sample` skip an engine that is a
+  Claude subscription path (`work-claude`, `host-claude`, Unity's `claude-cli`), and the one-time backfill from the Work
+  journals skips them too. The rows already in the file stay (the analysis above), and config
+  `cache.recordClaude: true` records them again if a measurement is ever wanted.
+- **The cache view (`/api/cache-stats`) is jcode / OpenRouter only**: the Claude rows are filtered out of the person's
+  and the team's view, so the team view no longer runs keep-warm simulations over the whole team's Claude traffic. An
+  admin adds `?claude=1` (the page's "Claude Code rows (analysis only)" tick) to see the historical Claude rows and the
+  window weights again; the person's normal view stays their own jcode / OpenRouter cache.
+- **The hub's OpenRouter keep-warm is tuned down, not off**: the service's daily ping budget goes from 500 to 100
+  (`deploy/viberoller-cache-proxy.service`), so a short pause is still kept warm but it can never become a background
+  loop across the team. The proxy's keep-warm was already off for subscription logins (`--keep-warm-subscription` off by
+  default). Re-run `deploy/setup-cache-proxy.sh [dev|live]` at a quiet moment for the new `ExecStart` to take effect.
+- **Docs**: `docs/deploy.md` (what runs where, what changed and how to bring the analysis back), `docs/data-files.md`
+  (the ledgers). Checks: R672 rewritten (a Claude run adds no row, a jcode run does), R914 (the historical Claude rows are
+  the analysis view only), the `usage.rs` unit tests.
+
 ## 5.97.0 — 2026-12-11
 
 MINOR: **Agent messages go where they belong, and the AI host comes back after a reboot.**

@@ -1734,8 +1734,9 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let hs: Vec<u64> = r.param("horizonsMin").unwrap_or_else(|| "5,15,60".into()).split(',').filter_map(|x| x.trim().parse().ok()).filter(|x| *x > 0 && *x <= 24 * 60).take(20).collect();
             answer(200, crate::activity::forecast(&a.dir, pgm_core_internal::now_ms(), &hs))
         }
-        // T-400: the cache view over time (the person's own; the team's for an admin with team=1)
-        "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7))),
+        // T-400: the cache view over time (the person's own; the team's for an admin with team=1). Since 5.98.0 it is the
+        // jcode / OpenRouter cache only; an admin adds `claude=1` to see the Claude Code rows still in the ledger (analysis).
+        "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7), r.param("claude").as_deref() == Some("1"))),
         "/api/model" if post => {
             let b = r.json(); let Some(sx) = sess(&b) else { return Some(no_session()) }; let st = sessions::sstate(w, a, &sx); let ai = hub.ai();
             let want = if b.get("provider").is_none() { s(&st, "provider") } else { s(&b, "provider") };

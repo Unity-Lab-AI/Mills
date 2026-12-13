@@ -28,8 +28,15 @@ const CACHE_LEDGER_DAYS: u64 = 40;
 /// persist: whether this hub writes usage.json. Not while the JavaScript hub runs Work (it owns the file then, and hears
 /// every host window from here); this copy then keeps what it saw in memory, on top of the file as it was at start.
 /// The cache ledger (T-400, `cache-ledger.jsonl`, the Rust hub's alone) is one line per answered request with its time,
-/// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from.
-pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf, shape: PathBuf }
+/// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from. Since
+/// 5.98.0 it records the jcode / OpenRouter engines only (a Claude subscription run writes no row; see [`claude_engine`]).
+pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf, shape: PathBuf, record_claude: bool }
+
+/// Whether an engine is a Claude subscription path (Claude Code's `work-claude` / `host-claude`, Unity's `claude-cli`).
+/// Since 5.98.0 (Sponge, 2026-12-13) the cache ledger records jcode / OpenRouter only: a Claude run's cache use is not
+/// written, and the cache view leaves the Claude rows it already holds out unless an admin asks for them (`claude=1`).
+/// Config `cache.recordClaude` (default false) turns the analysis rows back on.
+pub fn claude_engine(engine: &str) -> bool { engine.to_ascii_lowercase().contains("claude") }
 
 /// The most turns one `POST /api/cache-ledger/client` may carry (T-446).
 pub const CLIENT_BATCH_MAX: usize = 500;
@@ -78,7 +85,9 @@ impl Usage {
         prune_client(&client, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
         let shape = root.join("shape-ledger.jsonl");
         prune_shape(&shape, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
-        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()), client, shape }
+        // the Claude subscription's cache rows: off by default (5.98.0); the existing history stays readable for analysis
+        let record_claude = cfg.get("cache").and_then(|c| c.get("recordClaude")).and_then(Value::as_bool).unwrap_or(false);
+        Usage { file, db: Mutex::new(db), context_window: cfg.get("contextWindow").and_then(Value::as_u64).unwrap_or(200000), persist, ledger, last_msg: Mutex::new(Default::default()), ledger_lock: Mutex::new(()), last_window: Mutex::new(Default::default()), client, shape, record_claude }
     }
     /// T-400: the cache ledger from before it existed, once (a marker file says it was done): every Work request in the
     /// accounts' journals of the last 40 days (each session's `work-sessions/<id>.jsonl` and its `.old` generation, the
@@ -88,7 +97,9 @@ impl Usage {
     pub fn backfill(&self, accounts: &[(String, PathBuf)]) -> usize {
         let marker = self.ledger.with_file_name("cache-ledger.backfilled");
         if marker.exists() { return 0; }
-        let rows = journal_rows(accounts, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
+        // jcode / OpenRouter only, like everything else the cache view counts since 5.98.0 (unless `cache.recordClaude`)
+        let mut rows = journal_rows(accounts, now_ms().saturating_sub(CACHE_LEDGER_DAYS * 86_400_000));
+        if !self.record_claude { rows.retain(|r| !claude_engine(&r.engine)); }
         let _g = self.ledger_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = std::fs::read_to_string(&self.ledger).unwrap_or_default();
         let first = existing.lines().filter_map(|l| serde_json::from_str::<Row>(l).ok()).map(|r| r.at_ms).min().unwrap_or(u64::MAX);
@@ -105,6 +116,8 @@ impl Usage {
     /// again in a session (Claude Code repeats a message's usage on each of its content blocks).
     pub fn note_turn(&self, row: Row, msg_id: &str) {
         if row.usage.total_input() + row.usage.output == 0 { return; }
+        // a Claude subscription run: not part of the cache view (Sponge: keep the cache hit stuff on the jcode part only)
+        if claude_engine(&row.engine) && !self.record_claude { return; }
         if !msg_id.is_empty() && !row.session.is_empty() {
             let mut m = self.last_msg.lock().unwrap_or_else(|e| e.into_inner());
             if m.get(&row.session).map(|x| x == msg_id).unwrap_or(false) { return; }
@@ -260,6 +273,8 @@ impl Usage {
     /// `window-ledger.jsonl` when it changed, so how much each kind of token moves it can be fitted against the cache
     /// ledger (`cachestats::window_weights_of`).
     fn note_window_sample(&self, source: &str, window: &str, utilization: f64, resets_at: u64) {
+        // these readings exist to fit cached-read weights for the subscription's cache analysis: not kept unless asked
+        if !self.record_claude { return; }
         let source = if source.is_empty() { "hub" } else { source };
         {
             let mut last = self.last_window.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,10 +363,12 @@ fn prune_ledger(path: &std::path::Path, before_ms: u64) {
 
 /// `/api/cache-stats` (T-400): the cache view over the last `days` (1–40, default 7) for one person, or the team's
 /// (`team`, admins only), grouped `by` engine (default), person, session, model or day; `all` sums everything shown.
-pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days: u64) -> Value {
+/// Since 5.98.0 it is the jcode / OpenRouter cache only: Claude Code's rows are left out unless `include_claude` asks for
+/// them (the analysis view, `?claude=1`, admins on the team view), and the window weights come only with them.
+pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days: u64, include_claude: bool) -> Value {
     let days = days.clamp(1, CACHE_LEDGER_DAYS);
     let team = team && admin;
-    let rows = u.cache_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) });
+    let rows: Vec<Row> = u.cache_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }).into_iter().filter(|r| include_claude || !claude_engine(&r.engine)).collect();
     // the catalogue's own prices where it has the model (Sponge 2026-11-22: "the catalogue first"), else the family table
     let o = cachestats::Opts { rates: Some(crate::openrouter_catalog::cached_rates_of), ..cachestats::Opts::default() };
     let by = if ["engine", "person", "session", "model", "day"].contains(&by) { by } else { "engine" };
@@ -363,8 +380,9 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     let all = cachestats::stats(&rows.iter().collect::<Vec<_>>(), &o);
     let groups: Vec<Value> = cachestats::group(&rows, key, &o).into_iter().take(100).map(|(k, s)| json!({ "key": k, "stats": s })).collect();
     // open question 2 (team view only: every account's tokens): how much a cached read moves a subscription window
-    // against a paid token, once 20 intervals of readings carry tokens (null until then)
-    let windows = if team { let since = now_ms().saturating_sub(days * 86_400_000); window_weights_json(&rows, &u.window_samples(since), 20) } else { Value::Null };
+    // against a paid token, once 20 intervals of readings carry tokens (null until then). The analysis view only: it
+    // needs the Claude rows and window readings the cache view leaves out since 5.98.0.
+    let windows = if team && include_claude { let since = now_ms().saturating_sub(days * 86_400_000); window_weights_json(&rows, &u.window_samples(since), 20) } else { Value::Null };
     let client = client_summary(&u.client_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
     let shaping = shape_summary(&u.shape_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
     json!({ "ok": true, "days": days, "team": team, "by": by, "ttlMs": o.ttl_ms, "maxPings": o.max_pings, "all": all, "groups": groups, "windowWeights": windows, "client": client, "shaping": shaping })
@@ -572,7 +590,8 @@ mod tests {
     #[test]
     fn window_readings_are_kept_when_they_change() {
         let root = std::env::temp_dir().join(format!("vr-usage-windows-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
-        let cfg = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        // the analysis switch: window readings feed the Claude cache weights, so they are kept only when it is on
+        let cfg = pgm_core_internal::config::Config { raw: [("cache".to_string(), json!({ "recordClaude": true }))].into_iter().collect(), port: 0 };
         let u = Usage::new(&root, &cfg, true);
         let resets = now_ms() + 3_600_000;
         let w = |p: f64| json!({ "five_hour": { "utilization": p, "resetsAt": resets, "status": "allowed" } });
@@ -590,7 +609,7 @@ mod tests {
     #[test]
     fn a_source_reporting_only_its_weekly_window_leaves_readings_the_weights_use() {
         let root = std::env::temp_dir().join(format!("vr-usage-weekly-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
-        let cfg = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        let cfg = pgm_core_internal::config::Config { raw: [("cache".to_string(), json!({ "recordClaude": true }))].into_iter().collect(), port: 0 };
         let u = Usage::new(&root, &cfg, true);
         let resets = now_ms() + 3 * 86_400_000;
         // from the relay's headers and from the stream's rate-limit events, the 7-day window only
@@ -658,22 +677,61 @@ mod tests {
         std::fs::write(root.join("cache-ledger.jsonl"), format!("{}\nnot json\n", serde_json::to_string(&old).unwrap())).unwrap();
         let u = Usage::new(&root, &cfg, true);
         assert!(u.cache_rows(0, None).is_empty(), "the 41-day-old line and the broken one were pruned at start");
-        let w = |at: u64, write: u64, read: u64| Row { at_ms: at, person: "sponge".into(), session: "s1".into(), engine: "work-claude".into(), model: "claude-opus-5-5".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: read, cache_write: write }, usd: None, source: String::new() };
+        let w = |at: u64, write: u64, read: u64| Row { at_ms: at, person: "sponge".into(), session: "s1".into(), engine: "work-jcode".into(), model: "deepseek/deepseek-v4.1-flash-1017".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: read, cache_write: write }, usd: None, source: String::new() };
         let now = now_ms();
         u.note_turn(w(now - 900_000, 40_000, 0), "m1"); u.note_turn(w(now - 899_000, 40_000, 0), "m1"); // the same message again: once
         u.note_turn(w(now - 60_000, 0, 40_000), "m2");
         u.note_turn(Row { usage: LedgerUsage::default(), ..w(now, 0, 0) }, "m3"); // no tokens: left out
+        // a Claude Code run is not recorded (5.98.0); a row the ledger already holds is history, shown only when asked
+        u.note_turn(Row { engine: "work-claude".into(), ..w(now - 30_000, 1_000, 0) }, "m4");
+        use std::io::Write;
+        let old_claude = Row { at_ms: now - 20_000, person: "sponge".into(), session: "s1".into(), engine: "work-claude".into(), model: "claude-opus-5-5".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: 200_000, cache_write: 0 }, usd: None, source: "h:gee/claude".into() };
+        std::fs::OpenOptions::new().append(true).open(root.join("cache-ledger.jsonl")).unwrap().write_all(format!("{}\n", serde_json::to_string(&old_claude).unwrap()).as_bytes()).unwrap();
         u.note_answer("mills", "openrouter", "deepseek/deepseek-chat", &LedgerUsage { input: 100, output: 10, cache_read: 900, cache_write: 0 });
-        let mine = cache_stats(&u, "sponge", false, true, "engine", 7);
+        let mine = cache_stats(&u, "sponge", false, true, "engine", 7, false);
         assert_eq!((mine["team"].as_bool(), mine["all"]["turns"].as_u64(), mine["all"]["sessions"].as_u64()), (Some(false), Some(2), Some(1)), "{mine}");
         assert_eq!(mine["all"]["expiries"], json!(1), "14 minutes between the two requests: the cache had expired");
-        assert_eq!(mine["groups"][0]["key"], json!("work-claude"));
-        let team = cache_stats(&u, "sponge", true, true, "person", 7);
+        assert_eq!(mine["groups"][0]["key"], json!("work-jcode"));
+        assert!((mine["groups"]).as_array().unwrap().iter().all(|g| g["key"] != json!("work-claude")), "Claude Code is left out: {mine}");
+        let team = cache_stats(&u, "sponge", true, true, "person", 7, false);
         assert_eq!(team["all"]["turns"], json!(3));
         let people: Vec<&str> = team["groups"].as_array().unwrap().iter().filter_map(|g| g["key"].as_str()).collect();
         assert!(people.contains(&"mills") && people.contains(&"sponge"), "{team}");
-        assert_eq!(cache_stats(&u, "mills", false, false, "nonsense", 0)["by"], json!("engine"), "an unknown grouping is the engine; days clamp to at least 1");
+        // the analysis view (?claude=1): the Claude rows still in the ledger are counted, and the Claude weight fit runs
+        let all = cache_stats(&u, "sponge", true, true, "engine", 7, true);
+        assert_eq!(all["all"]["turns"], json!(4), "the historical Claude row is counted in the analysis view: {all}");
+        assert!(all["groups"].as_array().unwrap().iter().any(|g| g["key"] == json!("work-claude")), "{all}");
+        assert_eq!(cache_stats(&u, "mills", false, false, "nonsense", 0, false)["by"], json!("engine"), "an unknown grouping is the engine; days clamp to at least 1");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 5.98.0 (Sponge, 2026-12-13): the cache hit stuff stays on the jcode / OpenRouter part. A Claude subscription run
+    /// (Claude Code's work-claude / host-claude, Unity's claude-cli) writes no cache row and no window reading unless
+    /// `cache.recordClaude` turns the analysis back on; a jcode run always does.
+    #[test]
+    fn claude_subscription_runs_are_not_part_of_the_cache_ledger_unless_asked() {
+        let root = std::env::temp_dir().join(format!("vr-usage-claude-off-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
+        assert!(claude_engine("work-claude") && claude_engine("host-claude") && claude_engine("claude-cli"));
+        assert!(!claude_engine("work-jcode") && !claude_engine("openrouter") && !claude_engine("gateway") && !claude_engine("ollama"));
+        let off = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        let u = Usage::new(&root, &off, true);
+        let now = now_ms();
+        let row = |engine: &str| Row { at_ms: now - 1_000, person: "ann".into(), session: "s1".into(), engine: engine.into(), model: "m".into(), usage: LedgerUsage { input: 10, output: 5, cache_read: 1_000, cache_write: 0 }, usd: None, source: String::new() };
+        u.note_turn(row("work-claude"), "c1"); u.note_turn(row("host-claude"), "c2");
+        assert!(u.cache_rows(0, None).is_empty(), "no Claude row is written");
+        u.note_turn(row("work-jcode"), "j1");
+        assert_eq!(u.cache_rows(0, None).len(), 1, "a jcode run is written");
+        u.note_windows("h:gee/claude", &json!({ "five_hour": { "utilization": 0.5, "resetsAt": now + 3_600_000, "status": "allowed" } }));
+        assert!(u.window_samples(0).is_empty(), "no Claude window reading either");
+        // the analysis switch brings both back, for the data Sponge asked us to look at
+        let root2 = std::env::temp_dir().join(format!("vr-usage-claude-on-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root2); std::fs::create_dir_all(&root2).unwrap();
+        let on = pgm_core_internal::config::Config { raw: [("cache".to_string(), json!({ "recordClaude": true }))].into_iter().collect(), port: 0 };
+        let v = Usage::new(&root2, &on, true);
+        v.note_turn(row("work-claude"), "c1");
+        v.note_windows("h:gee/claude", &json!({ "five_hour": { "utilization": 0.5, "resetsAt": now + 3_600_000, "status": "allowed" } }));
+        assert_eq!(v.cache_rows(0, None).len(), 1, "cache.recordClaude: the analysis rows are written again");
+        assert_eq!(v.window_samples(0).len(), 1);
+        let _ = std::fs::remove_dir_all(&root); let _ = std::fs::remove_dir_all(&root2);
     }
 
     // T-446: Jcode PGM's own record of its turns through VibeRoller: kept for the signed-in person (never a name in the
