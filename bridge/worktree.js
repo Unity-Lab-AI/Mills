@@ -116,8 +116,10 @@ function checkProjectName(n) {
   return n;
 }
 // git needs an author for commits this tool makes (a server account may have no global identity); people's own
-// commits in Work runs use whatever identity the machine has
-const identity = (repo, who) => (tryGit(repo, 'config', 'user.name').out ? [] : ['-c', `user.name=${who}`, '-c', `user.email=${who}@viberoller.local`]);
+// commits in Work runs use whatever identity the machine has. Both halves are asked: git can take user.name from one
+// place and user.email from nowhere, and a commit that has a name but no email still fails "Author identity unknown"
+// (the truthiness of a failed probe's error text hid that, R140, 5.99.0).
+const identity = (repo, who) => (tryGit(repo, 'config', 'user.name').ok && tryGit(repo, 'config', 'user.email').ok ? [] : ['-c', `user.name=${who}`, '-c', `user.email=${who}@viberoller.local`]);
 const remoteUrl = (repo) => tryGit(repo, 'remote', 'get-url', 'origin').ok ? tryGit(repo, 'remote', 'get-url', 'origin').out : '';
 const integrationBranch = (repo) => (branchExists(repo, DEVELOP) ? DEVELOP : (tryGit(repo, 'symbolic-ref', '--short', 'HEAD').out || MAIN));
 const peopleOf = (root) => (fs.existsSync(root) ? fs.readdirSync(root).filter((d) => USERNAME_RE.test(d) && fs.existsSync(path.join(root, d, '.git'))).sort() : []);

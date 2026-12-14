@@ -359,7 +359,9 @@ Unity, the assistant, all in `pgm_ai_internal`:
 
 ### usage
 Re-export of `pgm_ai_internal::usage`: 5-hour / 7-day windows per Claude account, state in `bridge/usage.json`.
-`Modules::new` builds it first and backfills the cache ledger from Work journals in a thread (T-400).
+`Modules::new` builds it first and backfills the cache ledger from Work journals in a thread (T-400). Since 5.98.0 the
+cache ledger and the cache view are the Jcode PGM / OpenRouter side only: a Claude Code run writes no row and old Claude
+rows are shown only with `?claude=1` (config `cache.recordClaude` records them again).
 
 ### work
 `modules/work.rs`: entry points (`route`, `tool_for`, `llm`, `llm_relay`, `or_relay`, `start`); the logic is

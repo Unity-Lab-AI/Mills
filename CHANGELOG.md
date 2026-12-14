@@ -7,6 +7,73 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.99.0 — 2026-12-13
+
+MINOR: **A Work run's Claude fans out at most five subagents at once** (Sponge, 2026-12-13: "cap Agent subagents at
+5"). The subscription's tokens were not leaking by themselves: the runs were. One session on 2026-12-12 started 17
+`Agent` subagents with no human input (46 subagent transcripts, 886 API requests in 102 minutes) and another person's
+session sent prompts up to 963 k tokens, which is what took the 5-hour window from 55 % to 90 %. Claude Code allows 20
+subagents at once by default (read from the installed `claude` binary: `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` overrides
+its built-in 20); a Work run now starts with **5**, and past that Claude Code refuses the spawn with "Concurrent
+subagent limit reached … Do not retry".
+
+- **The cap is the same wherever Claude Code runs for Work:** the hub's own run (`work.rs`, the `ClaudeHarness`
+  environment), a native AI host (`host/work.rs`), and both JavaScript fallbacks (`bridge/server.js`,
+  `bridge/ai-node.js`). A Jcode PGM run is untouched (it has no `Agent` tool of that kind).
+- **Config:** `work.maxConcurrentSubagents` in the hub's `config.json` and in an AI host's `ai-node.json` (5 when
+  unset, `0` or a negative number keeps Claude Code's own 20). A machine that already exports
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` keeps its own number, and a run's payload environment still wins over all of it.
+- **Left as it was, on purpose:** runs still end on the same rule (12 quiet minutes, not someone walking away), and a
+  fan-out job can still be run on a Jcode PGM / OpenRouter provider by picking one in Work's AI dropdown (an option,
+  never the default).
+- **Check:** R915 drives a real Work run in both hubs and reads the cap back from the Claude process's environment
+  (`bridge/test/fake-claude.js` echoes `subcap=`), plus the unit test for the config reading in `harness.rs`.
+- **Three checks were racing the hub and are fixed** (`bridge/test/regress.js`): **R345** counted one `podman exec` as two
+  (rootless podman re-executes itself with the same arguments) and now counts one client per session by its parent;
+  **R501** restarted the hub before the run's end line had reached the journal (written from a 50 ms buffer) and now waits
+  for it; **R473** asked Unity straight after flipping the fake Ollama's models, inside the hub's 3 s engine cache, and
+  read the AI host's log from the wrong file (`vr-host run` sends the host's lines to `<folder>/ai-node.log`). All three
+  failed on develop's code and on this machine, and all three pass alone and in the gate now.
+- **A machine with no global git identity can start a project again** (`bridge/worktree.js`, PATCH): `identity()` asked
+  `git config user.name` and treated the probe's *error text* as a name, so a fresh project repo got no `-c` identity and
+  the first commit failed with "Author identity unknown" (`New project …` 400, and a merge in the go-live path the same).
+  It now asks `tryGit(...).ok` for **both** `user.name` and `user.email`, since git takes the name from one place and
+  the email from another. R140 (project creation) and R492 (going live) caught it on this server, which has no
+  `~/.gitconfig`.
+
+## 5.98.0 — 2026-12-13
+
+MINOR: **The cache hit machinery is the Jcode PGM / OpenRouter side only; the Claude subscription is left alone**
+(Sponge, 2026-12-13: "the caching system … got enabled on the claude subscription, and it keeps running … it is EATTING
+away at the claude subscription in the background when nothing is going on … keep the cache hit stuff ONLY on the jcode
+part of the backend hub").
+
+**What the live data showed (7 days of `cache-ledger.jsonl`, read before the change):** 6 034 Claude requests,
+93–95 % of their prompt read from the cache, but **1.58 billion cache-read tokens** and 116 M cache writes: the median
+prompt was 173 k tokens and 1 126 requests carried more than 500 k (227 over 800 k), because long Work sessions run at
+the 1 M context. The cache did its job; the cache *reads* of those huge prefixes are what moves Gee's 5-hour and 7-day
+windows. No keep-warm ping ever ran on the subscription: the live proxy's status says `subscription:false, pings:0`, and
+the `keep-warm` columns in the team view are a simulation, not pings. The OpenRouter side works well (63 requests, 95 %
+hits, no pings); the review also found the hub's cache proxy had been idle since it was installed (its ledger held only
+today's run).
+
+- **A Claude Code run writes no cache row** (`usage.rs`): `note_turn` skips an engine that is a Claude subscription path
+  (`work-claude`, `host-claude`, Unity's `claude-cli`), and the one-time backfill from the Work journals skips them too.
+  The rows already in the file stay (the analysis above), and config `cache.recordClaude: true` records them again if a
+  measurement is ever wanted. (5.99.0 kept the `window-ledger.jsonl` readings for every source: one line per change, no
+  tokens, and the fit they feed runs only in the analysis view. R710 needs them.)
+- **The cache view (`/api/cache-stats`) is jcode / OpenRouter only**: the Claude rows are filtered out of the person's
+  and the team's view, so the team view no longer runs keep-warm simulations over the whole team's Claude traffic. An
+  admin adds `?claude=1` (the page's "Claude Code rows (analysis only)" tick) to see the historical Claude rows and the
+  window weights again; the person's normal view stays their own jcode / OpenRouter cache.
+- **The hub's OpenRouter keep-warm is tuned down, not off**: the service's daily ping budget goes from 500 to 100
+  (`deploy/viberoller-cache-proxy.service`), so a short pause is still kept warm but it can never become a background
+  loop across the team. The proxy's keep-warm was already off for subscription logins (`--keep-warm-subscription` off by
+  default). Re-run `deploy/setup-cache-proxy.sh [dev|live]` at a quiet moment for the new `ExecStart` to take effect.
+- **Docs**: `docs/deploy.md` (what runs where, what changed and how to bring the analysis back), `docs/data-files.md`
+  (the ledgers). Checks: R672 rewritten (a Claude run adds no row, a jcode run does), R914 (the historical Claude rows are
+  the analysis view only), the `usage.rs` unit tests.
+
 ## 5.97.0 — 2026-12-11
 
 MINOR: **Agent messages go where they belong, and the AI host comes back after a reboot.**

@@ -1318,6 +1318,13 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let state_model = fb_pair.clone().unwrap_or_else(|| s(&st, "model"));
     let spec = hx.command(&crate::harness::RunContext { prov: &hprov, input: &input, resume: if resume { Some(sid.as_str()) } else { None }, model: &model, state_model: &state_model, acct_dir: &a.dir, cwd: &wd.dir,
         system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args });
+    // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; `work.maxConcurrentSubagents`
+    // moves it; a run's payload env or the machine's own variable wins over this)
+    let mut spec = spec;
+    if hkind == crate::harness::HarnessKind::Claude {
+        let wcfg = hub.cfg().get("work").cloned().unwrap_or(Value::Null);
+        if let Some((k, v)) = crate::harness::claude_subagent_env(&wcfg) { spec.env.push((k, v)); }
+    }
     if let Some(b) = hx.banner() { w.emit(&sx.key, json!({ "type": "bridge_info", "text": b })); }
     let (command, harness_env, input) = (spec.program.clone(), spec.env.clone(), spec.stdin.clone());
     let mut cmd = tokio::process::Command::new(&command);
@@ -1734,8 +1741,9 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let hs: Vec<u64> = r.param("horizonsMin").unwrap_or_else(|| "5,15,60".into()).split(',').filter_map(|x| x.trim().parse().ok()).filter(|x| *x > 0 && *x <= 24 * 60).take(20).collect();
             answer(200, crate::activity::forecast(&a.dir, pgm_core_internal::now_ms(), &hs))
         }
-        // T-400: the cache view over time (the person's own; the team's for an admin with team=1)
-        "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7))),
+        // T-400: the cache view over time (the person's own; the team's for an admin with team=1). Since 5.98.0 it is the
+        // jcode / OpenRouter cache only; an admin adds `claude=1` to see the Claude Code rows still in the ledger (analysis).
+        "/api/cache-stats" if get => answer(200, crate::usage::cache_stats(&hub.ai().usage, u, a.admin, r.param("team").as_deref() == Some("1"), &r.param("by").unwrap_or_default(), r.param("days").and_then(|d| d.parse().ok()).unwrap_or(7), r.param("claude").as_deref() == Some("1"))),
         "/api/model" if post => {
             let b = r.json(); let Some(sx) = sess(&b) else { return Some(no_session()) }; let st = sessions::sstate(w, a, &sx); let ai = hub.ai();
             let want = if b.get("provider").is_none() { s(&st, "provider") } else { s(&b, "provider") };

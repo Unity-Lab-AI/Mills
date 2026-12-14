@@ -3376,6 +3376,17 @@ async function run() {
       /sysvolatile=false/.test(e181) && /syslaw=true/.test(e181) && /syslead=true/.test(e181),
       `echo "${(e181.match(/sysvolatile=[a-z]+ \| syslaw=[a-z]+/) || [''])[0]} ${(e181.match(/syslead=[a-z]+/) || ['syslead missing'])[0]}"`);
   } else skip('R181', 'the Work system prompt is cache-stable', 'the Rust hub\'s Work: --rust-hub runs it');
+  // The subagent cap (5.99.0): Claude Code's own limit on Agent subagents running at once is 20 (read from the installed
+  // binary), and a Work run fanned out on its own (2026-12-12: one session spawned 17 subagents, 886 API requests, no
+  // human input). Every Work run's Claude now starts with CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=5 (`work.maxConcurrentSubagents`
+  // moves it), so past five Claude Code refuses the spawn: in the hub that runs Claude here and on a host that runs it.
+  {
+    const r915 = await chat(A, 'subagent cap r915', { fresh: true });
+    const t915 = texts(r915.events);
+    check('R915', 'a Work run\'s Claude has at most 5 subagents running at once: the Claude process gets CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=5 (five, not Claude Code\'s own 20), so a fan-out stops at five instead of running away',
+      r915.status === 200 && /subcap=5(\s|\||$)/.test(t915),
+      `run ${r915.status} echo "${(t915.match(/subcap=\S*/) || ['subcap missing'])[0]}"`);
+  }
   // The token library in the hub (R185, 5.9.0): an answer outside Work (the /v1 API) goes through the usage ledger, the
   // provider's cached tokens normalised, and /api/usage shows them as `answers` with the cache hit ratio.
   if (RUST_HUB) {
@@ -4049,18 +4060,35 @@ async function run() {
   uPartial = (await call('/api/usage', A)).data;
   await chat(A, 'brand new session', { fresh: true });
   const uFresh = (await call('/api/usage', A)).data;
-  // T-400: the cache ledger behind the cache view over time (the Rust hub's): the USAGE run above is one request in it
+  // T-400 / 5.98.0: the cache view over time is the Jcode PGM / OpenRouter side. A Work run on Claude Code (the USAGE run
+  // above) adds no row; a jcode run does. The team view leaves the Claude rows the ledger already holds out; an admin adds
+  // claude=1 for the one-off analysis, and only then is the Claude fit counted.
   if (RUST_HUB) {
+    const jc = (await call('/api/providers/add', A, { kind: 'jcode', label: 'Cache view jcode (R672)', command: process.execPath, args: [path.join(SB, 'test', 'fake-jcode.js')], provider: 'viberoller', models: 'claude-haiku-5-5', shared: false })).data.provider || {};
+    const pickJ = await call('/api/model', A, { provider: jc.id, model: 'claude-haiku-5-5' });
+    const jRun = await chat(A, 'CACHE ledger R672', { fresh: true });
+    await call('/api/model', A, { model: 'claude-opus-5-5', provider: 'host' });
+    if (jc.id) await call('/api/providers/remove', A, { id: jc.id });
+    // a Claude row the ledger already held before 5.98.0: history, for the analysis view only (never written by a run now)
+    fs.appendFileSync(path.join(SB, 'cache-ledger.jsonl'), JSON.stringify({ at_ms: Date.now() - 1500, person: 't-admin', session: 'cache-history-r914', engine: 'work-claude', model: 'claude-opus-5-5', usage: { input: 9000, output: 1000, cache_read: 45000, cache_write: 0 }, usd: null, source: 'h:test/claude' }) + '\n');
     const cs = (await call('/api/cache-stats?by=engine&days=7', A)).data || {};
     const csTeam = (await call('/api/cache-stats?by=person&days=7&team=1', A)).data || {};
+    const csClaude = (await call('/api/cache-stats?by=engine&days=7&team=1&claude=1', A)).data || {};
     const csUser = (await call('/api/cache-stats?by=person&team=1', U)).data || {};
-    const g = (cs.groups || []).find((x) => x.key === 'work-claude');
-    const people = (csTeam.groups || []).map((x) => x.key);
-    check('R672', 'the prompt cache over time (T-400): a Work run\'s request lands in the cache ledger with its person, session and engine, so the person sees it in /api/cache-stats (45 000 of its 54 000 input tokens read from the cache), an admin sees the whole team by person, and someone who is not an admin asking for the team sees only their own requests',
-      cs.ok === true && cs.team === false && !!g && g.stats.usage.cache_read >= 45000 && g.stats.usage.cache_read % 45000 === 0 && Math.abs(g.stats.hit_ratio - 45000 / 54000) < 0.01 && g.stats.sessions >= 1
-      && csTeam.team === true && people.includes('t-admin') && csUser.team === false && (csUser.groups || []).every((x) => x.key === 't-user'),
-      `mine ${JSON.stringify(g ? { turns: g.stats.turns, read: g.stats.usage.cache_read, hit: g.stats.hit_ratio } : cs).slice(0, 160)} · team ${csTeam.team} [${people.join(',')}] · t-user asking for the team: team ${csUser.team} [${(csUser.groups || []).map((x) => x.key).join(',')}]`);
-  } else skip('R672', 'the prompt cache over time', 'the Rust hub\'s: --rust-hub runs it');
+    const g = (cs.groups || []).find((x) => x.key === 'work-jcode');
+    const claudeInOwn = (cs.groups || []).some((x) => x.key === 'work-claude'), claudeInTeam = (csTeam.groups || []).some((x) => x.key === 'work-claude');
+    const teammate = (csTeam.groups || []).some((x) => x.key === 't-admin');
+    const gClaude = (csClaude.groups || []).find((x) => x.key === 'work-claude');
+    check('R672', 'the prompt cache over time (T-400) is the Jcode PGM / OpenRouter side (5.98.0): a Claude Code Work run adds no row to the cache ledger, a Jcode PGM run does (its tokens there, its person shown), the person sees their own rows and an admin the team\'s, and someone who is not an admin asking for the team sees only their own requests',
+      pickJ.status === 200 && !!jc.id && !!g && g.stats.turns >= 1 && g.stats.usage.input >= 120 && g.stats.usage.input % 120 === 0
+      && cs.ok === true && cs.team === false && csTeam.team === true && !!teammate && !claudeInOwn && !claudeInTeam
+      && csUser.team === false && (csUser.groups || []).every((x) => x.key === 't-user'),
+      `jcode ${JSON.stringify(g ? { turns: g.stats.turns, input: g.stats.usage.input } : (cs.groups || []).map((x) => x.key)).slice(0, 140)} · claude in own view ${claudeInOwn}, in team ${claudeInTeam} · team ${csTeam.team} [${(csTeam.groups || []).map((x) => x.key).join(',')}] · t-user asking for the team: team ${csUser.team} [${(csUser.groups || []).map((x) => x.key).join(',')}]`);
+    check('R914', 'the Claude Code cache rows the ledger already holds are an admin\'s one-off analysis only (5.98.0, ?claude=1): with the flag the row is there (45 000 of its 54 000 input tokens read from the cache), while the ordinary view and the ordinary team view count none of it',
+      csClaude.ok === true && !!gClaude && gClaude.stats.usage.cache_read >= 45000 && Math.abs(gClaude.stats.hit_ratio - 45000 / 54000) < 0.01
+      && csTeam.ok === true && !claudeInTeam,
+      `claude view ${JSON.stringify(gClaude ? { turns: gClaude.stats.turns, read: gClaude.stats.usage.cache_read } : (csClaude.groups || []).map((x) => x.key)).slice(0, 160)} · windowWeights ${JSON.stringify(csClaude.windowWeights).slice(0, 80)}`);
+  } else { skip('R672', 'the prompt cache over time is the Jcode PGM / OpenRouter side', 'the Rust hub\'s: --rust-hub runs it'); skip('R914', 'the Claude Code cache rows are an analysis view only', 'the Rust hub\'s: --rust-hub runs it'); }
   const in2h = uAfter.five_hour && uAfter.five_hour.resetsAt - Date.now();
   check('R52', 'usage: windows estimated before Claude reports them, then Claude\'s utilization + reset time; context 54k/200k per account + session, cleared by a new session',
     uBefore.five_hour && uBefore.five_hour.source === 'estimate' && uBefore.seven_day && uBefore.seven_day.resetsAt > Date.now()
@@ -7110,15 +7138,33 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const seen = {};
     const r1 = await chat(U, 'r501 journal me', { fresh: true });
     const run1 = (r1.events.find((e) => e.type === 'bridge_run') || {}).id || '';
-    const live = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
+    const live0 = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
+    // the run leaves `runs` for `ended` a moment after its bridge_done has been sent (work.rs `finish`: send, journal,
+    // push), so measuring it in that window can miss the last event and the replay then looks different. Wait until the
+    // hub says the run is no longer busy (R501 failed under the whole suite's load for exactly that; 2026-12-14)
+    let live = live0;
+    for (let i = 0; i < 40 && live.busy !== false; i++) { await sleep(50); live = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data; }
     seen.run = !!run1; seen.liveCount = (live.events || []).length;
+    // the journal is written from the hub's 50 ms line buffer (work.rs `journal`/`finish`): wait until this run's end is on
+    // disk before restarting, else the replay after the restart misses the last line and the check calls that a difference
+    // (R501 failed while the whole suite was loading the machine, passed alone; 2026-12-14)
+    const jf501 = path.join(SB, 'profiles', 't-user', 'work-journal.jsonl');
+    const journalHas501 = (type) => { try { return fs.readFileSync(jf501, 'utf8').split('\n').filter(Boolean).some((l) => { try { const x = JSON.parse(l); return x.run === run1 && (x.ev || {}).type === type; } catch { return false; } }); } catch { return false; } };
+    for (let i = 0; i < 60 && !journalHas501('bridge_done'); i++) await sleep(50);
+    seen.journalDone = journalHas501('bridge_done');
     const pid0 = (await call('/api/status')).data.pid;
     fs.writeFileSync(path.join(SB, '.restart'), 'r501');
     let pid1 = pid0; for (let i = 0; i < 80 && (pid1 === pid0 || !pid1); i++) { await sleep(250); pid1 = (await call('/api/status')).data.pid; }
     seen.restarted = !!pid1 && pid1 !== pid0;
     const back = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
     seen.back = { run: back.run === run1, busy: back.busy, journal: back.journal === true, n: (back.events || []).length };
-    seen.sameEvents = (back.events || []).length === seen.liveCount && (back.events || []).some((e) => e.type === 'result' && /r501 journal me/.test(e.result || '')) && (back.events || []).some((e) => e.type === 'bridge_done');
+    // the replay must be the same events the page saw, so compare the answer with the live one: the fake's result keeps
+    // the last 200 characters of what it was sent, which after the worktree note need not hold the message (R501)
+    const resOf = (evs) => String(((evs || []).find((e) => e.type === 'result') || {}).result || '');
+    seen.sameEvents = (back.events || []).length === seen.liveCount && resOf(back.events).length > 0 && resOf(back.events) === resOf(live.events) && (back.events || []).some((e) => e.type === 'bridge_done');
+    seen.liveTypes = (live.events || []).map((e) => e.type).join(',');
+    seen.backTypes = (back.events || []).map((e) => e.type).join(',');
+    seen.backResult = String(((back.events || []).find((e) => e.type === 'result') || {}).result || '').slice(0, 30);
     const mid = Math.max(1, Math.floor(seen.liveCount / 2));
     const part = (await call('/api/work/attach?run=' + run1 + '&after=' + mid, U)).data;
     seen.fromMid = (part.events || []).length === seen.liveCount - mid && part.from === mid && part.next === back.next;
@@ -8135,7 +8181,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const tools = async (token, calls) => { const r = await chat(token, 'NOTIFYTOOL ' + JSON.stringify(calls) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1]); } catch { return []; } };
     const ok = (x) => (x && x.ok && x.result) || {};
     const fakeProcs = (id) => { const x = spawnSync('podman', [...(RE_T.env.pre || []), 'exec', prefix + id, 'sh', '-c', 'grep -la "[m]cp.sh" /proc/[0-9]*/cmdline 2>/dev/null | wc -l'], { encoding: 'utf8', env: { ...process.env, ...(RE_T.env.env || {}) } }); return parseInt((x.stdout || '').trim(), 10); };
-    const hostClients = (id) => (spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout || '').split('\n').filter((l) => l.includes('exec -i -w /work ' + prefix + id)).length;
+    // one client per copy's MCP session. A rootless podman re-executes itself with the same arguments, so the child of a
+    // process running the very same command is the same client, not a second one (seen on this server: two pids, same
+    // args, 17 apart, with R341-R344 green; R345 counted 2 and failed on develop too, 2026-12-14)
+    const hostClients = (id) => {
+      const rows = (spawnSync('ps', ['-eo', 'pid,ppid,args'], { encoding: 'utf8' }).stdout || '').split('\n').map((l) => /^(\d+)\s+(\d+)\s+(.*)$/.exec(l.trim())).filter(Boolean);
+      const byPid = new Map(rows.map((m) => [m[1], { ppid: m[2], args: m[3] }]));
+      return rows.filter((m) => m[3].includes('exec -i -w /work ' + prefix + id) && (byPid.get(m[2]) || {}).args !== m[3]).length;
+    };
     const started = [];
     let id = '';
     try {
@@ -9871,10 +9924,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // the state says which; with two hosts lending Ollama, the hub asks the one whose models include the brain
   const L473 = 'Unity\'s brain follows the host that has it (T-293): when the AI host\'s Ollama has no unity-brain, she answers on a stand-in chat model (an embedding model is never picked) and /api/assistant/state says so (local.standin); when the brain is back she is on it again; with two hosts lending Ollama the hub asks the one whose hello lists unity-brain, not the other; the page tells the stand-in; a native host without the brain says in its log that no Modelfile was found';
   if (RUST_HUB) {
+    // The hub re-reads Ollama's models at most every 3 s while a host lends the engine (30 s on its own: unity_routes.rs),
+    // so a chat sent the instant the flag flips could still be answered on the cached brain. Wait for the state to say it,
+    // and for it to say the brain is back, before asking (R473 failed on the cached state, 2026-12-14; the cache is by
+    // design, the check was the thing racing it).
+    const local473 = async () => (await call('/api/assistant/state', U)).data.local || {};
+    const until473 = async (want) => { let st = {}; for (let i = 0; i < 30; i++) { st = await local473(); if (want(st)) break; await sleep(500); } return st; };
     fakeOllamaNoBrain = true;
-    const sm = await uchat(U, 'MODEL?'), st473 = (await call('/api/assistant/state', U)).data.local || {};
+    const st473 = await until473((s) => s.standin === 'plain-chat:latest');
+    const sm = await uchat(U, 'MODEL?');
     fakeOllamaNoBrain = false;
-    const back = await uchat(U, 'MODEL?'), st473b = (await call('/api/assistant/state', U)).data.local || {};
+    const st473b = await until473((s) => s.model === true && s.standin === '');
+    const back = await uchat(U, 'MODEL?');
     const page473 = /st\.local\.standin/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'));
     // a second host whose Ollama has no brain (a native host, OLLAMA_HOST at a fake with one chat model): the brain's host is still the one asked
     let pref = 'no native build', nbLog = '';
@@ -9906,7 +9967,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await new Promise((r) => nb.close(r));
       // the hub counts the second host offline within aiNodeOfflineMs; the checks after this one need Unity's engines back on the first
       for (let i = 0; i < 60; i++) { const h = ((await call('/api/check', A)).data.aiNodes || []).find((x) => x.id === 'nobrain-node'); if (!h || !h.online) break; await sleep(250); }
-      nbLog = (() => { try { return fs.readFileSync(nlog, 'utf8'); } catch { return ''; } })();
+      // The host's lines are in its folder's ai-node.log, not in this capture: `vr-host run` is a supervisor that, with no
+      // terminal on its stdout, sends the child host's output there (vr-host/src/main.rs supervise). Reading only the
+      // capture made this assertion fail on the log while the behaviour was right (R473, 2026-12-14).
+      nbLog = (() => { for (const f of [path.join(ndir, 'ai-node.log'), nlog]) { try { const t = fs.readFileSync(f, 'utf8'); if (t) return t; } catch {} } return ''; })();
       pref = up473 ? (asked.every((a) => a === 'model is unity-brain') ? 'ok' : 'asked: ' + asked.join(' | ')) : 'the second host never came up';
     }
     check('R473', L473, sm.final === 'model is plain-chat:latest' && st473.up === true && st473.model === false && st473.standin === 'plain-chat:latest'
