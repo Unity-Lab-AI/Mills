@@ -95,7 +95,7 @@
         li.append(row, tx); ul.append(li);
       });
       if (list.length) box.append(ul);
-      else box.append(el('div', 'qpNote', 'Nothing queued in this session. While Claude is busy, Send queues a message here; it goes when the reply ends.'));
+      else box.append(el('div', 'qpNote', 'Nothing queued in this session. While the AI is working, Send queues a message here; it goes when the reply ends.'));
       const ot = others(o.sessions(), o.current());
       if (ot.length) {
         box.append(el('div', 'qpSub', 'Waiting in your other sessions'));

@@ -7,6 +7,39 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.100.0 — 2026-12-14
+
+MINOR: **the site names an AI by its family and model, and "Claude" means Claude** (Sponge, 2026-12-14: *"the
+site still calls every AI Claude, even when it is on a DeepSeek or a ChatGPT model"*). The first versions were Claude
+only, so "Claude" was written into the page and the prompt wherever an AI appeared; the site now has the five words
+that say what an AI is (knowledge *Our words: family, model, persona, harness*): **family** (claude, openai, deepseek,
+google, meta, mistral, qwen, local), **model** (a family's own model id), **persona** (the person's Work agent, Gee's
+Unity, a named role such as a code reviewer), **harness** (Claude Code, Jcode PGM) and **source** (Work, Unity, a room,
+agent mail). Unity stays a persona, never a model or a family.
+
+- **`web/identity.js`** (new, `W.IDENTITY`) is the one place that builds a label: `familyOfModel` / `familyOf` place a
+  model id with its family (an OpenRouter id's last part, a tag after `:` dropped), `label` puts the persona first
+  ("Sponge · deepseek-v4.1-flash-1017"), `full` names the family only where the model id does not, `sentence` says
+  "Claude Code running claude-opus-5-5", and `providerLabel` names the AI of a session. A model nobody can place says
+  **Other**; it is never called Claude. The page loads it before `sessions.js` (and the service worker caches it).
+- **`native/crates/pgm-ai-internal/src/identity.rs`** (new) is the same thing for the hub: `Identity::of(prov, model,
+  persona, harness, source)` with `label`, `full_label`, `sentence` and `json()` (additive: an older page ignores it),
+  and four unit tests that hold the rules (a Claude Code login is the Claude family; the model decides the family for
+  every other provider; a local Ollama is Local; an unknown model is Other and never Claude).
+- **The Work prompt stops claiming a Claude account** (both hubs, `work.rs` and `bridge/server.js`): "running on the AI
+  {name} picked" instead of "running on the host's Claude account", which was false for every other family. The board
+  line also says "every other AI run" instead of "other Claude runs".
+- **The page's own Claude labels are gone:** the session list names a session's AI from its identity (a DeepSeek model
+  is DeepSeek, not "Hub Claude"); the board's *Claude* button says **AI** ("Give to the AI" in a task's menu), a task
+  held by an agent says "AI · 12 min"; the queue's empty note, the PC bar, and the rule-proposal cards say "the AI"
+  ("The AI proposes a rule").
+- **Check R916** (both modes, block `identity`) holds it: the hub serves `identity.js` and the page loads it before the
+  session list, which asks it for the AI's own name; the family rules are the Rust module's; a persona comes before the
+  model; an unknown model says Other; a session on an unpicked provider is Claude. R100 selects the renamed button.
+
+The board's recorded actor (a note still says "Ann · Claude") and a run's own label inside board and notes writes need
+the identity threaded through `pgm-collab` and `pgm-hcom`; that is the rest of T-511 on the board.
+
 ## 5.99.0 — 2026-12-13
 
 MINOR: **A Work run's Claude fans out at most five subagents at once** (Sponge, 2026-12-13: "cap Agent subagents at

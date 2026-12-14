@@ -4316,13 +4316,13 @@ async function run() {
     const pane = $('taskPaneBody');
     seen100.pane = pane.querySelectorAll('.tpHead').map((h) => h.textContent).join(' / ') + ' :: ' + pane.querySelectorAll('.tpItem').map((r) => r.querySelector('.bdId').textContent).join(' ');
     b.shown.length = 0; $('input').value = '';
-    b.button(pane.querySelectorAll('.tpItem')[0], 'Claude').click();
+    b.button(pane.querySelectorAll('.tpItem')[0], 'AI').click();
     seen100.paneClaude = b.shown.join(' ') + ' :: ' + $('input').value;
     $('goCal').click(); seen100.menu = b.shown.slice(-1)[0];
     $('goBoard').click(); await b.tick();
     $('bdCols').querySelector('.bdCard[data-id="T-2"]').click(); await b.tick(); await b.tick();
     $('input').value = '';
-    b.button($('bdDetail'), 'Give to Claude').click();
+    b.button($('bdDetail'), 'Give to the AI').click();
     seen100.detailClaude = b.shown.slice(-1)[0] + ' :: ' + $('input').value;
   } catch (e) { err117 = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
   check('R117', 'the board reminds Ann once a day of her tasks that are overdue or due today (a toast and a notification each, never for a teammate\'s, a done or a later task); Delegate in a task asks whom and a note and makes one change (the assignee plus a signed "Handed to …" note), and says when there is no such person; the footer\'s activity line opens the whole board\'s activity; "/" puts the cursor in the filter (not while typing elsewhere); Ctrl+2, Ctrl+3, Ctrl+1 open Calendar, Work, Board',
@@ -4344,9 +4344,9 @@ async function run() {
   const run100 = await chat(U, 'RULETOOL ' + JSON.stringify({ has: ['task_claim it first'] }), { fresh: true });
   const said100 = (() => { try { return JSON.parse(texts(run100.events).split('\n').find((l) => l.startsWith('RULE:')).slice(5)).has; } catch { return {}; } })();
   seen100.prompt = said100['task_claim it first'] === true;
-  check('R100', 'the main menu has Board and Calendar and they open their screens; the hub serves board.js and the page loads it; the Tasks pane in Work lists what you or your Claude hold, what is due within a week and what is assigned to you, and its "Claude" button (like "Give to Claude" in a task) puts the task in Claude\'s box with the order to claim it first; Claude\'s Work prompt says to task_claim a board task first',
+  check('R100', 'the main menu has Board and Calendar and they open their screens; the hub serves board.js and the page loads it; the Tasks pane in Work lists what you or your AI hold, what is due within a week and what is assigned to you, and its "AI" button (like "Give to the AI" in a task) puts the task in the AI\'s box with the order to claim it first; Claude\'s Work prompt says to task_claim a board task first',
     !err117 && seen100.menu === 'cal' && seen100.page === true && seen100.prompt
-    && seen100.pane === 'Held by you or your Claude (1) / Due within a week (3) / Assigned to you (1) :: T-6 T-1 T-2 T-5 T-7'
+    && seen100.pane === 'Held by you or your AI (1) / Due within a week (3) / Assigned to you (1) :: T-6 T-1 T-2 T-5 T-7'
     && /^shell :: Work on board task T-6: "task T-6"\. Read it with task_get, claim it with task_claim before starting/.test(seen100.paneClaude)
     && /^shell :: Work on board task T-2: "call the bank"\. .*claim it with task_claim before starting/.test(seen100.detailClaude),
     err117 || JSON.stringify(seen100));
@@ -4408,7 +4408,7 @@ async function run() {
     b.button(row('T-1'), 'Open').click(); await b.tick(); await b.tick();
     seen.open = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + ($('bdDetail').hidden ? 'no panel' : $('bdDetail').querySelector('.bdId').textContent);
     $('bdMyDay').click(); $('input').value = '';
-    b.button(row('T-7'), 'Claude').click();
+    b.button(row('T-7'), 'AI').click();
     seen.claude = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + $('input').value.slice(0, 40);
     // Plan with Claude: the whole list in Claude's box in Work
     $('bdMyDay').click(); $('input').value = '';
@@ -4417,9 +4417,9 @@ async function run() {
     const ymd = (ms) => new Date(ms).toISOString().slice(0, 10), due = (i) => b.data.tasks[i].dueAt;
     seen.planList = (seen.plan.match(/tasks: (.*?)\. Read the calendar/) || [])[1] === ['T-1 "late report" due ' + ymd(due(0)), 'T-2 "call the bank" due ' + ymd(due(1)), 'T-5 "write the plan" due ' + ymd(due(4)), 'T-6 "task T-6" due ' + ymd(due(5)), 'T-7 "task T-7" (no date)'].join('; ');
   } catch (e) { err = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
-  check('R119', 'My day (from the Board and from the Calendar) shows Ann\'s own open tasks, assigned to her or held by her Claude, under Overdue / Today / This week / Later / No date yet, never a teammate\'s or a done one; each has Done, Tomorrow, Next week, Open and Claude: Next week moves the due date a week on, Tomorrow to tomorrow, Done completes it, Open shows it on the board, Claude hands it to Work; "Plan with Claude" puts the whole list in Claude\'s box in Work',
+  check('R119', 'My day (from the Board and from the Calendar) shows Ann\'s own open tasks, assigned to her or held by her AI, under Overdue / Today / This week / Later / No date yet, never a teammate\'s or a done one; each has Done, Tomorrow, Next week, Open and AI: Next week moves the due date a week on, Tomorrow to tomorrow, Done completes it, Open shows it on the board, AI hands it to Work; "Plan with the AI" puts the whole list in the AI\'s box in Work',
     !err && seen.board === 'Overdue1 Today1 This week1 Later1 No date yet1 :: T-1 T-2 T-5 T-6 T-7' && seen.sum === '1 due today · 1 overdue · 1 this week · 2 later or unscheduled'
-    && seen.actions === 'Done Tomorrow Next week Open Claude' && seen.closed && seen.fromCal && seen.moves === true && seen.open === 'true board T-1 · rev 1'
+    && seen.actions === 'Done Tomorrow Next week Open AI' && seen.closed && seen.fromCal && seen.moves === true && seen.open === 'true board T-1 · rev 1'
     && seen.claude.startsWith('true shell Work on board task T-7: "task T-7"') && /^true shell Plan my day\. These are my open board tasks: .*\. Read the calendar with board_calendar/.test(seen.plan) && seen.planList,
     err || JSON.stringify(seen));
   });
@@ -6853,6 +6853,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   });
   await block('queue-panel', async () => {
   await r526Check();
+  });
+  await block('identity', async () => {
+  await r916Check();
   });
   await block('api-access-page', async () => {
   await r565Check(); // T-369 G4: Settings → API access page side (both modes)
@@ -13531,6 +13534,41 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && seen.afterOne === 'second\n\n<!--vr-files [{"id":"f1","n":"a.png"}] --> / urgent / Send now,#2' && seen.armed && seen.cleared && seen.badgeAfter === '2' && seen.opened === 's-b' && seen.closed
       && seen.plain === '[attached: x.txt, y.png] | just text';
     check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; the hub serves queue.js and the page loads it with its button and sidebar',
+      ok, JSON.stringify(seen));
+  }
+
+  // R916 (T-489, T-510): what an AI is. The hub serves web/identity.js and the page loads it before the session list, so
+  // a session's AI is named by its family and model: a DeepSeek or a ChatGPT model is never called Claude, and a model we
+  // cannot place says Other. The same rules as native/crates/pgm-ai-internal/src/identity.rs.
+  async function r916Check() {
+    const seen = {};
+    const page = await (await fetch(H + '/')).text(), js = await fetch(H + '/identity.js'), src = js.status === 200 ? await js.text() : '';
+    // both are script tags of the page, and identity.js comes first (the page's own comments name sessions.js earlier, so
+    // the tag is what is compared, not the bare name)
+    const iTag = page.indexOf('<script src="identity.js'), sTag = page.indexOf('<script src="sessions.js');
+    seen.served = js.status === 200 && iTag >= 0 && sTag > iTag;
+    const sl = await fetch(H + '/sessions.js'), slSrc = sl.status === 200 ? await sl.text() : '';
+    seen.usedBySessions = /IDENTITY\.providerLabel\(/.test(slSrc);
+    let I = null; try { const ctx = { window: {} }; require('vm').runInNewContext(src, ctx); I = ctx.window.IDENTITY; } catch (e) { seen.load = e.message; }
+    if (I) {
+      const orc = { kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1' };
+      seen.families = [I.familyOfModel('deepseek/deepseek-v4.1-flash-1017'), I.familyOfModel('gpt-5.2'), I.familyOfModel('gemini-3-pro'),
+        I.familyOfModel('llama3.1:8b'), I.familyOfModel('claude-opus-5-5'), I.familyOfModel('o3-mini')].join(',');
+      seen.providers = [I.familyOf({ kind: 'claude-cli' }, 'claude-opus-5-5'), I.familyOf(orc, 'deepseek/deepseek-v4.1-flash-1017'),
+        I.familyOf({ kind: 'openai', id: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1' }, 'unity-brain')].join(',');
+      seen.persona = I.label({ persona: 'Sponge', model: 'deepseek-v4.1-flash-1017' });
+      seen.full = I.full({ family: 'deepseek', model: 'v4.1-flash-1017' });
+      seen.unknown = I.full({ family: 'other', model: 'mystery-1' }) + ' | ' + I.familyName('whatever');
+      seen.neverClaude = !I.full({ family: 'deepseek', model: 'deepseek-v4.1-flash-1017' }).includes('Claude') && !I.full({ family: 'other', model: 'mystery-1' }).includes('Claude');
+      seen.sessionNames = [I.providerLabel('host', []), I.providerLabel('p2', [{ id: 'p2', label: 'My DeepSeek' }]),
+        I.providerLabel('p3', [{ id: 'p3', kind: 'openai', baseUrl: orc.baseUrl, model: 'gpt-5.2' }])].join(' | ');
+      seen.sentence = I.sentence({ harness: 'jcode', model: 'deepseek/deepseek-v4.1-flash-1017' });
+    }
+    const ok = seen.served && seen.usedBySessions && !!I && seen.families === 'deepseek,openai,google,meta,claude,openai'
+      && seen.providers === 'claude,deepseek,local' && seen.persona === 'Sponge · deepseek-v4.1-flash-1017' && seen.full === 'DeepSeek v4.1-flash-1017'
+      && seen.unknown === 'Other mystery-1 | Other' && seen.neverClaude && seen.sessionNames === 'Claude | My DeepSeek | gpt-5.2'
+      && seen.sentence === 'Jcode PGM running deepseek/deepseek-v4.1-flash-1017';
+    check('R916', 'the site names an AI by its family and model (T-489, T-510): the hub serves identity.js and the page loads it before the session list, which asks it for the AI\'s own name; a DeepSeek, OpenAI, Google or Meta model id is placed with its family, a Claude Code login is the Claude family, a local Ollama is Local, and a model nobody can place says Other and is never called Claude; a persona comes before the model ("Sponge · deepseek-v4.1-flash-1017"), the family is named only where the model id does not, and a session on an unpicked provider is Claude',
       ok, JSON.stringify(seen));
   }
   // R568, R570 (T-369, G4): Settings -> API access, page side. R568 drives web/apisetup.js (pure), R570 runs the page's

@@ -558,7 +558,9 @@ impl Work {
         let outside = self.outside(u);
         let intro = vec![
             if outside { format!("You are talking with {name} (username \"{u}\") through the VibeRoller web interface, running on the AI {name} picked.") }
-            else { format!("You are talking with {name} (username \"{u}\"{}, Unity AI Lab engineer) through the VibeRoller web interface, running on the host's Claude account.", if a.admin { ", admin" } else { "" }) },
+            // T-489: this used to say "the host's Claude account", which is false for every other family (a DeepSeek or
+            // ChatGPT model is not Claude). The model is the one Work's dropdown picked; its family is in the identity.
+            else { format!("You are talking with {name} (username \"{u}\"{}, Unity AI Lab engineer) through the VibeRoller web interface, running on the AI {name} picked.", if a.admin { ", admin" } else { "" }) },
             format!("Every message in this conversation comes from {name}; address them by name and keep their work separate from everyone else's."),
         ];
         if let Some(note) = planner {
@@ -582,7 +584,7 @@ impl Work {
         if outside {
             parts.push(format!("{name}'s account is not in the VibeRoller team: the team's board, notes, docs wiki, rules and knowledge, agents, AI hosts and # Everyone are not available to this run (the hub refuses those tools). The chat tools (team_say with to=<username> or a conv, team_presence, team_channels, team_group_create) reach only the people {name} shares a private conversation, a group or a server with. Also there: sessions_search ({name}'s past Claude sessions), code_find (look a name or words up in this session's worktree, by an index), my_providers (the AIs available), ask_user."));
         } else { parts.extend([
-            format!("The VibeRoller team board (shared with everyone and with other Claude runs) is available through the mcp__board__* tools, where you act as \"{name} · Claude\"."),
+            format!("The VibeRoller team board (shared with everyone and with every other AI run) is available through the mcp__board__* tools, where you act as \"{name} · Claude\"."),
             "When you work a board task: task_claim it first, task_renew while working longer than the claim, add progress with task_update appendNote, and task_complete or task_release it when you stop. Never edit a task someone else holds.".into(),
             "Handoffs (the same for everyone): task_claim and task_get answer the task's latest handoff (handoff: done so far, state, next step, open questions); when there is one, read it and start from it (go on from its next step, check the branch and uncommitted work its state names, answer or ask its open questions) rather than starting over. When you stop before a task is done, release it with task_release and a handoff { done, state (branch, uncommitted changes), next, questions }, so whoever picks it up (another person or Claude, after a re-assignment too) starts from there. A run that ends still holding a claim gets an automatic handoff from its last reply, which says less than yours would.".into(),
             "You may plan with the board and calendar when asked: board_calendar shows tasks by due day, task_create / task_update take due as text (today, tomorrow, +3d, next friday, YYYY-MM-DD, none), task_move puts a task in a column, task_delete removes one (only when asked), board_new makes a board. A task with a due date IS the calendar entry. Done tasks go to the archive by themselves after about 48 hours and are deleted 30 days later: board_archived lists them, task_restore brings one back, task_archive / board_archive_done clean up by hand (only when asked).".into(),

@@ -46,6 +46,7 @@ pub mod gateway;
 pub mod harness;
 pub mod host;
 pub mod hub;
+pub mod identity;
 pub mod jcode;
 pub mod local_proxy;
 pub mod machine_jobs;

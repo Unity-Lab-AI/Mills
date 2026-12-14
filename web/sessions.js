@@ -78,6 +78,8 @@
     });
   }
   function providerName(provider, providers) {
+    // T-510: the AI's own name (family and model), never "Claude" for a model of another family (web/identity.js)
+    if (W.IDENTITY) return W.IDENTITY.providerLabel(provider, providers);
     if (!provider || provider === 'host' || provider === 'host-claude') return 'Hub Claude';
     const p = (providers || []).find((x) => x.id === provider);
     return p ? p.label || provider : provider;

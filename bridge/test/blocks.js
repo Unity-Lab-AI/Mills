@@ -104,6 +104,7 @@ module.exports = [
   { id: 'delete-session', title: 'deleting a session', ids: ['R533', 'R534', 'R535', 'R536', 'R537'], needs: [], modes: ['rust'] },
   { id: 'session-list', title: 'the Work session list', ids: ['R489'], needs: [], modes: ['rust'] },
   { id: 'queue-panel', title: 'the queue panel', ids: ['R526'], needs: [], modes: ['js', 'rust'] },
+  { id: 'identity', title: 'what an AI is: family, model, persona', ids: ['R916'], needs: [], modes: ['js', 'rust'] },
   { id: 'api-access-page', title: 'Settings, API access (page)', ids: ['R568', 'R570'], needs: [], modes: ['js', 'rust'] },
   { id: 'theme-menu', title: 'the Theme menu on top', ids: ['R544'], needs: [], modes: ['js', 'rust'] },
   { id: 'settings-groups', title: 'Settings: tabs, groups, Find a setting, page or modal, Downloads', ids: ['R546'], needs: [], modes: ['js', 'rust'] },
