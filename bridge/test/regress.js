@@ -7158,7 +7158,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seen.restarted = !!pid1 && pid1 !== pid0;
     const back = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
     seen.back = { run: back.run === run1, busy: back.busy, journal: back.journal === true, n: (back.events || []).length };
-    seen.sameEvents = (back.events || []).length === seen.liveCount && (back.events || []).some((e) => e.type === 'result' && /r501 journal me/.test(e.result || '')) && (back.events || []).some((e) => e.type === 'bridge_done');
+    // the replay must be the same events the page saw, so compare the answer with the live one: the fake's result keeps
+    // the last 200 characters of what it was sent, which after the worktree note need not hold the message (R501)
+    const resOf = (evs) => String(((evs || []).find((e) => e.type === 'result') || {}).result || '');
+    seen.sameEvents = (back.events || []).length === seen.liveCount && resOf(back.events).length > 0 && resOf(back.events) === resOf(live.events) && (back.events || []).some((e) => e.type === 'bridge_done');
     seen.liveTypes = (live.events || []).map((e) => e.type).join(',');
     seen.backTypes = (back.events || []).map((e) => e.type).join(',');
     seen.backResult = String(((back.events || []).find((e) => e.type === 'result') || {}).result || '').slice(0, 30);
