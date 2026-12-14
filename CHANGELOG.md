@@ -28,6 +28,12 @@ subagent limit reached … Do not retry".
   never the default).
 - **Check:** R915 drives a real Work run in both hubs and reads the cap back from the Claude process's environment
   (`bridge/test/fake-claude.js` echoes `subcap=`), plus the unit test for the config reading in `harness.rs`.
+- **A machine with no global git identity can start a project again** (`bridge/worktree.js`, PATCH): `identity()` asked
+  `git config user.name` and treated the probe's *error text* as a name, so a fresh project repo got no `-c` identity and
+  the first commit failed with "Author identity unknown" (`New project …` 400, and a merge in the go-live path the same).
+  It now asks `tryGit(...).ok` for **both** `user.name` and `user.email`, since git takes the name from one place and
+  the email from another. R140 (project creation) and R492 (going live) caught it on this server, which has no
+  `~/.gitconfig`.
 
 ## 5.98.0 — 2026-12-13
 
