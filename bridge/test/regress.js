@@ -7140,6 +7140,13 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const run1 = (r1.events.find((e) => e.type === 'bridge_run') || {}).id || '';
     const live = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
     seen.run = !!run1; seen.liveCount = (live.events || []).length;
+    // the journal is written from the hub's 50 ms line buffer (work.rs `journal`/`finish`): wait until this run's end is on
+    // disk before restarting, else the replay after the restart misses the last line and the check calls that a difference
+    // (R501 failed while the whole suite was loading the machine, passed alone; 2026-12-14)
+    const jf501 = path.join(SB, 'profiles', 't-user', 'work-journal.jsonl');
+    const journalHas501 = (type) => { try { return fs.readFileSync(jf501, 'utf8').split('\n').filter(Boolean).some((l) => { try { const x = JSON.parse(l); return x.run === run1 && (x.ev || {}).type === type; } catch { return false; } }); } catch { return false; } };
+    for (let i = 0; i < 60 && !journalHas501('bridge_done'); i++) await sleep(50);
+    seen.journalDone = journalHas501('bridge_done');
     const pid0 = (await call('/api/status')).data.pid;
     fs.writeFileSync(path.join(SB, '.restart'), 'r501');
     let pid1 = pid0; for (let i = 0; i < 80 && (pid1 === pid0 || !pid1); i++) { await sleep(250); pid1 = (await call('/api/status')).data.pid; }
@@ -8163,7 +8170,14 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const tools = async (token, calls) => { const r = await chat(token, 'NOTIFYTOOL ' + JSON.stringify(calls) + ' END', { fresh: true }); try { return JSON.parse((texts(r.events).match(/NOTIFY:(\[.*\])/) || [])[1]); } catch { return []; } };
     const ok = (x) => (x && x.ok && x.result) || {};
     const fakeProcs = (id) => { const x = spawnSync('podman', [...(RE_T.env.pre || []), 'exec', prefix + id, 'sh', '-c', 'grep -la "[m]cp.sh" /proc/[0-9]*/cmdline 2>/dev/null | wc -l'], { encoding: 'utf8', env: { ...process.env, ...(RE_T.env.env || {}) } }); return parseInt((x.stdout || '').trim(), 10); };
-    const hostClients = (id) => (spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout || '').split('\n').filter((l) => l.includes('exec -i -w /work ' + prefix + id)).length;
+    // one client per copy's MCP session. A rootless podman re-executes itself with the same arguments, so the child of a
+    // process running the very same command is the same client, not a second one (seen on this server: two pids, same
+    // args, 17 apart, with R341-R344 green; R345 counted 2 and failed on develop too, 2026-12-14)
+    const hostClients = (id) => {
+      const rows = (spawnSync('ps', ['-eo', 'pid,ppid,args'], { encoding: 'utf8' }).stdout || '').split('\n').map((l) => /^(\d+)\s+(\d+)\s+(.*)$/.exec(l.trim())).filter(Boolean);
+      const byPid = new Map(rows.map((m) => [m[1], { ppid: m[2], args: m[3] }]));
+      return rows.filter((m) => m[3].includes('exec -i -w /work ' + prefix + id) && (byPid.get(m[2]) || {}).args !== m[3]).length;
+    };
     const started = [];
     let id = '';
     try {
@@ -9899,10 +9913,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // the state says which; with two hosts lending Ollama, the hub asks the one whose models include the brain
   const L473 = 'Unity\'s brain follows the host that has it (T-293): when the AI host\'s Ollama has no unity-brain, she answers on a stand-in chat model (an embedding model is never picked) and /api/assistant/state says so (local.standin); when the brain is back she is on it again; with two hosts lending Ollama the hub asks the one whose hello lists unity-brain, not the other; the page tells the stand-in; a native host without the brain says in its log that no Modelfile was found';
   if (RUST_HUB) {
+    // The hub re-reads Ollama's models at most every 3 s while a host lends the engine (30 s on its own: unity_routes.rs),
+    // so a chat sent the instant the flag flips could still be answered on the cached brain. Wait for the state to say it,
+    // and for it to say the brain is back, before asking (R473 failed on the cached state, 2026-12-14; the cache is by
+    // design, the check was the thing racing it).
+    const local473 = async () => (await call('/api/assistant/state', U)).data.local || {};
+    const until473 = async (want) => { let st = {}; for (let i = 0; i < 30; i++) { st = await local473(); if (want(st)) break; await sleep(500); } return st; };
     fakeOllamaNoBrain = true;
-    const sm = await uchat(U, 'MODEL?'), st473 = (await call('/api/assistant/state', U)).data.local || {};
+    const st473 = await until473((s) => s.standin === 'plain-chat:latest');
+    const sm = await uchat(U, 'MODEL?');
     fakeOllamaNoBrain = false;
-    const back = await uchat(U, 'MODEL?'), st473b = (await call('/api/assistant/state', U)).data.local || {};
+    const st473b = await until473((s) => s.model === true && s.standin === '');
+    const back = await uchat(U, 'MODEL?');
     const page473 = /st\.local\.standin/.test(fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'));
     // a second host whose Ollama has no brain (a native host, OLLAMA_HOST at a fake with one chat model): the brain's host is still the one asked
     let pref = 'no native build', nbLog = '';
@@ -9934,7 +9956,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await new Promise((r) => nb.close(r));
       // the hub counts the second host offline within aiNodeOfflineMs; the checks after this one need Unity's engines back on the first
       for (let i = 0; i < 60; i++) { const h = ((await call('/api/check', A)).data.aiNodes || []).find((x) => x.id === 'nobrain-node'); if (!h || !h.online) break; await sleep(250); }
-      nbLog = (() => { try { return fs.readFileSync(nlog, 'utf8'); } catch { return ''; } })();
+      // The host's lines are in its folder's ai-node.log, not in this capture: `vr-host run` is a supervisor that, with no
+      // terminal on its stdout, sends the child host's output there (vr-host/src/main.rs supervise). Reading only the
+      // capture made this assertion fail on the log while the behaviour was right (R473, 2026-12-14).
+      nbLog = (() => { for (const f of [path.join(ndir, 'ai-node.log'), nlog]) { try { const t = fs.readFileSync(f, 'utf8'); if (t) return t; } catch {} } return ''; })();
       pref = up473 ? (asked.every((a) => a === 'model is unity-brain') ? 'ok' : 'asked: ' + asked.join(' | ')) : 'the second host never came up';
     }
     check('R473', L473, sm.final === 'model is plain-chat:latest' && st473.up === true && st473.model === false && st473.standin === 'plain-chat:latest'

@@ -28,6 +28,12 @@ subagent limit reached … Do not retry".
   never the default).
 - **Check:** R915 drives a real Work run in both hubs and reads the cap back from the Claude process's environment
   (`bridge/test/fake-claude.js` echoes `subcap=`), plus the unit test for the config reading in `harness.rs`.
+- **Three checks were racing the hub and are fixed** (`bridge/test/regress.js`): **R345** counted one `podman exec` as two
+  (rootless podman re-executes itself with the same arguments) and now counts one client per session by its parent;
+  **R501** restarted the hub before the run's end line had reached the journal (written from a 50 ms buffer) and now waits
+  for it; **R473** asked Unity straight after flipping the fake Ollama's models, inside the hub's 3 s engine cache, and
+  read the AI host's log from the wrong file (`vr-host run` sends the host's lines to `<folder>/ai-node.log`). All three
+  failed on develop's code and on this machine, and all three pass alone and in the gate now.
 - **A machine with no global git identity can start a project again** (`bridge/worktree.js`, PATCH): `identity()` asked
   `git config user.name` and treated the probe's *error text* as a name, so a fresh project repo got no `-c` identity and
   the first commit failed with "Author identity unknown" (`New project …` 400, and a merge in the go-live path the same).
