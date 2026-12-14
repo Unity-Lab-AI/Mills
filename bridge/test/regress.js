@@ -7138,7 +7138,12 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const seen = {};
     const r1 = await chat(U, 'r501 journal me', { fresh: true });
     const run1 = (r1.events.find((e) => e.type === 'bridge_run') || {}).id || '';
-    const live = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
+    const live0 = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
+    // the run leaves `runs` for `ended` a moment after its bridge_done has been sent (work.rs `finish`: send, journal,
+    // push), so measuring it in that window can miss the last event and the replay then looks different. Wait until the
+    // hub says the run is no longer busy (R501 failed under the whole suite's load for exactly that; 2026-12-14)
+    let live = live0;
+    for (let i = 0; i < 40 && live.busy !== false; i++) { await sleep(50); live = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data; }
     seen.run = !!run1; seen.liveCount = (live.events || []).length;
     // the journal is written from the hub's 50 ms line buffer (work.rs `journal`/`finish`): wait until this run's end is on
     // disk before restarting, else the replay after the restart misses the last line and the check calls that a difference
@@ -7154,6 +7159,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const back = (await call('/api/work/attach?run=' + run1 + '&after=0', U)).data;
     seen.back = { run: back.run === run1, busy: back.busy, journal: back.journal === true, n: (back.events || []).length };
     seen.sameEvents = (back.events || []).length === seen.liveCount && (back.events || []).some((e) => e.type === 'result' && /r501 journal me/.test(e.result || '')) && (back.events || []).some((e) => e.type === 'bridge_done');
+    seen.liveTypes = (live.events || []).map((e) => e.type).join(',');
+    seen.backTypes = (back.events || []).map((e) => e.type).join(',');
+    seen.backResult = String(((back.events || []).find((e) => e.type === 'result') || {}).result || '').slice(0, 30);
     const mid = Math.max(1, Math.floor(seen.liveCount / 2));
     const part = (await call('/api/work/attach?run=' + run1 + '&after=' + mid, U)).data;
     seen.fromMid = (part.events || []).length === seen.liveCount - mid && part.from === mid && part.next === back.next;
