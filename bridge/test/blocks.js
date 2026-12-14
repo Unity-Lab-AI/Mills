@@ -20,7 +20,7 @@ module.exports = [
   { id: 'go-live', title: 'going live: develop to main', ids: ['R109'], needs: ['worktrees'], modes: ['js', 'rust'] },
   { id: 'projects', title: 'projects: new, pulled in, worked on', ids: ['R140', 'R141', 'R150'], needs: ['worktrees'], modes: ['js', 'rust'] },
   { id: 'openai-api', title: 'the OpenAI-compatible API with one key per person', ids: ['R111'], needs: [], modes: ['js', 'rust'], tiers: ['smoke'] },
-  { id: 'providers', title: 'AI providers: own logins, keys, endpoints, shared or private', ids: ['R112', 'R180', 'R187', 'R188', 'R181', 'R185', 'R189', 'R696', 'R697', 'R700', 'R701', 'R204', 'R191', 'R160'], needs: ['openai-api'], modes: ['js', 'rust'] },
+  { id: 'providers', title: 'AI providers: own logins, keys, endpoints, shared or private', ids: ['R112', 'R180', 'R187', 'R188', 'R181', 'R915', 'R185', 'R189', 'R696', 'R697', 'R700', 'R701', 'R204', 'R191', 'R160'], needs: ['openai-api'], modes: ['js', 'rust'] },
   { id: 'chat-v2', title: 'chat v2: settings, private messages, edits, receipts', ids: ['R190', 'R42', 'R43', 'R44', 'R45', 'R46', 'R47'], needs: ['chat-e2e'], modes: ['js', 'rust'] },
   { id: 'voice-clips', title: 'voice clips in the chat', ids: ['R49'], needs: ['chat-e2e', 'chat-v2'], modes: ['js', 'rust'] },
   { id: 'format-v3', title: 'chat message format v3', ids: ['R90'], needs: ['chat-e2e', 'chat-v2'], modes: ['js', 'rust'] },

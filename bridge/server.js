@@ -24,6 +24,13 @@ const worktree = require('./worktree');
 const WEB_DIR = path.join(MILLS_DIR, 'web');
 const HUB = loadProfile('');          // hub-wide config: port, origins, tools, models, tunnel
 const config = HUB.config;
+// A Work run's Claude Code fans out at most 5 subagents at once (its own default is 20; config `work.maxConcurrentSubagents`
+// moves it, 0 keeps Claude Code's own). Claude Code refuses the spawn past the cap and tells the model not to retry.
+function subCapEnv() {
+  const raw = config.work && config.work.maxConcurrentSubagents;
+  const n = Math.trunc(Number(raw === undefined || raw === null ? 5 : raw));
+  return n > 0 && !process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ? { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(n) } : {};
+}
 const RESTART_FLAG = HUB.RESTART_FLAG;
 const HUB_STATE_FILE = path.join(ROOT, 'hub-state.json'); // sign-in sessions for every account
 const CHAT_DIR = path.join(MILLS_DIR, 'Chat');             // ciphertext only; gitignored
@@ -300,7 +307,7 @@ function runClaude(acct, message, fresh, res, context, preWm = null) {
   const command = config.claudeCommand || 'claude';
   const pre = Array.isArray(config.claudeArgs) ? config.claudeArgs : [];
   const fjEnv = forgejo.workEnv(acct.username); // + their own Forgejo token, if they saved one, and fj signed in as them
-  const child = spawn(command, [...pre, ...args], { cwd: wd.dir, windowsHide: true, env: { ...process.env, ...provEnv, ...relayEnv, ...fjEnv, ...fj.env(path.join(acct.files.PROFILE_DIR, '.fj'), { url: fjEnv.FORGEJO_URL, token: fjEnv.FORGEJO_TOKEN, login: fjEnv.FORGEJO_LOGIN }) } });
+  const child = spawn(command, [...pre, ...args], { cwd: wd.dir, windowsHide: true, env: { ...process.env, ...subCapEnv(), ...provEnv, ...relayEnv, ...fjEnv, ...fj.env(path.join(acct.files.PROFILE_DIR, '.fj'), { url: fjEnv.FORGEJO_URL, token: fjEnv.FORGEJO_TOKEN, login: fjEnv.FORGEJO_LOGIN }) } });
   acct.running = child;
   let buf = '';
   child.stdout.on('data', (chunk) => {

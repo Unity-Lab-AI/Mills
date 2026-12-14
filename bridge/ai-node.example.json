@@ -23,5 +23,5 @@
   "unity": { "model": "unity-brain", "modelfile": "", "ollamaCommand": "ollama" },
   "allowWork": false,
   "pc": { "folder": "" },
-  "work": { "hubRepo": "", "projectsRoot": "", "claudeCommand": "claude" }
+  "work": { "hubRepo": "", "projectsRoot": "", "claudeCommand": "claude", "maxConcurrentSubagents": 5 }
 }

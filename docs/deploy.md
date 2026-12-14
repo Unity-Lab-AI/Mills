@@ -279,6 +279,7 @@ the unit (`sh deploy/setup-cache-proxy.sh [dev|live]`) for a changed `ExecStart`
 | `projectsGitBase` | the git base for the projects area |
 | `aiNodes` | legacy engines-only node secrets (placeholder in the example; never commit a real one) |
 | `allowedTools` | the tools a Work run may use on the server (includes `Bash`) |
+| `work.maxConcurrentSubagents` | how many `Agent` subagents one Work run's Claude Code may have running at once: 5 by default (Claude Code's own is 20), `0` keeps Claude Code's own |
 | `assistant.via` | `node`: the assistant runs through the AI node |
 
 The dev hub adds `instance`, `rustHub.backPort`, `sync`, `devAllow`, and optionally `headroom` and `openrouter.baseUrl`

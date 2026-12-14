@@ -316,8 +316,11 @@ async function workJob(job) {
   if (payload.model) args.push('--model', String(payload.model));
   if (payload.resume) args.push('--resume', String(payload.resume));
   const pe = payload.env && typeof payload.env === 'object' ? payload.env : {};
+  // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; work.maxConcurrentSubagents moves it)
+  const subcap = Math.trunc(Number(WORK.maxConcurrentSubagents === undefined ? 5 : WORK.maxConcurrentSubagents));
+  const capEnv = subcap > 0 && !process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ? { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(subcap) } : {};
   const who = String(payload.account || '').replace(/[^a-z0-9-]/g, '');
-  const env = { ...process.env, ...(p.kind === 'claude-cli' && p.configDir ? { CLAUDE_CONFIG_DIR: String(p.configDir) } : {}), ...(p.kind === 'anthropic' && p.apiKey ? { ANTHROPIC_API_KEY: String(p.apiKey) } : {}), ...pe,
+  const env = { ...process.env, ...(p.kind === 'claude-cli' && p.configDir ? { CLAUDE_CONFIG_DIR: String(p.configDir) } : {}), ...(p.kind === 'anthropic' && p.apiKey ? { ANTHROPIC_API_KEY: String(p.apiKey) } : {}), ...capEnv, ...pe,
     ...(who ? require('./fj').env(path.join(__dirname, '.fj', who), { url: pe.FORGEJO_URL, token: pe.FORGEJO_TOKEN, login: pe.FORGEJO_LOGIN }) : {}) }; // fj (the Forgejo CLI) signed in as the person, from the token the hub sent
 
   const command = String(WORK.claudeCommand || 'claude'), pre = Array.isArray(WORK.claudeArgs) ? WORK.claudeArgs : [];

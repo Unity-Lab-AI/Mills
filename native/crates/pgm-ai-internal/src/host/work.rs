@@ -146,6 +146,8 @@ pub async fn work_job(h: H, job: Job) {
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     if p.kind == "claude-cli" && !p.config_dir.is_empty() { c.env("CLAUDE_CONFIG_DIR", &p.config_dir); }
     if p.kind == "anthropic" && !p.api_key.is_empty() { c.env("ANTHROPIC_API_KEY", &p.api_key); }
+    // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; `work.maxConcurrentSubagents` moves it)
+    if jspec.is_none() { if let Some((k, v)) = harness::claude_subagent_env(&Value::Object(w)) { c.env(k, v); } }
     if let Some(env) = payload["env"].as_object() { for (k, v) in env { if let Some(v) = v.as_str() { c.env(k, v); } } }
     let pe = |k: &str| payload["env"][k].as_str().unwrap_or("").to_string();
     let who: String = payload["account"].as_str().unwrap_or("").chars().filter(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || *ch == '-').collect();

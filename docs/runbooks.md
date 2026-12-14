@@ -127,7 +127,9 @@ The host's folder holds these files (`native/crates/pgm-ai-internal/src/host/fol
    `id` and `token` (the host's key, from Settings, My AI hosts), `user` (whose host it is), `nickname`, `providers`
    (each with `id`, `kind`, `models`, sharing and limits), `engines` (Unity's local engine addresses), `autoUpdate`,
    `update` (quiet and check minutes), `reconnect`, `security` (`engineGuard`, `allowInsecureHub`), `autoDetect`,
-   `unity`, `allowWork`, `pc.folder`, and `work` (`hubRepo`, `projectsRoot`, `claudeCommand`).
+   `unity`, `allowWork`, `pc.folder`, and `work` (`hubRepo`, `projectsRoot`, `claudeCommand`, `maxConcurrentSubagents`:
+   how many `Agent` subagents one Work run's Claude Code may have running at once, 5 unless it says otherwise, `0` for
+   Claude Code's own 20).
 4. Known refusals in `bridge/ai-node.js`: the host exits when `hub`, `id` or `token` is missing, and when `hub` is not
    https (other than 127.0.0.1 / localhost) unless `security.allowInsecureHub` is set.
 5. Is it paused? An `ai-host.off` file means the host stopped polling on purpose.

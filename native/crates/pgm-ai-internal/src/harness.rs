@@ -182,6 +182,33 @@ pub fn harness_for(kind: HarnessKind, prov: &Value, state_model: &str) -> Box<dy
 /// The environment variable that switches Claude Code's private auto-memory off (T-396).
 pub const CLAUDE_NO_AUTO_MEMORY: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
+/// Claude Code's own limit on Agent subagents running at once: 20 (its bundled default, read from the installed
+/// binary). A Work run fans out on its own (2026-12-12: one session spawned 17 of them, 886 API requests and no human
+/// input), so a run gets `work.maxConcurrentSubagents` (default 5) instead, until somebody answers the tool's refusal
+/// with a bigger number. Claude Code refuses the spawn past the cap and tells the model not to retry.
+pub const CLAUDE_MAX_SUBAGENTS: &str = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS";
+/// The cap a Work run gets when the config names none (5).
+pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: i64 = 5;
+
+/// The environment that caps a Claude Code run's subagent fan-out: `work.maxConcurrentSubagents` in the hub's or the
+/// host's config (a number, or a string of digits), 5 when it names none, and nothing at all when it says 0 (Claude
+/// Code's own default) or when the machine already sets the variable (a person's own setting wins).
+pub fn claude_subagent_env(work: &Value) -> Option<(String, String)> {
+    claude_subagent_env_if(work, std::env::var_os(CLAUDE_MAX_SUBAGENTS).is_some())
+}
+
+/// `claude_subagent_env` with the machine's own variable named, so a test can check both answers without touching the
+/// process environment every other test shares.
+fn claude_subagent_env_if(work: &Value, already_set: bool) -> Option<(String, String)> {
+    if already_set { return None; }
+    let n = match work.get("maxConcurrentSubagents") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(DEFAULT_MAX_CONCURRENT_SUBAGENTS),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(DEFAULT_MAX_CONCURRENT_SUBAGENTS),
+        _ => DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+    };
+    (n > 0).then(|| (CLAUDE_MAX_SUBAGENTS.to_string(), n.to_string()))
+}
+
 /// Claude Code: stream-json events already are the hub shape, passed through as they are.
 pub struct ClaudeHarness;
 
@@ -376,6 +403,21 @@ mod tests {
         assert_eq!(JcodeHarness::new(&json!({}), "").session_resume_args("x"), ["--resume", "x"]);
         assert_eq!(harness_for(HarnessKind::Jcode, &json!({}), "").kind(), HarnessKind::Jcode);
         assert_eq!(harness_for(HarnessKind::Claude, &json!({}), "").kind(), HarnessKind::Claude);
+    }
+
+    #[test]
+    fn the_subagent_cap_is_five_unless_the_config_says_otherwise() {
+        // a Work run gets 5 by default (Claude Code's own default is 20)
+        assert_eq!(claude_subagent_env(&json!({})), Some(("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS".to_string(), "5".to_string())));
+        assert_eq!(claude_subagent_env(&Value::Null), Some(("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS".to_string(), "5".to_string())));
+        // `work.maxConcurrentSubagents` moves it, as a number or a string
+        assert_eq!(claude_subagent_env(&json!({ "maxConcurrentSubagents": 3 })).unwrap().1, "3");
+        assert_eq!(claude_subagent_env(&json!({ "maxConcurrentSubagents": "7" })).unwrap().1, "7");
+        // 0, a negative number or nonsense keeps Claude Code's own default (no variable at all)
+        assert_eq!(claude_subagent_env(&json!({ "maxConcurrentSubagents": 0 })), None);
+        assert_eq!(claude_subagent_env(&json!({ "maxConcurrentSubagents": -2 })), None);
+        // a machine that set the variable itself keeps its own number
+        assert_eq!(claude_subagent_env_if(&json!({}), true), None);
     }
 
     #[test]

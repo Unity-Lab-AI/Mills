@@ -7,6 +7,28 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.99.0 — 2026-12-13
+
+MINOR: **A Work run's Claude fans out at most five subagents at once** (Sponge, 2026-12-13: "cap Agent subagents at
+5"). The subscription's tokens were not leaking by themselves: the runs were. One session on 2026-12-12 started 17
+`Agent` subagents with no human input (46 subagent transcripts, 886 API requests in 102 minutes) and another person's
+session sent prompts up to 963 k tokens, which is what took the 5-hour window from 55 % to 90 %. Claude Code allows 20
+subagents at once by default (read from the installed `claude` binary: `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` overrides
+its built-in 20); a Work run now starts with **5**, and past that Claude Code refuses the spawn with "Concurrent
+subagent limit reached … Do not retry".
+
+- **The cap is the same wherever Claude Code runs for Work:** the hub's own run (`work.rs`, the `ClaudeHarness`
+  environment), a native AI host (`host/work.rs`), and both JavaScript fallbacks (`bridge/server.js`,
+  `bridge/ai-node.js`). A Jcode PGM run is untouched (it has no `Agent` tool of that kind).
+- **Config:** `work.maxConcurrentSubagents` in the hub's `config.json` and in an AI host's `ai-node.json` (5 when
+  unset, `0` or a negative number keeps Claude Code's own 20). A machine that already exports
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` keeps its own number, and a run's payload environment still wins over all of it.
+- **Left as it was, on purpose:** runs still end on the same rule (12 quiet minutes, not someone walking away), and a
+  fan-out job can still be run on a Jcode PGM / OpenRouter provider by picking one in Work's AI dropdown (an option,
+  never the default).
+- **Check:** R915 drives a real Work run in both hubs and reads the cap back from the Claude process's environment
+  (`bridge/test/fake-claude.js` echoes `subcap=`), plus the unit test for the config reading in `harness.rs`.
+
 ## 5.98.0 — 2026-12-13
 
 MINOR: **The cache hit machinery is the Jcode PGM / OpenRouter side only; the Claude subscription is left alone**

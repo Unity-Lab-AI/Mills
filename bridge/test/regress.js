@@ -3376,6 +3376,17 @@ async function run() {
       /sysvolatile=false/.test(e181) && /syslaw=true/.test(e181) && /syslead=true/.test(e181),
       `echo "${(e181.match(/sysvolatile=[a-z]+ \| syslaw=[a-z]+/) || [''])[0]} ${(e181.match(/syslead=[a-z]+/) || ['syslead missing'])[0]}"`);
   } else skip('R181', 'the Work system prompt is cache-stable', 'the Rust hub\'s Work: --rust-hub runs it');
+  // The subagent cap (5.99.0): Claude Code's own limit on Agent subagents running at once is 20 (read from the installed
+  // binary), and a Work run fanned out on its own (2026-12-12: one session spawned 17 subagents, 886 API requests, no
+  // human input). Every Work run's Claude now starts with CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=5 (`work.maxConcurrentSubagents`
+  // moves it), so past five Claude Code refuses the spawn: in the hub that runs Claude here and on a host that runs it.
+  {
+    const r915 = await chat(A, 'subagent cap r915', { fresh: true });
+    const t915 = texts(r915.events);
+    check('R915', 'a Work run\'s Claude has at most 5 subagents running at once: the Claude process gets CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=5 (five, not Claude Code\'s own 20), so a fan-out stops at five instead of running away',
+      r915.status === 200 && /subcap=5(\s|\||$)/.test(t915),
+      `run ${r915.status} echo "${(t915.match(/subcap=\S*/) || ['subcap missing'])[0]}"`);
+  }
   // The token library in the hub (R185, 5.9.0): an answer outside Work (the /v1 API) goes through the usage ledger, the
   // provider's cached tokens normalised, and /api/usage shows them as `answers` with the cache hit ratio.
   if (RUST_HUB) {
