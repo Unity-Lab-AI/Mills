@@ -250,7 +250,8 @@ OpenRouter again.
 
 **Since 5.98.0 the cache hit machinery is the jcode / OpenRouter side only** (Sponge, 2026-12-13: it was running on the
 Claude subscription and eating Gee's windows): a Claude Code run (`work-claude`, `host-claude`, Unity's `claude-cli`)
-writes no `cache-ledger.jsonl` row and no `window-ledger.jsonl` reading, and the cache view (`/api/cache-stats`) leaves
+writes no `cache-ledger.jsonl` row (its `window-ledger.jsonl` readings stay: one line per change, no tokens, and the
+fit they feed runs only in the analysis view), and the cache view (`/api/cache-stats`) leaves
 the Claude rows it already holds out. An admin sees them for the one-off analysis with `claude=1` (the page's "Claude
 Code rows (analysis only)" tick), and config `cache.recordClaude: true` starts recording them again. The proxy's
 keep-warm never ran on a subscription login (`--keep-warm-subscription` is off by default), and the hub's own keep-warm

@@ -29,7 +29,8 @@ const CACHE_LEDGER_DAYS: u64 = 40;
 /// every host window from here); this copy then keeps what it saw in memory, on top of the file as it was at start.
 /// The cache ledger (T-400, `cache-ledger.jsonl`, the Rust hub's alone) is one line per answered request with its time,
 /// person, session, engine, model and usage: what the cache view over time (`/api/cache-stats`) is computed from. Since
-/// 5.98.0 it records the jcode / OpenRouter engines only (a Claude subscription run writes no row; see [`claude_engine`]).
+/// 5.98.0 it records the jcode / OpenRouter engines only in the cache ledger (a Claude subscription run writes no cache
+/// row; see [`claude_engine`]); the window ledger still takes every source's readings (T-448, R710).
 pub struct Usage { file: PathBuf, db: Mutex<Value>, context_window: u64, persist: bool, ledger: PathBuf, last_msg: Mutex<std::collections::HashMap<String, String>>, ledger_lock: Mutex<()>, last_window: Mutex<std::collections::HashMap<String, (u64, u64)>>, client: PathBuf, shape: PathBuf, record_claude: bool }
 
 /// Whether an engine is a Claude subscription path (Claude Code's `work-claude` / `host-claude`, Unity's `claude-cli`).
@@ -271,10 +272,10 @@ impl Usage {
     }
     /// T-400 (open question 2): a reading of a source's window (`five_hour` or `seven_day`, T-448) into
     /// `window-ledger.jsonl` when it changed, so how much each kind of token moves it can be fitted against the cache
-    /// ledger (`cachestats::window_weights_of`).
+    /// ledger (`cachestats::window_weights_of`). Recorded for every source, a Claude one included: one line per change,
+    /// no tokens spent, and the fit itself runs only in the analysis view (`?claude=1`). The cache ledger is what
+    /// stopped for a Claude run in 5.98.0; its window readings are the only way to weigh the cache later (R710).
     fn note_window_sample(&self, source: &str, window: &str, utilization: f64, resets_at: u64) {
-        // these readings exist to fit cached-read weights for the subscription's cache analysis: not kept unless asked
-        if !self.record_claude { return; }
         let source = if source.is_empty() { "hub" } else { source };
         {
             let mut last = self.last_window.lock().unwrap_or_else(|e| e.into_inner());
@@ -380,8 +381,8 @@ pub fn cache_stats(u: &Usage, me: &str, admin: bool, team: bool, by: &str, days:
     let all = cachestats::stats(&rows.iter().collect::<Vec<_>>(), &o);
     let groups: Vec<Value> = cachestats::group(&rows, key, &o).into_iter().take(100).map(|(k, s)| json!({ "key": k, "stats": s })).collect();
     // open question 2 (team view only: every account's tokens): how much a cached read moves a subscription window
-    // against a paid token, once 20 intervals of readings carry tokens (null until then). The analysis view only: it
-    // needs the Claude rows and window readings the cache view leaves out since 5.98.0.
+    // against a paid token, once 20 intervals of readings carry tokens (null until then). The analysis view only: the
+    // fit needs the Claude cache rows the view leaves out since 5.98.0 (the window readings themselves are kept).
     let windows = if team && include_claude { let since = now_ms().saturating_sub(days * 86_400_000); window_weights_json(&rows, &u.window_samples(since), 20) } else { Value::Null };
     let client = client_summary(&u.client_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
     let shaping = shape_summary(&u.shape_rows(now_ms().saturating_sub(days * 86_400_000), if team { None } else { Some(me) }));
@@ -722,15 +723,13 @@ mod tests {
         u.note_turn(row("work-jcode"), "j1");
         assert_eq!(u.cache_rows(0, None).len(), 1, "a jcode run is written");
         u.note_windows("h:gee/claude", &json!({ "five_hour": { "utilization": 0.5, "resetsAt": now + 3_600_000, "status": "allowed" } }));
-        assert!(u.window_samples(0).is_empty(), "no Claude window reading either");
-        // the analysis switch brings both back, for the data Sponge asked us to look at
+        assert_eq!(u.window_samples(0).len(), 1, "a window reading is still kept for a Claude source: it is what the fit needs (T-448, R710), and it costs no tokens");
+        // the analysis switch brings the cache rows back, for the data Sponge asked us to look at
         let root2 = std::env::temp_dir().join(format!("vr-usage-claude-on-{}", std::process::id())); let _ = std::fs::remove_dir_all(&root2); std::fs::create_dir_all(&root2).unwrap();
         let on = pgm_core_internal::config::Config { raw: [("cache".to_string(), json!({ "recordClaude": true }))].into_iter().collect(), port: 0 };
         let v = Usage::new(&root2, &on, true);
         v.note_turn(row("work-claude"), "c1");
-        v.note_windows("h:gee/claude", &json!({ "five_hour": { "utilization": 0.5, "resetsAt": now + 3_600_000, "status": "allowed" } }));
         assert_eq!(v.cache_rows(0, None).len(), 1, "cache.recordClaude: the analysis rows are written again");
-        assert_eq!(v.window_samples(0).len(), 1);
         let _ = std::fs::remove_dir_all(&root); let _ = std::fs::remove_dir_all(&root2);
     }
 

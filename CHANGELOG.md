@@ -51,10 +51,11 @@ the `keep-warm` columns in the team view are a simulation, not pings. The OpenRo
 hits, no pings); the review also found the hub's cache proxy had been idle since it was installed (its ledger held only
 today's run).
 
-- **A Claude Code run writes no cache row** (`usage.rs`): `note_turn` and `note_window_sample` skip an engine that is a
-  Claude subscription path (`work-claude`, `host-claude`, Unity's `claude-cli`), and the one-time backfill from the Work
-  journals skips them too. The rows already in the file stay (the analysis above), and config
-  `cache.recordClaude: true` records them again if a measurement is ever wanted.
+- **A Claude Code run writes no cache row** (`usage.rs`): `note_turn` skips an engine that is a Claude subscription path
+  (`work-claude`, `host-claude`, Unity's `claude-cli`), and the one-time backfill from the Work journals skips them too.
+  The rows already in the file stay (the analysis above), and config `cache.recordClaude: true` records them again if a
+  measurement is ever wanted. (5.99.0 kept the `window-ledger.jsonl` readings for every source: one line per change, no
+  tokens, and the fit they feed runs only in the analysis view. R710 needs them.)
 - **The cache view (`/api/cache-stats`) is jcode / OpenRouter only**: the Claude rows are filtered out of the person's
   and the team's view, so the team view no longer runs keep-warm simulations over the whole team's Claude traffic. An
   admin adds `?claude=1` (the page's "Claude Code rows (analysis only)" tick) to see the historical Claude rows and the
