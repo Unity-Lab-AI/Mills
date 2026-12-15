@@ -29,7 +29,9 @@ MINOR: **an interject reaches the run that is working, and the hub records a cha
   the caller's). The board (`Actor::labelled`, used by `board_tool`), the team notes (`notes.rs` `tool`), the rules
   (`rules_tool` overrides `Who::actor`), the team chat (`chat.rs` `team_tool`) and the docs wiki (`docs.rs` `author`)
   write it as the `by` of what they record. A Claude-family run says what it always said, and a caller that sends no
-  label keeps the old default, so every record already saved reads as it did.
+  label keeps the old default, so every record already saved reads as it did. The Work prompt no longer tells a run it
+  acts as `<person> · Claude` (a DeepSeek run would repeat that into its own records): it says the hub signs what it
+  writes as `<person> · <the AI you run>`, in the Rust hub and in the JavaScript fallback hub alike.
 
 ## 5.101.4 — 2026-12-15
 
