@@ -117,7 +117,10 @@ struct Share { conv: String, since: String, n: u64, log: Vec<Value>, live: Value
 /// A question the AI asked (T-245): waits in `Work::asks` for its person, the timeout, or the end of the run.
 struct Ask { user: String, key: String, sid: String, title: String, qs: Vec<Value>, at: u64, timeout_ms: u64, deadline: u64, result: Option<Value>, notify: Arc<Notify> }
 /// A plan the planner AI drafted (T-279): waits in `Work::plans` for its person to approve, change or reject it.
-struct PlanDraft { user: String, key: String, sid: String, draft: Value, at: u64, result: Option<Value>, writing: bool, notify: Arc<Notify> }
+struct PlanDraft { user: String, key: String, sid: String, draft: Value, at: u64, result: Option<Value>, writing: bool, notify: Arc<Notify>,
+    /// The name its run records changes under (T-511: "<person> · Claude", "<person> · DeepSeek"): what the write on
+    /// approval is recorded as, so a plan made by a DeepSeek run never says Claude.
+    label: String }
 #[derive(Clone, Default)]
 struct Fresh { text: String, at: u64, busy: bool }
 
@@ -1054,7 +1057,7 @@ impl Work {
             let mut m = self.plans.lock().unwrap_or_else(|e| e.into_inner());
             m.retain(|_, x| now.saturating_sub(x.at) < 2 * 86_400_000);
             if m.values().any(|x| x.key == sx.key && x.result.is_none()) { return err("A draft of yours is still waiting for its answer in this session; wait for it (or for the change request) before drafting again.".into()); }
-            m.insert(id.clone(), PlanDraft { user: a.username.clone(), key: sx.key.clone(), sid: sx.sid.clone(), draft: draft.clone(), at: now, result: None, writing: false, notify: Arc::new(Notify::new()) });
+            m.insert(id.clone(), PlanDraft { user: a.username.clone(), key: sx.key.clone(), sid: sx.sid.clone(), draft: draft.clone(), at: now, result: None, writing: false, notify: Arc::new(Notify::new()), label: s(args, "_label") });
         }
         let shown = Self::page_draft(&draft);
         { let (sid, shown2) = (sx.sid.clone(), shown.clone()); Self::plan_record(a, &id, |r| { *r = json!({ "session": sid, "at": now, "state": "open", "draft": shown2 }); }); }
@@ -1113,7 +1116,8 @@ impl Work {
         };
         // approved: claim the write (one answer wins), write in the order of rule 12, hand the task ids back to the AI and the page
         { let mut m = self.plans.lock().unwrap_or_else(|e| e.into_inner()); match m.get_mut(&id) { Some(x) if x.result.is_none() && !x.writing => x.writing = true, _ => return (409, json!({ "error": "That draft was answered already." })) } }
-        let out = plan::approve(&plan::HubPlan::new(hub, &a.username), &draft, &picked, with_changes, &comment, &plan::day());
+        let label = self.plans.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|x| x.label.clone()).unwrap_or_default();
+        let out = plan::approve(&plan::HubPlan::new(hub, &a.username, &label), &draft, &picked, with_changes, &comment, &plan::day());
         let created: Vec<String> = out["created"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         self.plan_settle(a, &id, json!({ "ok": true, "result": out.clone() }), "approved", &created, &comment);
         (200, out)

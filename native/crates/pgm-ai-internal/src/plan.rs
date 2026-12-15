@@ -18,12 +18,23 @@ pub use pgm_plan_internal::draft::{normalize, plans_path, slug, MAX_CHANGES, MAX
 pub use pgm_plan_internal::flow::{approve, change_result, reject_result, Decision};
 pub use pgm_plan_internal::REFUSAL;
 
-/// The hub's stores for one person, as the library's [`PlanHub`]: every write is theirs as "<person> · Claude" (the
-/// board store's agent actor), the notes are saved as that name, the summary is posted as that person's agent.
-pub struct HubPlan<'a> { hub: &'a dyn AiHub, user: String, who: String }
+/// The hub's stores for one person, as the library's [`PlanHub`]: every write is recorded under the run's own label
+/// (T-511: "<person> · Claude", "<person> · DeepSeek"; `_label` from the tool call, else the board store's agent actor),
+/// the notes are saved as that name, the summary is posted as that person's agent.
+pub struct HubPlan<'a> { hub: &'a dyn AiHub, user: String, who: String, label: String }
 
 impl<'a> HubPlan<'a> {
-    pub fn new(hub: &'a dyn AiHub, user: &str) -> Self { HubPlan { hub, user: user.to_string(), who: hub.name_of(user) } }
+    /// `label`: the run's own name from its tool call (`args["_label"]`); "" falls back to "<person> · Claude".
+    pub fn new(hub: &'a dyn AiHub, user: &str, label: &str) -> Self {
+        let who = hub.name_of(user);
+        let label = if label.trim().is_empty() { format!("{who} · Claude") } else { label.trim().to_string() };
+        HubPlan { hub, user: user.to_string(), who, label }
+    }
+    /// The arguments of a board or notes tool with this run's label in them, so the store records it (T-511).
+    fn with_label(&self, mut args: Value) -> Value {
+        if let Some(m) = args.as_object_mut() { m.remove("_label"); m.insert("_label".into(), Value::String(self.label.clone())); }
+        args
+    }
 }
 
 fn err_of(r: &Value) -> String {
@@ -32,13 +43,13 @@ fn err_of(r: &Value) -> String {
 }
 
 impl PlanHub for HubPlan<'_> {
-    fn board(&self, op: &str, args: &Value) -> Value { self.hub.board_tool(op, &self.user, args) }
+    fn board(&self, op: &str, args: &Value) -> Value { self.hub.board_tool(op, &self.user, &self.with_label(args.clone())) }
     fn note_read(&self, path: &str) -> Option<String> {
-        let r = self.hub.notes_tool("notes_read", &json!({ "path": path }), &self.who);
+        let r = self.hub.notes_tool("notes_read", &self.with_label(json!({ "path": path })), &self.who);
         if r["ok"] == json!(true) { r["result"]["text"].as_str().map(String::from) } else { None }
     }
     fn note_write(&self, path: &str, text: &str) -> Result<(), String> {
-        let r = self.hub.notes_tool("notes_write", &json!({ "path": path, "text": text }), &self.who);
+        let r = self.hub.notes_tool("notes_write", &self.with_label(json!({ "path": path, "text": text })), &self.who);
         if r["ok"] == json!(true) { Ok(()) } else { Err(err_of(&r)) }
     }
     fn say(&self, text: &str) -> Result<(), String> {
@@ -48,6 +59,7 @@ impl PlanHub for HubPlan<'_> {
     }
     fn name_of(&self, user: &str) -> String { self.hub.name_of(user) }
     fn who(&self) -> String { self.who.clone() }
+    fn label(&self) -> String { self.label.clone() }
     fn known_user(&self, user: &str) -> bool { self.hub.account(user).is_some() }
     fn written_by(&self) -> &str { " by the hub" }
 }
@@ -55,7 +67,8 @@ impl PlanHub for HubPlan<'_> {
 /// Today as `YYYY-MM-DD` (the notes' headings).
 pub fn day() -> String { pgm_core_internal::time::iso_now().chars().take(10).collect() }
 
-/// Writes the approved part of a draft as "<person> · Claude" (see [`pgm_plan_internal::write::write_plan`]).
-pub fn write_plan(hub: &dyn AiHub, a: &Account, draft: &Value, approve: &[usize], with_changes: bool) -> Value {
-    pgm_plan_internal::write::write_plan(&HubPlan::new(hub, &a.username), draft, approve, with_changes, &day())
+/// Writes the approved part of a draft under the label `label` (the run's own name, T-511; "" = "<person> · Claude"),
+/// see [`pgm_plan_internal::write::write_plan`].
+pub fn write_plan(hub: &dyn AiHub, a: &Account, draft: &Value, approve: &[usize], with_changes: bool, label: &str) -> Value {
+    pgm_plan_internal::write::write_plan(&HubPlan::new(hub, &a.username, label), draft, approve, with_changes, &day())
 }

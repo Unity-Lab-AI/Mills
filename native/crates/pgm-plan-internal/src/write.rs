@@ -21,8 +21,11 @@ pub trait PlanHub {
     fn say(&self, text: &str) -> Result<(), String>;
     /// The name shown for a username.
     fn name_of(&self, user: &str) -> String;
-    /// The person writing, as shown ("<who> · Claude" is the actor of every write): the hub gives the display name.
+    /// The person writing, as shown: the hub gives the display name.
     fn who(&self) -> String;
+    /// The name every write is recorded under, as the run is ("<person> · Claude", "<person> · DeepSeek": T-511). The hub
+    /// answers its run's own label; a host that knows only the name keeps the old one.
+    fn label(&self) -> String { format!("{} · Claude", self.who()) }
     /// Is `user` an account of this hub? An owner who is not one is written unassigned (the board refuses a stranger).
     fn known_user(&self, user: &str) -> bool;
     /// How the notes say who wrote the plan: the hub says " by the hub", a client of a hub says nothing.
@@ -78,6 +81,7 @@ type Row = (String, String, String, i64, String, String); // id, title, owner, p
 /// `with_changes`. `day` is today as `YYYY-MM-DD`. The result lists what was written (`created` task ids first).
 pub fn write_plan(hub: &dyn PlanHub, draft: &Value, approve: &[usize], with_changes: bool, day: &str) -> Value {
     let who = hub.who();
+    let label = hub.label(); // T-511: the note says which AI it was, not "· Claude" for every one
     let mut errors: Vec<Value> = vec![];
     let parents = draft["parents"].as_array().cloned().unwrap_or_default();
     // 1. the source note: word for word; appended with the date when the note exists
@@ -87,7 +91,7 @@ pub fn write_plan(hub: &dyn PlanHub, draft: &Value, approve: &[usize], with_chan
     if !src_path.is_empty() && !src_text.trim().is_empty() {
         let text = match hub.note_read(&src_path) {
             Some(old) if !old.trim().is_empty() => format!("{}\n\n---\n\n## {day} · {}\n\n{src_text}\n", old.trim_end(), s(draft, "title")),
-            _ => format!("# {}: the original wording\n\nSaved word for word on {day} by {who} · Claude, before the plan was written.\n\n{src_text}\n", s(draft, "title")),
+            _ => format!("# {}: the original wording\n\nSaved word for word on {day} by {label}, before the plan was written.\n\n{src_text}\n", s(draft, "title")),
         };
         match hub.note_write(&src_path, &text) {
             Ok(()) => source_written = src_path.clone(),
