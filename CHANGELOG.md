@@ -17,6 +17,12 @@ model picked) came out as `Tadmin · Other`, a word we made up, and R99 (board) 
 the code does (the record is `<person> · <the AI its run is>`, an agent's write, with the agent's claim key), so they
 hold for a Claude run and for any other. The release-build smoke tier is 43/0 again (it was 41/2).
 
+The same five chat-agent checks (R36, R37, R38, R47, R90) failed twice more, and not for a product reason: Unity's answer
+goes through the assistant, whose own budget for one model call is 60 s, while the checks gave up after 30 s (the
+greeting) and 15 s (the rest), so a suite beside a release build made the answer slow rather than missing. The wait is
+now 90 s, the reason is written at `waitAgent`, and R38/R36 print how long the answer took, so a slow machine is visible
+and a hub that does not answer still fails.
+
 ## 5.102.0 — 2026-12-15
 
 MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**

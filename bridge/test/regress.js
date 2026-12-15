@@ -2891,16 +2891,21 @@ async function run() {
     for (const m of (await call('/api/room/messages?since=' + after, tok)).data.messages || []) if (m.from === 'claude') out.push({ seq: m.seq, text: await roomRead(priv, m) });
     return out;
   };
-  waitAgent = async (tok, priv, after, test, ms = 15000) => {
-    for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) return hit; await sleep(400); }
+  // Unity's answer goes through the assistant, whose own budget for one model call is 60 s (bridge/assistant.js, the
+  // Ollama fetch's timeout): the wait here is longer than that, so a busy machine (a build beside the suite) makes the
+  // answer slow, not missing, while a hub that really does not answer still fails. It says how long it waited either way.
+  waitAgent = async (tok, priv, after, test, ms = 90000) => {
+    const t0 = Date.now();
+    for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) { hit.ms = Date.now() - t0; return hit; } await sleep(400); }
     return null;
   };
   privA = pairs['t-admin'].priv;
   ownerOf.set(privA, 't-admin'); ownerOf.set(restored, 't-user');
   const agentMember = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35a', 'room agent listed in members (agent: true, public key)', !!(agentMember && agentMember.agent && agentMember.pub && agentMember.pub.x));
-  const greet = await waitAgent(U, restored, 0, (t) => /just signed in/.test(t), 30000);
-  check('R38', 'sign-in greeting from the agent (Unity) that the person decrypts', !!greet && !!agentMember && agentMember.display === 'Unity');
+  const greet = await waitAgent(U, restored, 0, (t) => /just signed in/.test(t));
+  check('R38', 'greeting from the agent (Unity) that the person decrypts once they sign in', !!greet && !!agentMember && agentMember.display === 'Unity',
+    greet ? `answer after ${greet.ms} ms` : 'no answer in 90 s (the assistant allows 60 s for one model call)');
   await sleep(2500); // let any queued greeting run finish
   const seq0 = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
   await roomSend(U, restored, 'just chatting, nobody named');
@@ -2914,7 +2919,8 @@ async function run() {
   const ansA = ans && (await agentMsgs(A, privA, seq0)).find((x) => x.seq === ans.seq);
   await roomSend(A, privA, '@Unity ping-unity');
   const viaUnity = await waitAgent(A, privA, seq0, (t) => t.includes('ping-unity'));
-  check('R36', 'unnamed message → no reply; @claude → no reply; @unity → one reply every member decrypts (any capitalisation)', quiet && quiet2 && !!ans && !!(ansA && ansA.text) && !!viaUnity);
+  check('R36', 'unnamed message → no reply; @claude → no reply; @unity → one reply every member decrypts (any capitalisation)', quiet && quiet2 && !!ans && !!(ansA && ansA.text) && !!viaUnity,
+    `quiet ${quiet}/${quiet2}, answer ${ans ? ans.ms + ' ms' : 'none in 90 s'}, other member read ${!!(ansA && ansA.text)}, @Unity ${!!viaUnity}`);
   await sleep(1500);
   const pidR = (await call('/api/status')).data.pid;
   await roomSend(U, restored, '@unity SLOW ping-r37');
