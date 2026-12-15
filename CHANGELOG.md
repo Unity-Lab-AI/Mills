@@ -12,7 +12,7 @@ logged here in the same commit, newest first (hub law 15).
 MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**
 (T-492, T-511).
 
-- **The interject delivery is wired (T-492).** `/api/work/queue` hands the entries queued "at the next pause" to the
+- **The interject delivery is wired, and it is on where the binary can take it (T-492).** `/api/work/queue` hands the entries queued "at the next pause" to the
   session's run as it saves them: `Work::interject` writes one line each down that run's open stdin (opened by
   `work.interject`), the run's own record keeps what it wrote so a page that saves its whole queue again never writes
   the same entry twice, the hub tells the page it took them (`interject_taken`) and drops them from the saved queue. An
@@ -20,9 +20,15 @@ MINOR: **an interject reaches the run that is working, and the hub records a cha
   queued "after" is untouched. At the run's first `result` the stdin still closes, so one process per message ends as
   it always did.
   `bridge/test/fake-claude.js` now reads streamed input as well: it answers the first line as it always answered a
-  message and answers a later one at once, the way a real run reads it at its next pause. Check **R918** (the Rust hub's,
-  block `interject`): a busy run takes the entry, answers it inside the same run, the page is told once, the queue is
-  empty, the run still ends by itself, and the hub writes nothing twice when the same queue is saved again.
+  message and answers a later one at once, the way a real run reads it at its next pause, and it answers `--help` the way
+  the real `claude` does (it lists `--input-format stream-json`). Check **R918** (the Rust hub's, block `interject`): a
+  busy run takes the entry, answers it inside the same run, the page is told once, the queue is empty, the run still ends
+  by itself, and the hub writes nothing twice when the same queue is saved again.
+- **On by default, only where it is proven.** `work.interject` now defaults to on, but a run is started with streamed
+  input only after the hub has asked the command it runs whether it takes `--input-format stream-json`
+  (`harness.rs` `stream_json_supported`: `<claudeCommand> <claudeArgs…> --help`, asked once per command and remembered).
+  A `claude` that does not list it, a command that fails, or a harness of another kind is never streamed and runs exactly
+  as it did (one process per message, plain text on stdin); `work.interject: false` switches it off for a hub.
 - **A change is recorded under the run's own name (T-511).** `identity.rs` `Identity::actor_label` makes it ("Sponge ·
   Claude", "Sponge · DeepSeek", an unknown family says its own model rather than a word we made up); the run keeps it
   from the model it really runs, and `work.rs` `tool_inner` puts it in every tool call as `_label` (the hub's own, never
@@ -43,7 +49,7 @@ MINOR: **an interject reaches the run that is working, and the hub records a cha
 
 MINOR (opt-in): **an interject can reach a run that is still working** (T-492). A hub whose config says `work.interject: true` starts a Claude run with `--input-format stream-json` and keeps its stdin: an entry queued as "at the next pause" is written down it as the one line the installed binary reads (`{"type":"user","message":{"role":"user","content":…},"priority":"next","parent_tool_use_id":null}`), which Claude Code holds until the tool calls in flight finish and then answers with the rest of the turn, never mid-tool and never aborting the run. The hub takes the entry out of the run's queue and tells the page (`interject_taken`), which drops it instead of sending it again; at the run's first `result` the stdin closes, so the process ends exactly as it always did. `harness.rs` `claude_input_line`, `interject_enabled` and `RunContext.stream_input`, `work.rs` `Work::interject` / `close_stdin`, and unit tests for the line and the flag.
 
-The default is **off**, which is what every hub that has not asked for it runs: one process per message, plain text on stdin, unchanged. Still to come before it can be made the default: a `bridge/test/fake-claude.js` that reads streamed input (it now reads stdin to its end, so a streamed run would wait for it), and a check that an interject lands in the same run and that the run still ends.
+The default was **off** at this version: one process per message, plain text on stdin, unchanged. 5.102.0 turned it on where the binary proves it takes streamed input, and added the fake that reads it and the check that an interject lands in the same run and the run still ends.
 
 ## 5.101.3 — 2026-12-15
 

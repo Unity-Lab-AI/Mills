@@ -213,15 +213,36 @@ fn claude_subagent_env_if(work: &Value, already_set: bool) -> Option<(String, St
 }
 
 /// Whether a Claude run keeps its stdin open so a message can reach it mid-run (T-492): `work.interject`, as a boolean,
-/// 1/0, or a word ("on", "true", "yes"). Off unless the config asks for it, so every hub that has not asked keeps the
-/// run it always had (one process per message, plain text on stdin, the process ending at its result).
+/// 1/0, or a word ("on", "true", "yes"). On unless the config says no, because [`stream_json_supported`] has already
+/// proved the installed binary takes `--input-format stream-json`; a hub whose binary does not is never streamed, so an
+/// older `claude` keeps the run it always had (one process per message, plain text on stdin, ending at its result).
 pub fn interject_enabled(work: &Value) -> bool {
     match work.get("interject") {
         Some(Value::Bool(b)) => *b,
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
         Some(Value::String(x)) => matches!(x.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"),
-        _ => false,
+        _ => true,
     }
+}
+
+/// Does the command a run is started with accept `--input-format stream-json` (T-492)? Asked once per command (and its
+/// arguments), by running `<command> <args…> --help` and looking for the flag, because a hub that cannot stand the
+/// answer has a run that never starts. The installed `claude` lists it; a harness that prints no such help, or a command
+/// that fails, answers no, and the hub runs that harness exactly as before (plain text on stdin, one process per message).
+pub fn stream_json_supported(command: &str, args: &[String]) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static ASKED: OnceLock<Mutex<std::collections::HashMap<String, bool>>> = OnceLock::new();
+    let key = std::iter::once(command).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join("\u{1f}");
+    let asked = ASKED.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(v) = asked.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return *v; }
+    let mut cmd = std::process::Command::new(command);
+    cmd.args(args).arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let ok = match cmd.output() {
+        Ok(o) => { let all = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)); all.contains("--input-format") && all.contains("stream-json") }
+        Err(_) => false,
+    };
+    asked.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ok);
+    ok
 }
 
 /// One user message as a line of Claude Code's streamed input (T-492): with `--input-format stream-json` stdin is
@@ -519,6 +540,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_asks_a_command_whether_it_takes_streamed_input_before_it_streams_a_run() {
+        // T-492: `<command> <args…> --help`, once per command. A binary whose help does not list the flag is never streamed
+        // (a run that failed to start would be worse than an entry that waits for the reply): this test binary's own help.
+        let me = std::env::current_exe().expect("the test binary").to_string_lossy().to_string();
+        assert!(!stream_json_supported(&me, &[]), "a command whose help lists no --input-format is not streamed");
+        #[cfg(unix)]
+        {
+            let says = |out: &str| vec!["-c".to_string(), format!("echo '{out}'")];
+            assert!(stream_json_supported("sh", &says("  --input-format <format>  text or stream-json")), "a help that lists it is");
+            assert!(!stream_json_supported("sh", &says("  --output-format <format>  text or stream-json")), "both words, not just one");
+            assert!(!stream_json_supported("/nonexistent/vr-claude", &[]), "a command that does not run answers no");
+        }
+    }
+
+    #[test]
     fn an_interject_is_one_stream_json_line_and_the_flag_changes_stdin() {
         // T-492: the line the installed claude reads with --input-format stream-json (read from its SDKUserMessage)
         assert_eq!(claude_input_line("hi"), "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"priority\":\"next\",\"parent_tool_use_id\":null}\n");
@@ -530,7 +566,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("pgm-harness-s-{}", pgm_core_internal::crypto::random_hex(4)));
         let mk = |stream: bool| RunContext { prov: Box::leak(Box::new(prov.clone())), input: "hello", resume: None, model: "m", state_model: "m", acct_dir: Box::leak(Box::new(tmp.clone())), cwd: Path::new("/wt"),
             system_prompt: "SP", mcp_json: Box::leak(Box::new(mcp.clone())), mcp_config: Path::new("/p/.mcp.json"), permission_mode: "default", allowed_tools: Box::leak(Box::new(tools.clone())), add_dirs: Box::leak(Box::new(dirs.clone())), claude_command: "claude", claude_args: Box::leak(Box::new(cargs.clone())), stream_input: stream };
-        assert!(!interject_enabled(&json!({})));
+        assert!(interject_enabled(&json!({})), "on unless the config says no: the binary was proved first");
         assert!(interject_enabled(&json!({ "interject": true })));
         assert!(interject_enabled(&json!({ "interject": 1 })) && interject_enabled(&json!({ "interject": "on" })) && interject_enabled(&json!({ "interject": "YES" })));
         assert!(!interject_enabled(&json!({ "interject": 0 })) && !interject_enabled(&json!({ "interject": "off" })) && !interject_enabled(&json!({ "interject": false })));

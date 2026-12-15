@@ -333,9 +333,16 @@ impl Work {
             None => if person.is_empty() { "Claude".to_string() } else { format!("{person} · Claude") },
         }
     }
-    /// Can this hub hand an entry queued "at the next pause" to a run that is working (T-492)? `work.interject`: the
-    /// page asks before it promises it, and the JavaScript hub (which never can) answers false.
-    pub fn can_interject(&self) -> bool { crate::harness::interject_enabled(&self.cfg.get("work").cloned().unwrap_or(Value::Null)) }
+    /// Can this hub hand an entry queued "at the next pause" to a run that is working (T-492)? `work.interject` and a
+    /// binary that takes `--input-format stream-json`: the page asks before it promises it, and the JavaScript hub (which
+    /// never can) answers false. A Jcode run has the harness's own queue, so an entry goes when its turn ends there.
+    pub fn can_interject(&self) -> bool {
+        let work = self.cfg.get("work").cloned().unwrap_or(Value::Null);
+        if !crate::harness::interject_enabled(&work) { return false; }
+        let cmd = self.cfg.get("claudeCommand").and_then(Value::as_str).unwrap_or("claude").to_string();
+        let args: Vec<String> = self.cfg.get("claudeArgs").and_then(Value::as_array).map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        crate::harness::stream_json_supported(&cmd, &args)
+    }
     pub fn busy_key(&self, key: &str) -> bool { self.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key) }
     /// The run key of a run of theirs that waits for something from their browser: the primary session's first.
     fn run_key_of(&self, u: &str) -> Option<String> { let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner()); if runs.contains_key(u) { return Some(u.to_string()); } let p = format!("{u}#"); runs.keys().find(|k| k.starts_with(&p)).cloned() }
@@ -1369,7 +1376,10 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     if planner { claude_args.extend(["--disallowedTools".to_string(), PLANNER_DENIED.to_string()]); } // deny beats allow and any permission mode
     let state_model = fb_pair.clone().unwrap_or_else(|| s(&st, "model"));
     let spec = hx.command(&crate::harness::RunContext { prov: &hprov, input: &input, resume: if resume { Some(sid.as_str()) } else { None }, model: &model, state_model: &state_model, acct_dir: &a.dir, cwd: &wd.dir,
-        system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args, stream_input: crate::harness::interject_enabled(&hub.cfg().get("work").cloned().unwrap_or(Value::Null)) });
+        system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args, stream_input: crate::harness::interject_enabled(&hub.cfg().get("work").cloned().unwrap_or(Value::Null))
+            // T-492: and only once the binary that runs it has proved it takes `--input-format stream-json` (asked once,
+            // here): a hub whose `claude` does not is never streamed and runs exactly as it did
+            && crate::harness::stream_json_supported(&claude_command, &claude_args) });
     // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; `work.maxConcurrentSubagents`
     // moves it; a run's payload env or the machine's own variable wins over this)
     let mut spec = spec;

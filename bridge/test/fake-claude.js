@@ -28,6 +28,9 @@ let input = '';
 // open, so this fake answers the FIRST line as it has always answered a message, answers any later line (an interject) at
 // once, the way a real run reads it at its next pause, and does not wait for the end of input before it starts.
 const STREAM = opt('--input-format') === 'stream-json';
+// T-492: the hub asks a binary whether it takes streamed input by running it with --help (it does that once per command,
+// before it starts a run that way). The real claude lists the flag; this fake must answer the same, or no run here streams.
+if (argv.includes('--help')) { console.log('Usage: claude [options]\n  --input-format <format>   text (default) or stream-json\n  --output-format <format>  text (default) or stream-json'); process.exit(0); }
 const contentOf = (line) => { try { const v = JSON.parse(line), m = v.message || {}; return typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map((b) => b.text || '').join('') : line); } catch { return line; } };
 let started = false;
 const extra = [];
