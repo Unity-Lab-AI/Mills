@@ -7,6 +7,15 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.2 — 2026-12-15
+
+PATCH: **R678 no longer calls a container left behind while podman is still removing it.** The nightly's Rust mode failed
+on it once (557/1) with the delete answered 200, the workspace gone and the address 404, but `podman ps` still listing
+the container: the check listed the containers the instant the delete answered, and the daemon can take a moment to
+remove one on a busy machine (it was gone at once when the suite ran alone). It now waits up to 10 s for the container to
+go and prints how long it took. The product's delete already stops the container before it answers; the wait only covers
+the removal after that stop.
+
 ## 5.102.1 — 2026-12-15
 
 PATCH: **a run the hub cannot place is recorded as "<person> · AI", never a family it is not** (T-511). The nightly on
@@ -23,10 +32,6 @@ greeting) and 15 s (the rest), so a suite beside a release build made the answer
 now 90 s, the reason is written at `waitAgent`, and R38/R36 print how long the answer took, so a slow machine is visible
 and a hub that does not answer still fails.
 
-One more check was racy for the same reason: R678 (a server connector's container) listed the containers the instant the
-delete answered, and `podman ps` can still show a container the daemon is removing, so a busy machine failed it (it was
-gone at once when the suite ran alone). It now waits up to 10 s for the container to go and prints how long it took
-("gone true/0 ms" when the machine is idle).
 
 ## 5.102.0 — 2026-12-15
 
