@@ -7,6 +7,17 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.3 — 2026-12-15
+
+PATCH: **a plan is written under the name of the run that drafted it** (T-511, the last place that said Claude for every
+model). The source note said always `Saved word for word on <day> by <person> · Claude`, and the tasks the hub writes on
+approval were created as `<person> · Claude`, even when the planner ran on another family. `pgm-plan-internal`'s
+`PlanHub` now has a `label()` (default `"<who> · Claude"`, so a hub that knows only the name is unchanged), the write uses
+it for the note and the hub's board actor, and the hub keeps the drafting run's label on its draft (`PlanDraft::label`)
+from the tool call's `_label` and hands it to `HubPlan` when the person approves. `HubPlan` also puts `_label` in the
+board and notes calls the plan makes, so a DeepSeek planner's plan, its original-wording note and its tasks all say
+DeepSeek.
+
 ## 5.102.2 — 2026-12-15
 
 PATCH: **R678 no longer calls a container left behind while podman is still removing it.** The nightly's Rust mode failed
