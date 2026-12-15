@@ -348,10 +348,10 @@ fn end(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, run: &str, _pid: &str, _after
 /// `message` makes the message from the run's own secret (its MCP servers). Some((run, its stream)) ; None = the session runs
 /// something else.
 #[allow(clippy::too_many_arguments)]
-fn begin(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, sv: &Srv, prov: &str, pid: &str, after: u64, wd: (String, String, String), message: Option<&dyn Fn(&str) -> Value>, started_by: &str, banner: Vec<String>) -> Option<(String, mpsc::UnboundedReceiver<Result<Bytes, String>>)> {
+fn begin(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, sv: &Srv, prov: &str, model: &str, pid: &str, after: u64, wd: (String, String, String), message: Option<&dyn Fn(&str) -> Value>, started_by: &str, banner: Vec<String>) -> Option<(String, mpsc::UnboundedReceiver<Result<Bytes, String>>)> {
     let w = hub.work();
     for _ in 0..20 {
-        let (run, rx, new, secret) = w.pgm_begin(a, sx, prov, &wd.1, &wd.2, &wd.0, pid, started_by)?;
+        let (run, rx, new, secret) = w.pgm_begin(a, sx, prov, model, &wd.1, &wd.2, &wd.0, pid, started_by)?;
         let message = message.map(|f| f(&secret));
         w.emit_key(&sx.key, json!({ "type": "bridge_run", "id": run, "session": sx.sid }));
         if new {
@@ -403,7 +403,7 @@ pub async fn chat(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, prov: &Value, stat
     // extraHeader, so a merge or push works the same way on either harness); the server applies what it allows
     let env: Map<String, Value> = w.work_env(&a.username).into_iter().map(|(k, v)| (k, Value::String(v))).collect();
     let mk = |secret: &str| { let (mcp, prompt) = w.pgm_extras(a, sx, wd, secret, &rules); json!({ "text": text, "target": target, "pair": pair, "mcp": mcp, "systemPrompt": prompt, "env": env }) };
-    match begin(hub, a, sx, &sv, &s(prov, "id"), &pid, after, (dir, project, wd.branch.clone()), Some(&mk), started_by, banner) {
+    match begin(hub, a, sx, &sv, &s(prov, "id"), state_model, &pid, after, (dir, project, wd.branch.clone()), Some(&mk), started_by, banner) {
         Some((_, rx)) => Work::stream_of(rx),
         None => answer(409, json!({ "error": "Claude is already working. Stop it first." })),
     }
@@ -419,7 +419,7 @@ pub async fn watch(hub: &Arc<dyn AiHub>, a: &Account, sid: &str) {
     let (pid, after) = pgm_of(w, a, &sx); if pid.is_empty() { return; }
     let st = sessions::sstate(w, a, &sx);
     let wt = &sessions::index(a)["sessions"][&sx.sid]["worktree"];
-    let _ = begin(hub, a, &sx, &sv, &s(&st, "provider"), &pid, after, (s(wt, "path"), s(&st, "project"), s(wt, "branch")), None, &a.username, vec![]);
+    let _ = begin(hub, a, &sx, &sv, &s(&st, "provider"), &s(&st, "pair"), &pid, after, (s(wt, "path"), s(&st, "project"), s(wt, "branch")), None, &a.username, vec![]);
 }
 
 /// The person's PGM sessions as the server lists them (None = it did not answer).

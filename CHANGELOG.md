@@ -7,6 +7,15 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.5 — 2026-12-15
+
+PATCH: **a run on the Jcode PGM Server records its changes under its own model too** (T-511, the last place that said
+"Claude" for every AI). That run's record is made by `Work::pgm_begin`, which left the actor empty, so a board note, a
+team message or a rule written from a session on the server said "Sponge · Claude" whatever model it ran (found while
+posting to the team chat from this very session, a DeepSeek run on the server). `pgm_begin` now takes the model (the
+session's own, `state_model` from `pgm_work::chat`, the pair when only `watch` knows the session) and sets the same
+`actor_label()` a run started here gets; a unit test holds it.
+
 ## 5.102.4 — 2026-12-15
 
 PATCH: **a run on the Jcode PGM Server gets the same run environment as a run here** (T-525). A Work session on the
