@@ -10359,7 +10359,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // Work state (bridge/work-state.js) set before the restart, checked after it (R135)
   ws0 = (await call('/api/work/current', U)).data;
   wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
-  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
+  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135', { text: 'interject r135', kind: 'interject' }, { text: 'after r135' }], sendNow: 'send now r135' }); // the last two: a kind kept, and one normalised back to a plain string (T-522)
   wsBad = await call('/api/work/queue', U, { queue: 'nope' });
   wsOther = (await call('/api/work/current', A)).data;
   wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
@@ -13532,12 +13532,15 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await click(acts('openSession')[0]); seen.opened = st.opened;
       await click(acts('close')[0]); seen.closed = box.hidden && st.kept['vr.queuePanel'] === '0' && button.attrs['aria-expanded'] === 'false';
       seen.plain = Q.plain('<!--vr-files [{"n":"x.txt"},{"n":"y.png"}] -->') + ' | ' + Q.plain('just text');
+      // the two kinds (T-522/T-523): a plain string goes after the reply, an entry may say it waits for the next pause
+      seen.mixed = Q.items(['a', { text: 'c', kind: 'interject' }], null).map((x) => x.kind + ':' + x.qkind + ':' + x.text).join('|');
+      seen.mixedSummary = Q.summary(Q.totals(2, [], null, { after: 1, interject: 1 }));
     }
     const ok = seen.served && !!Q && seen.open && seen.places === 'Send now,#2,#3' && seen.texts === 'urgent|first|second\n[attached: a.png]' && seen.summary === '3 here · 5 in all your sessions' && seen.badge === '5'
       && seen.others === 's-b:Other one2 queued' && seen.notRedrawn && seen.copyAll === 'urgent\n\n---\n\nfirst\n\n---\n\nsecond\n[attached: a.png]' && seen.copyOne === 'second\n[attached: a.png]' && seen.copyFailed
       && seen.afterOne === 'second\n\n<!--vr-files [{"id":"f1","n":"a.png"}] --> / urgent / Send now,#2' && seen.armed && seen.cleared && seen.badgeAfter === '2' && seen.opened === 's-b' && seen.closed
-      && seen.plain === '[attached: x.txt, y.png] | just text';
-    check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; the hub serves queue.js and the page loads it with its button and sidebar',
+      && seen.plain === '[attached: x.txt, y.png] | just text' && seen.mixed === 'queued:after:a|queued:interject:c' && seen.mixedSummary === '2 here · 1 at the next pause';
+    check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; an entry may wait for the next pause and is counted apart from the ones that go after the reply; the hub serves queue.js and the page loads it with its button and sidebar',
       ok, JSON.stringify(seen));
   }
 
@@ -15835,10 +15838,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });
-  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
+  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s, a queue entry that waits for the run\'s next pause keeping its kind while a plain one stays a plain string; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
     wsSave.status === 200 && wsQueue.status === 200 && wsBad.status === 400 && wsFile && (ws0.transcript || []).length === 0 && (wsOther.transcript || []).length === 0 && (wsOther.queue || []).length === 0
     && pid2 !== pid1 && (ws1.transcript || []).map((t) => t.cls + ':' + t.text).join('|') === 'me:hello r135|claude:answer r135|tool:Read file r135' && ws1.archiveId === 'a-r135' && ws1.archiveTitle === 'Title r135'
-    && (ws1.queue || []).join('|') === 'first queued r135|second queued r135' && ws1.sendNow === 'send now r135'
+    && JSON.stringify(ws1.queue || []) === JSON.stringify(['first queued r135', 'second queued r135', { text: 'interject r135', kind: 'interject' }, 'after r135']) && ws1.sendNow === 'send now r135'
     && /function saveQueue\(\)/.test(html) && /x\.onclick = \(\) => \{[^\n]*saveQueue\(\)/.test(html) && /next\.el\.remove\(\); saveQueue\(\); send\(next\.message\)/.test(html) && /sendNowMessage = text;[^\n]*saveQueue\(\)/.test(html)
     && /restoreFolder\(\); restoreWork\(\);/.test(html) && /function restoreWork\(/.test(html) && /function record\(cls, text\) \{ transcript\.push\(\{ cls, text \}\); saveCurrentSoon\(\); \}/.test(html) && /transcript = items;[^\n]*saveCurrentSoon\(\)/.test(html),
     `after restart (pid ${pid1}→${pid2}): ${JSON.stringify(ws1).slice(0, 220)}`);
