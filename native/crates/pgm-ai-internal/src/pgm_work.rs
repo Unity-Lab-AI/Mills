@@ -399,7 +399,10 @@ pub async fn chat(hub: &Arc<dyn AiHub>, a: &Account, sx: &Sx, prov: &Value, stat
     }
     // the message as F.3 / F.8 take it: a run on the server gets the hub's MCP servers (this run's own secret) and system prompt
     let rules = hub.rules_prompt(&a.username, &wd.project); // T-396: the same rules as a run here
-    let mk = |secret: &str| { let (mcp, prompt) = w.pgm_extras(a, sx, wd, secret, &rules); json!({ "text": text, "target": target, "pair": pair, "mcp": mcp, "systemPrompt": prompt }) };
+    // T-525: a run on the server gets the same run environment a run here gets (its Forgejo token and the git
+    // extraHeader, so a merge or push works the same way on either harness); the server applies what it allows
+    let env: Map<String, Value> = w.work_env(&a.username).into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    let mk = |secret: &str| { let (mcp, prompt) = w.pgm_extras(a, sx, wd, secret, &rules); json!({ "text": text, "target": target, "pair": pair, "mcp": mcp, "systemPrompt": prompt, "env": env }) };
     match begin(hub, a, sx, &sv, &s(prov, "id"), &pid, after, (dir, project, wd.branch.clone()), Some(&mk), started_by, banner) {
         Some((_, rx)) => Work::stream_of(rx),
         None => answer(409, json!({ "error": "Claude is already working. Stop it first." })),

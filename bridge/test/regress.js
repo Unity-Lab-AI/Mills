@@ -13243,6 +13243,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       setLocal('pgmServer', { url: fakeUrl });
       // R627: create on the first send, then message; the server's events are the page's transcript
       const sid = await newSession('R627 PGM session'); others.push(sid);
+      // T-525: a run on the server gets the same run environment as a run here: the person's Forgejo token and its git extraHeader
+      const fjFile = path.join(SB, 'forgejo-users.json'), fjBak = fs.existsSync(fjFile) ? fs.readFileSync(fjFile) : null;
+      fs.writeFileSync(fjFile, JSON.stringify({ users: { 't-user': { token: 'fake-pgm-token-7', login: 'tuser-fj', at: 1 } } }));
       const n0 = fk.reqs.length;
       const r1 = await within(chatP(U,'hello r627', { session: sid }), 30000) || { events: [] }, e1 = r1.events;
       const created = srvReqs(n0, (r) => r.method === 'POST' && r.path === '/__srv/sessions'), msg1 = srvReqs(n0, (r) => /\/message$/.test(r.path));
@@ -13251,10 +13254,13 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       const n1 = fk.reqs.length;
       const r2 = await within(chatP(U,'second r627', { session: sid }), 30000) || { events: [] }, e2 = r2.events;
       const created2 = srvReqs(n1, (r) => r.method === 'POST' && r.path === '/__srv/sessions').length, msg2 = srvReqs(n1, (r) => /\/message$/.test(r.path))[0] || { body: {} };
-      const leaked = [...e1, ...e2].some((e) => JSON.stringify(e).includes(secret));
-      check('R627', 'a Work session on the team\'s OpenRouter goes through the Jcode PGM Server when the hub has one: the first message creates the PGM session (POST /__srv/sessions with the person, the session\'s title, its branch, the pair and the session\'s own worktree), every message goes to /__srv/sessions/<id>/message with the worktree, project, branch and pair, target "auto", and the hub\'s MCP servers and system prompt for a run on the server (as the hub\'s own Work runs get them), and the server\'s events come back as the usual Work transcript (a tool use and its result, the answer\'s text, Done with that text, bridge_done 0) without the website\'s own message twice; the Work session keeps the PGM id, the second message reuses it, every call carries the shared secret (never shown on the page) and the hub runs no jcodepgm itself',
+      if (fjBak) fs.writeFileSync(fjFile, fjBak); else fs.rmSync(fjFile, { force: true });
+      const leaked = [...e1, ...e2].some((e) => JSON.stringify(e).includes(secret) || JSON.stringify(e).includes('fake-pgm-token-7'));
+      const runEnv = msg1[0].body.env || {};
+      check('R627', 'a Work session on the team\'s OpenRouter goes through the Jcode PGM Server when the hub has one: the first message creates the PGM session (POST /__srv/sessions with the person, the session\'s title, its branch, the pair and the session\'s own worktree), every message goes to /__srv/sessions/<id>/message with the worktree, project, branch and pair, target "auto", the hub\'s MCP servers, system prompt and the person\'s own run environment (their Forgejo token and git extraHeader, so a merge on either harness works the same) for a run on the server (as the hub\'s own Work runs get them), and the server\'s events come back as the usual Work transcript (a tool use and its result, the answer\'s text, Done with that text, bridge_done 0) without the website\'s own message twice; the Work session keeps the PGM id, the second message reuses it, every call carries the shared secret (never shown on the page) and the hub runs no jcodepgm itself',
         created.length === 1 && created[0].body.user === 't-user' && created[0].body.title === 'R627 PGM session' && created[0].body.pair === 'or/sonnet' && /^work\/t-user/.test(created[0].body.branch || '') && !!wt && created[0].body.worktree === wt && fs.existsSync(wt)
         && msg1.length === 1 && msg1[0].path === '/__srv/sessions/' + pid + '/message' && msg1[0].body.text === 'hello r627' && msg1[0].body.worktree === wt && msg1[0].body.branch === created[0].body.branch && 'project' in msg1[0].body
+        && runEnv.FORGEJO_TOKEN === 'fake-pgm-token-7' && runEnv.FORGEJO_LOGIN === 'tuser-fj' && /^Authorization: Basic /.test(runEnv.GIT_CONFIG_VALUE_0 || '') && runEnv.GIT_CONFIG_KEY_0 === `http.${runEnv.FORGEJO_URL}/.extraHeader` && runEnv.GIT_CONFIG_COUNT === '1'
         && msg1[0].body.target === 'auto' && msg1[0].body.pair === 'or/sonnet' && !!(msg1[0].body.mcp && msg1[0].body.mcp.mcpServers && msg1[0].body.mcp.mcpServers.board) && /Worktree law|t-user/.test(msg1[0].body.systemPrompt || '')
         && /^ps-/.test(pid) && toolUse && toolRes && /server says: hello r627/.test(texts(e1)) && result(e1).result === 'server says: hello r627' && result(e1).is_error === false && done(e1) === 0 && /Using the Jcode PGM Server \(OpenRouter · Sonnet\)/.test(info(e1))
         && !/You \(website\): hello r627/.test(info(e1)) && !/jcode-answer/.test(texts(e1))
