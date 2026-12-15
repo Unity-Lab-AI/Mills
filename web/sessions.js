@@ -391,10 +391,14 @@
         const cur = await json('/api/work/current' + q, { signal: ac.signal });
         st = { tr: Array.isArray(cur.transcript) ? cur.transcript : [], run: cur.run || null, archiveId: cur.archiveId || null, archiveTitle: cur.archiveTitle || null };
         if (st.run || running) { await attach(); if (st.run) st.dirty = true; st.run = null; await save(); }
-        // what waits in its queue: one after the other (a 429 / 409 keeps it queued; tried again a little later)
+        // what waits in its queue: one after the other (a 429 / 409 keeps it queued; tried again a little later). An
+        // entry is a message string or, since T-522, { text, kind } (kind 'interject' reaches the run at its next pause
+        // once the hub wires that delivery; until then it goes here like the rest). The raw entries are posted back, so
+        // a kind is never lost while another message is delivered.
         let queue = Array.isArray(cur.queue) ? cur.queue.slice() : [], sendNow = cur.sendNow || null;
+        const pick = (e) => (typeof e === 'string' ? e : (e && typeof e.text === 'string' ? e.text : ''));
         for (let i = 0; i < 50 && !ac.signal.aborted; i++) {
-          const next = sendNow || queue[0]; if (!next) break;
+          const next = sendNow || pick(queue[0]); if (!next) break;
           const res = await api('/api/chat' + q, { method: 'POST', body: JSON.stringify({ message: next, fresh: false }), signal: ac.signal });
           if (!res.ok) { P.retryAt[id] = Date.now() + (res.status === 429 || res.status === 409 ? 15000 : 120000); try { await res.body.cancel(); } catch {} break; }
           if (sendNow) sendNow = null; else queue.shift();

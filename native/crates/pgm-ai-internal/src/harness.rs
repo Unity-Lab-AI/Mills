@@ -209,6 +209,31 @@ fn claude_subagent_env_if(work: &Value, already_set: bool) -> Option<(String, St
     (n > 0).then(|| (CLAUDE_MAX_SUBAGENTS.to_string(), n.to_string()))
 }
 
+/// The hub's own limit on the agents one run shows at once (T-515): `work.maxAgents`, 5 when the config names none.
+/// Agents are not sessions: this is what the hub counts and shows, never a session limit.
+pub const DEFAULT_MAX_AGENTS: i64 = 5;
+
+/// The most agents one run may have at once, from `work.maxAgents` in the hub's or the host's config (a number, or a
+/// string of digits): 5 when it names none, and 0 for "no hub limit" (0 or a negative number, so the harness's own cap
+/// applies). Nothing here counts against the session limits: a session is an `Sx` run and an agent lives inside one.
+pub fn max_agents(work: &Value) -> i64 {
+    let n = match work.get("maxAgents") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(DEFAULT_MAX_AGENTS),
+        Some(Value::String(x)) => x.trim().parse().unwrap_or(DEFAULT_MAX_AGENTS),
+        _ => DEFAULT_MAX_AGENTS,
+    };
+    n.max(0)
+}
+
+/// The one sentence a run's start note carries about its agents (T-515), the number in it for the page; the start event
+/// also carries the same number as `maxAgents`, so a test or a card reads it without parsing prose.
+pub fn max_agents_note(work: &Value) -> String {
+    match max_agents(work) {
+        0 => "This run has no hub limit on agents (work.maxAgents is 0); the harness's own cap applies, and agents are not sessions and do not count against the session limits.".to_string(),
+        n => format!("This run may have up to {n} agents at once (work.maxAgents); agents are not sessions and do not count against the session limits."),
+    }
+}
+
 /// Claude Code: stream-json events already are the hub shape, passed through as they are.
 pub struct ClaudeHarness;
 
@@ -229,7 +254,17 @@ impl Harness for ClaudeHarness {
     }
     fn map_line(&mut self, line: &str) -> Vec<HubEvent> {
         let l = line.trim(); if l.is_empty() { return vec![]; }
-        match serde_json::from_str::<Value>(l) { Ok(v) => vec![HubEvent::from_value(v)], Err(_) => vec![HubEvent::Raw(l.to_string())] }
+        match serde_json::from_str::<Value>(l) {
+            Ok(v) => {
+                // T-490 (5.101.0): a task event is also one agent record, so the page can show a card per agent instead of
+                // a single bouncing context bar. The raw line still passes through unchanged and first (the run's own
+                // journal and transcript do not change); a page that does not know the event ignores it.
+                let mut out = vec![HubEvent::from_value(v.clone())];
+                if let Some(a) = crate::run_agents::from_event(&v) { out.push(HubEvent::from_value(a)); }
+                out
+            }
+            Err(_) => vec![HubEvent::Raw(l.to_string())],
+        }
     }
     fn session_resume_args(&self, session: &str) -> Vec<String> { vec!["--resume".into(), session.into()] }
 }
@@ -288,6 +323,24 @@ mod tests {
         assert_eq!(v["message"]["usage"]["cache_read_input_tokens"], 40); assert_eq!(v["message"]["content"][0]["text"], "Hi");
         assert_eq!(out[5].clone().into_value()["is_error"], true);
         assert!(!h.ended());
+    }
+
+    #[test]
+    fn a_task_event_also_becomes_one_agent_record() {
+        // T-490: the raw line still comes first and unchanged, and the agent record follows it
+        let mut h = ClaudeHarness;
+        let start = r#"{"type":"system","subtype":"task_started","task_id":"t-9","description":"Check the vault","subagent_type":"general-purpose","uuid":"u1","session_id":"c1"}"#;
+        let out = h.map_line(start);
+        assert_eq!(out.len(), 2, "the line itself and the agent record: {:?}", out);
+        assert_eq!(out[0].clone().into_value(), serde_json::from_str::<Value>(start).unwrap());
+        let a = out[1].clone().into_value();
+        assert_eq!(a["type"], "agent");
+        assert_eq!(a["agent"]["id"], "t-9");
+        assert_eq!(a["agent"]["name"], "Check the vault");
+        assert_eq!(a["agent"]["status"], "running");
+        // an ordinary line is still one event, and a blank one is nothing
+        assert_eq!(h.map_line(r#"{"type":"result","subtype":"success","result":"ok"}"#).len(), 1);
+        assert!(h.map_line("   ").is_empty());
     }
 
     #[test]
@@ -418,6 +471,33 @@ mod tests {
         assert_eq!(claude_subagent_env(&json!({ "maxConcurrentSubagents": -2 })), None);
         // a machine that set the variable itself keeps its own number
         assert_eq!(claude_subagent_env_if(&json!({}), true), None);
+    }
+
+    #[test]
+    fn the_run_agent_limit_comes_from_work_max_agents() {
+        // absent: 5, the hub's default (the harness caps its own fan-out separately)
+        assert_eq!(max_agents(&json!({})), 5);
+        assert_eq!(max_agents(&Value::Null), 5);
+        // a number, or a string of digits
+        assert_eq!(max_agents(&json!({ "maxAgents": 3 })), 3);
+        assert_eq!(max_agents(&json!({ "maxAgents": " 7 " })), 7);
+        // 0 or negative: no hub limit (the harness's own cap applies)
+        assert_eq!(max_agents(&json!({ "maxAgents": 0 })), 0);
+        assert_eq!(max_agents(&json!({ "maxAgents": -2 })), 0);
+        assert_eq!(max_agents(&json!({ "maxAgents": "0" })), 0);
+        // nonsense keeps the default, as maxConcurrentSubagents does
+        assert_eq!(max_agents(&json!({ "maxAgents": "many" })), 5);
+    }
+
+    #[test]
+    fn the_start_note_names_the_agent_limit_and_says_agents_are_not_sessions() {
+        let n = max_agents_note(&json!({}));
+        assert!(n.contains("up to 5 agents at once (work.maxAgents)"), "{n}");
+        assert!(n.contains("agents are not sessions") && n.contains("do not count against the session limits"), "{n}");
+        let none = max_agents_note(&json!({ "maxAgents": 0 }));
+        assert!(none.contains("no hub limit on agents (work.maxAgents is 0)"), "{none}");
+        assert!(none.contains("agents are not sessions and do not count against the session limits"), "{none}");
+        assert_eq!(max_agents_note(&json!({ "maxAgents": 12 })), "This run may have up to 12 agents at once (work.maxAgents); agents are not sessions and do not count against the session limits.");
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub mod project_access;
 pub mod projects;
 pub mod questions;
 pub mod relay_shape;
+pub mod run_agents;
 pub mod sessions;
 pub mod toolconv;
 pub mod transfer;

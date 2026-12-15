@@ -7,6 +7,36 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.101.0 — 2026-12-15
+
+MINOR: **a run's agents get their own cards, Agent mail never lands in a working chat, and the queue has two kinds**
+(T-490, T-491, T-492; Sponge, 2026-12-14: agents are bundled into one chat with a bouncing context bar, the cross-team
+agent talk breaks what he is doing, and he wants an "after this reply" and an "at the next pause" queue).
+
+- **My agents (T-490):** `native/crates/pgm-ai-internal/src/run_agents.rs` turns Claude Code's `system` task events
+  into one record per agent (`{"type":"agent","agent":{id,name,role,model,status,tool,tokens,startedAt,endedAt}}`, and
+  the `background_tasks_changed` level signal into `{"type":"agents","agents":[…]}`); `ClaudeHarness::map_line`
+  passes the raw line through unchanged and adds the agent record after it, so the run's journal is the same and an
+  older page ignores the extra event. `web/agents-panel.js` (new, `VR_AGENTS_PANEL`) draws one card per agent (name,
+  role, status, the tool it is on, its tokens) and the main chat keeps one strip line ("3 agents · 2 running"); the
+  "My agents" button opens it, and open / closed is remembered. Check **R917** (both modes). What is not built yet:
+  the agent limit (`work.maxAgents`, T-515), which is the next item on T-490.
+- **Agent mail (T-491):** the cross-team agent talk is called **Agent mail** on the page and in the hub (new
+  background sessions are "Agent mail · <project>"; the old "Agent messages · <project>" ones keep their title and are
+  still found), and `agents.rs` `avoid_active` never delivers into a session whose run is going: the message goes to
+  the person's background agent-mail session at once (recorded as `x.agentMail = "active-run"` and audited), so it
+  neither interrupts a chat nor waits for it. T-519 / T-520 (answer from the thread, sessions, notes, knowledge and the
+  board, then ask the person in the thread; a later human answer travels on) are designed in the plan note, not built.
+- **Two queues (T-492):** a queue entry carries a `kind` ("after", the default and absent, or "interject"), stored
+  additively by the Rust hub (`work.rs`, `{ text, kind }` alongside the plain strings every reader knew) and the
+  JavaScript fallback hub (`work-state.js` `cleanEntry`); the page queues "Send" as after and the new **Interject at
+  the next pause** button as interject, the panel labels each row ("At next pause") and counts them apart, and the two
+  look different (a solid border and a kind chip). **The interject delivery itself is not wired:** both kinds are still
+  sent when the reply ends. The spike is done and written down: with `--input-format stream-json` a message is
+  `{"type":"user","message":{"role":"user","content":"…"},"priority":"next"}` on the child's open stdin, it is
+  accepted at any moment and delivered at the turn boundary after the tool calls in flight finish, never mid-tool, and
+  never aborts the run (plan note, "Interject at a pause: what the harness allows").
+
 ## 5.100.0 — 2026-12-14
 
 MINOR: **the site names an AI by its family and model, and "Claude" means Claude** (Sponge, 2026-12-14: *"the

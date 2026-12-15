@@ -2,12 +2,13 @@
 // survive hub restarts, page reloads, closing the browser and switching devices.
 //
 // Stored in the person's own profile folder as work-current.json (next to state.json; never deleted, only
-// rewritten): { transcript: [{ cls, text }], archiveId, archiveTitle, queue: [text], sendNow, updatedAt }.
+// rewritten): { transcript: [{ cls, text }], archiveId, archiveTitle, queue: [text | { text, kind }], sendNow, updatedAt }.
 //   transcript  what Work shows (cls: me / claude / tool), the same shape Past sessions keep; opening Work
 //               puts it back on screen. Claude's own session id stays in state.json as before, so Claude
 //               continues the same conversation.
 //   queue       messages typed while Claude was busy, in order; the page runs them one after another and
-//               saves every change (queue, remove, run, Send now), so a reload or a restart loses none.
+//               saves every change (queue, remove, run, Send now), so a reload or a restart loses none. An entry is a
+//               string, or since T-522 { text, kind } where kind is "after" (default) or "interject" (next pause).
 // Routes: GET /api/work/current, POST /api/work/current { transcript, archiveId, archiveTitle },
 //         POST /api/work/queue { queue, sendNow }.
 'use strict';
@@ -43,6 +44,14 @@ module.exports = function createWorkState({ send, readBody }) {
     return out;
   }
   const cleanMsg = (m) => (typeof m === 'string' && m.trim() ? m.slice(0, MAX_QUEUED) : null);
+  // a queue entry (T-522): a plain string (kind "after", as every reader already knew) or { text, kind }. Only an
+  // "interject" entry keeps the object; anything else stays the string it always was, so older pages read it unchanged.
+  const cleanEntry = (m) => {
+    if (typeof m === 'string') return cleanMsg(m);
+    if (!m || typeof m !== 'object' || typeof m.text !== 'string' || !m.text.trim()) return null;
+    const text = m.text.slice(0, MAX_QUEUED);
+    return m.kind === 'interject' ? { text, kind: 'interject' } : text;
+  };
   async function route(p, req, res, acct) {
     if (p === '/api/work/current' && req.method === 'GET') { const s = load(acct); send(res, 200, s); return true; }
     if (p === '/api/work/current' && req.method === 'POST') {
@@ -55,7 +64,7 @@ module.exports = function createWorkState({ send, readBody }) {
     if (p === '/api/work/queue' && req.method === 'POST') {
       const b = await readBody(req), s = load(acct);
       if (!Array.isArray(b.queue)) { send(res, 400, { error: 'queue must be a list.' }); return true; }
-      s.queue = b.queue.map(cleanMsg).filter(Boolean).slice(0, MAX_QUEUE);
+      s.queue = b.queue.map(cleanEntry).filter(Boolean).slice(0, MAX_QUEUE);
       s.sendNow = cleanMsg(b.sendNow);
       save(acct, s); send(res, 200, { ok: true, queue: s.queue.length }); return true;
     }

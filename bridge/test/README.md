@@ -110,3 +110,13 @@ The cargo side of the merge gate comes on top: for the pgm-ai-internal commit, `
 four crates that depend on it (vr-core, vr-desktop, vr-host, vr-hub). A change in pgm-ai-internal still reaches most
 of the Rust hub through its module graph (every module's type lives in `hub.rs`), as the audit found; a per-check
 coverage map would narrow that.
+
+## A suite run that is killed leaves orphans, and R178 notices
+
+`node bridge/test/regress.js` starts a scratch hub, and its slower blocks start more programs (a trial hub on a side
+port, native binaries, a podman container). Killing the run (SIGKILL, a wrapper timeout, closing the terminal) does not
+stop those children: `ps -ef | grep mills-test-` finds them and they hold ports and `/tmp/vr-trial-*` copies. R178
+counts those copies before and after its own `deploy/trial.sh`, so an orphan that creates one while R178 runs makes it
+report "copies left 1" and fail with exit 0 on everything else: kill the orphans (`pkill -f mills-test-`) and it passes.
+
+Never kill a run to save time. Let it end, or use `--only` for the block you need.

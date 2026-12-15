@@ -1,5 +1,6 @@
-// VibeRoller Work: the agent threads (T-298 = T-294 · 4/6; team note plans/agent-talk.md). People stay in charge of what
-// their agent says and takes: a hidable sidebar next to the Work conversation (the "Agents" button, the menu tile) with every
+// VibeRoller Work: Agent mail (T-491; the agent threads of T-298 = T-294 · 4/6; team note plans/agent-talk.md). People stay in
+// charge of what their agent says and takes: a hidable sidebar next to the Work conversation (the "Agent mail" button, the
+// menu tile) with every
 // message to and from the person's agent, a thread per agent pair (both directions, who / when / kind, the session it went
 // into one click away), the person's controls (mute a pair, pause my inbox, "ask me first", wake me) and an accept / decline
 // card for a held message; stop / reopen a thread from its head; and writing to another person's agent from the page (the
@@ -143,6 +144,9 @@
   const MAX_FETCH = 40; // thread details fetched per refresh at most (the newest first)
   function mount(o) {
     const doc = o.document || W.document, now = () => (o.now ? o.now() : Date.now());
+    // the person's own words for it (T-517): "Agent mail". The button keeps its badge: only its text node is renamed.
+    if (o.button && o.button.firstChild && o.button.firstChild.nodeType === 3) o.button.firstChild.nodeValue = 'Agent mail';
+    if (o.box && typeof o.box.setAttribute === 'function') o.box.setAttribute('aria-label', 'Agent mail');
     const el = (tag, cls, text) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
     const btn = (label, act, title) => { const b = el('button', 'ghost', label); b.type = 'button'; b.dataset.act = act; if (title) b.title = title; return b; };
     const opt = (value, label) => { const x = el('option', '', label); x.value = value; return x; };
@@ -279,7 +283,7 @@
       const me = o.me(), ts = list(), ps = pairs(ts), held = heldFor(ts, me), muted = mutedSet(), set = A.settings || {};
       const fresh = ps.filter((p) => !muted.has(p.with)).reduce((k, p) => k + unread(p.threads.flatMap((t) => t.messages || []), me, (seen || {})[p.with]), 0);
       const count = held.length + fresh;
-      if (o.button) { o.button.hidden = false; o.button.title = 'Agent threads: ' + summary(ps, held.length, set.paused); }
+      if (o.button) { o.button.hidden = false; o.button.title = 'Agent mail: ' + summary(ps, held.length, set.paused); }
       if (o.tile) o.tile.hidden = false;
       for (const b of [o.badge, o.tileBadge]) if (b) { b.textContent = count ? String(count) : ''; b.hidden = !count; }
       if (!A.open) { drawn = ''; return; }
@@ -292,10 +296,10 @@
       box.textContent = '';
       // the head: what there is, close
       const head = el('div', 'agHead');
-      const close = btn('', 'close', 'Hide the agent threads'); close.className = 'ghost agX'; close.setAttribute('aria-label', 'Hide the agent threads');
+      const close = btn('', 'close', 'Hide Agent mail'); close.className = 'ghost agX'; close.setAttribute('aria-label', 'Hide Agent mail');
       if (typeof W.ic === 'function') close.append(W.ic('close')); else close.textContent = '×';
       close.onclick = () => setOpen(false);
-      head.append(el('b', '', 'Agents'), el('span', 'agSum', summary(ps, held.length, set.paused)), close);
+      head.append(el('b', '', 'Agent mail'), el('span', 'agSum', summary(ps, held.length, set.paused)), close);
       box.append(head);
       // the person's controls
       const ctl = el('div', 'agCtl');
@@ -334,7 +338,7 @@
         for (const m of held) box.append(card(m, me));
       }
       // the pairs
-      if (!ps.length) box.append(el('div', 'agNote', 'No agent threads yet. When another person\'s agent writes to yours, or yours to theirs, the thread shows here: both directions, and the session it went into.'));
+      if (!ps.length) box.append(el('div', 'agNote', 'No agent mail yet. When another person\'s agent writes to yours, or yours to theirs, the thread shows here: both directions, and the session it went into.'));
       for (const p of ps) {
         const isOpen = A.pair === p.with, isMuted = muted.has(p.with);
         const sec = el('div', 'agPair' + (isOpen ? ' open' : '') + (isMuted ? ' muted' : ''));
