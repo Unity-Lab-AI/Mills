@@ -20,7 +20,10 @@ agent talk breaks what he is doing, and he wants an "after this reply" and an "a
   older page ignores the extra event. `web/agents-panel.js` (new, `VR_AGENTS_PANEL`) draws one card per agent (name,
   role, status, the tool it is on, its tokens) and the main chat keeps one strip line ("3 agents · 2 running"); the
   "My agents" button opens it, and open / closed is remembered. Check **R917** (both modes). What is not built yet:
-  the agent limit (`work.maxAgents`, T-515), which is the next item on T-490.
+  the agent limit (`work.maxAgents`, T-515), which is the next item on T-490. A click on an agent's card opens
+  **that one agent's view** under it (role, model, status, the tool it is on, its tokens, when it started and ended,
+  its id), one at a time, and the others stay closed; the agent's own transcript is the run's journal and needs a hub
+  route, still to come.
 - **Agent mail (T-491):** the cross-team agent talk is called **Agent mail** on the page and in the hub (new
   background sessions are "Agent mail · <project>"; the old "Agent messages · <project>" ones keep their title and are
   still found), and `agents.rs` `avoid_active` never delivers into a session whose run is going: the message goes to

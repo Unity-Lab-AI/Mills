@@ -13604,11 +13604,17 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       seen.tokens = [P.fmtTokens(18422), P.fmtTokens(999), P.fmtTokens(120000), P.fmtTokens(null)].join(' ');
       seen.untouched = cardsIn.length === 0 && same.length === 3 && cards.length === 3;
       seen.unknownStatus = P.card({ id: 'x', status: 'weird' }).statusText === '';
+      // one agent at a time (T-514): its own view lists every field the record has, nothing for the ones it lacks
+      seen.detail = P.detailRows({ id: 't-9', name: 'Check the vault', role: 'general-purpose', model: 'claude-opus-5-5', status: 'running', tool: 'Read', tokens: 18422, startedAt: 1797293000000 }).map(([k, v]) => k + '=' + v).join('|');
+      seen.detailClosed = P.detailRows({ id: 't-2', status: 'done' }).map(([k, v]) => k + '=' + v).join('|');
+      seen.detailSelected = /agDetail/.test(src) && /#myAgents \.agDetail/.test(page); // the module draws it, the page styles it
     }
     const ok = seen.served && seen.page && !!P && seen.ids === 't-1,t-2,t-3' && seen.one === 'done Done Read 120000 Check the vault'
       && seen.second === 'running shell' && seen.third === 'running mcp' && seen.strip === '3 agents · 2 running · done'
-      && seen.stripOne === '1 agent · running' && seen.tokens === '18.4k 999 120k ' && seen.untouched && seen.unknownStatus;
-    check('R917', 'a Work run with several agents shows one card each (T-490): the hub serves agents-panel.js and the page loads it; an agent start makes a card, a progress line fills its tool and tokens without wiping its name, a second agent gets its own card, a notification closes its card as done or failed, a background set adds the tasks it names, and an event that is not about agents changes nothing; the main chat\'s one line counts them ("3 agents · 2 running · done") and tokens read short (18.4k)',
+      && seen.stripOne === '1 agent · running' && seen.tokens === '18.4k 999 120k ' && seen.untouched && seen.unknownStatus
+      && seen.detail === 'Role=general-purpose|Model=claude-opus-5-5|Status=Running|On=Read|Tokens=18.4k|Started=2026-12-15 00:03|Id=t-9'
+      && seen.detailClosed === 'Status=Done|Id=t-2' && seen.detailSelected;
+    check('R917', 'a Work run with several agents shows one card each (T-490): the hub serves agents-panel.js and the page loads it; an agent start makes a card, a progress line fills its tool and tokens without wiping its name, a second agent gets its own card, a notification closes its card as done or failed, a background set adds the tasks it names, and an event that is not about agents changes nothing; the main chat\'s one line counts them ("3 agents · 2 running · done") tokens read short (18.4k), and a click on a card opens that one agent\'s own view (role, model, status, the tool, its tokens, when it started, its id) under the card while the others stay closed',
       ok, JSON.stringify(seen));
   }
 

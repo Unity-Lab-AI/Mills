@@ -89,6 +89,28 @@
 
   const thatLabel = (c) => (c.role && c.model ? c.role + ' · ' + c.model : c.role || c.model || '');
 
+  // one agent's own view (T-490 / T-514): every field the record carries, as [label, value] rows for the panel, in a
+  // fixed order, and nothing for the fields the harness does not send (Claude Code's task events carry no start time).
+  // The transcript of an agent is the run's own journal (its `output_file` on a task_notification), which the page asks
+  // the hub for; that is a hub route, not this module.
+  function detailRows(c) {
+    const x = card(c), rows = [];
+    const when = (v) => {
+      if (v == null || v === '') return '';
+      if (typeof v === 'number') { const d = new Date(v < 1e12 ? v * 1000 : v); return isNaN(d.getTime()) ? String(v) : d.toISOString().replace('T', ' ').slice(0, 16); }
+      return String(v);
+    };
+    if (x.role) rows.push(['Role', x.role]);
+    if (x.model) rows.push(['Model', x.model]);
+    rows.push(['Status', x.statusText || 'Unknown']);
+    if (x.tool) rows.push(['On', x.tool]);
+    if (x.tokens != null) rows.push(['Tokens', fmtTokens(x.tokens)]);
+    if (when(x.startedAt)) rows.push(['Started', when(x.startedAt)]);
+    if (when(x.endedAt)) rows.push(['Ended', when(x.endedAt)]);
+    if (x.id) rows.push(['Id', x.id]);
+    return rows;
+  }
+
   // ── the panel ──
   // mount(el, opts): opts = { cards, empty, onOpen(card), document, store, button, strip }. Renders into el with theme
   // classes only (agCard, agHead, agName, agStatus, agStatus-running …, no colours, no emoji); button is the toggle
@@ -103,6 +125,7 @@
     const store = o.store && typeof o.store.get === 'function' && typeof o.store.set === 'function' ? o.store : null;
     const P = { open: !!(store && store.get('vr.agentsPanel') === '1') };
     let list = (o.cards || []).map(card);
+    let sel = ''; // the one agent open in the panel (a click on its card), '' for none
 
     // the main chat's one line, on the button
     function paintStrip() {
@@ -139,12 +162,24 @@
         if (c.tool) { foot.append(el_('span', 'agTool', 'On ' + c.tool)); shown = true; }
         if (c.tokens != null) { foot.append(el_('span', 'agTokens', fmtTokens(c.tokens) + ' tokens')); shown = true; }
         if (shown) box.append(foot);
-        if (typeof o.onOpen === 'function') {
-          box.tabIndex = 0; box.title = 'Open this agent';
-          box.onclick = () => o.onOpen(c);
-          box.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); o.onOpen(c); } };
-        }
+        // one agent at a time (T-514): a click opens that agent's own view under its card, a second click closes it
+        const mine = c.id === sel;
+        box.className += mine ? ' sel' : '';
+        box.onclick = () => {
+          if (typeof o.onOpen === 'function') return o.onOpen(c);
+          sel = mine ? '' : c.id; render();
+        };
+        box.tabIndex = 0; box.title = mine ? 'Close this agent' : 'Open this agent';
+        box.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); box.onclick(); } };
         el.append(box);
+        if (!mine) return;
+        const det = el_('section', 'agDetail'); det.dataset.id = c.id;
+        det.setAttribute('aria-label', 'Agent ' + c.name);
+        detailRows(c).forEach(([k, v]) => {
+          const row = el_('div', 'agRow'); row.append(el_('span', 'agKey', k), el_('span', 'agVal', v)); det.append(row);
+        });
+        det.append(el_('div', 'agNote', 'Its transcript is the part of this run that belongs to it; the hub keeps it with the run.'));
+        el.append(det);
       });
     }
 
@@ -160,9 +195,10 @@
       render,
       cards: () => list.slice(),
       setOpen, isOpen: () => P.open,
+      select(id) { sel = id ? String(id) : ''; render(); return sel; }, selected: () => sel,
       apply(ev) { list = applyAgentEvent(list, ev); render(); return list.slice(); },
     };
   }
 
-  W.VR_AGENTS_PANEL = { STATUS, card, applyAgentEvent, stripText, fmtTokens, mount };
+  W.VR_AGENTS_PANEL = { STATUS, card, applyAgentEvent, stripText, fmtTokens, detailRows, mount };
 })();

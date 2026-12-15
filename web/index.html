@@ -221,6 +221,12 @@
   #myAgents .agFoot { display: flex; gap: .4rem; color: var(--muted); font-size: .7rem; min-width: 0; }
   #myAgents .agTool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #myAgents .agTokens { margin-left: auto; white-space: nowrap; }
   #myAgents .agNote { color: var(--muted); }
+  /* one agent open at a time (T-514): the card it belongs to, and its own view under it */
+  #myAgents .agCard.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  #myAgents .agDetail { border: 1px solid var(--line); border-top: 2px solid var(--accent); border-radius: 8px; margin: -.25rem 0 .1rem .6rem; padding: .4rem .5rem; display: flex; flex-direction: column; gap: .2rem; background: var(--panel); }
+  #myAgents .agRow { display: flex; gap: .5rem; align-items: baseline; min-width: 0; }
+  #myAgents .agKey { color: var(--muted); font-size: .7rem; width: 4.2rem; flex: none; }
+  #myAgents .agVal { font-size: .74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agStrip { margin-left: .35rem; color: var(--muted); font-size: .72rem; }
   @media (max-width: 760px) { #myAgents { position: absolute; top: 0; right: 0; bottom: 0; width: min(20rem, 88%); z-index: 5; box-shadow: -6px 0 18px rgba(0, 0, 0, .25); } }
   /* ── the agent threads (web/agents.js, T-298): a sidebar like the queue's; per agent pair, both directions, the held card ── */
