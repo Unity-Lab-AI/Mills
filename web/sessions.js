@@ -392,9 +392,9 @@
         st = { tr: Array.isArray(cur.transcript) ? cur.transcript : [], run: cur.run || null, archiveId: cur.archiveId || null, archiveTitle: cur.archiveTitle || null };
         if (st.run || running) { await attach(); if (st.run) st.dirty = true; st.run = null; await save(); }
         // what waits in its queue: one after the other (a 429 / 409 keeps it queued; tried again a little later). An
-        // entry is a message string or, since T-522, { text, kind } (kind 'interject' reaches the run at its next pause
-        // once the hub wires that delivery; until then it goes here like the rest). The raw entries are posted back, so
-        // a kind is never lost while another message is delivered.
+        // entry is a message string or, since T-522, { text, kind } (kind 'interject' reached the run at its next pause
+        // while it ran; one that did not is delivered here like the rest). The raw entries are posted back, so a kind is
+        // never lost while another message is delivered.
         let queue = Array.isArray(cur.queue) ? cur.queue.slice() : [], sendNow = cur.sendNow || null;
         const pick = (e) => (typeof e === 'string' ? e : (e && typeof e.text === 'string' ? e.text : ''));
         for (let i = 0; i < 50 && !ac.signal.aborted; i++) {

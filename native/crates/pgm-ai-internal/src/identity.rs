@@ -79,6 +79,14 @@ impl Identity {
         let m = if self.model.is_empty() { fam.to_string() } else if known { self.model.clone() } else { format!("{fam} {}", self.model) };
         if self.persona.is_empty() { m } else { format!("{} · {m}", self.persona) }
     }
+    /// The name the hub records a change under (a board note, a team note, a rule, a chat message): the person then the
+    /// family, kept short because it sits in a list next to the record: "Sponge · Claude", "Sponge · DeepSeek". A
+    /// model of an unknown family says its own name instead of a word we made up (T-511: the hub used to write
+    /// "· Claude" for every AI).
+    pub fn actor_label(&self) -> String {
+        let who = if self.family == "other" && !self.model.is_empty() { self.model.clone() } else { family_name(&self.family).to_string() };
+        if self.persona.is_empty() { who } else { format!("{} · {who}", self.persona) }
+    }
     /// What a sentence says about it: "Claude Code running Fable 5.2", "Jcode PGM running DeepSeek v4.1-flash-1017".
     pub fn sentence(&self) -> String {
         let harness = match self.harness.as_str() { "claude-code" => "Claude Code", "jcode" => "Jcode PGM", other => other };
@@ -126,6 +134,18 @@ mod tests {
         assert_eq!(i.family, "other");
         assert_eq!(i.full_label(), "Other some-model", "a model we cannot place never says Claude");
         assert!(!i.full_label().contains("Claude") && !i.sentence().contains("Claude"));
+    }
+
+    #[test]
+    fn a_change_is_recorded_under_the_runs_own_name_and_claude_keeps_the_way_it_was() {
+        let claude = Identity::of(&serde_json::json!({ "kind": "claude-cli" }), "claude-fable-5-2", "Sponge", "claude-code", "work");
+        assert_eq!(claude.actor_label(), "Sponge · Claude", "the records that already say this keep saying it");
+        let d = Identity::of(&serde_json::json!({ "kind": "openai" }), "deepseek/deepseek-v4.1-flash-1017", "Sponge", "jcode", "work");
+        assert_eq!(d.actor_label(), "Sponge · DeepSeek");
+        let odd = Identity::of(&serde_json::json!({}), "some-model", "Ann", "jcode", "work");
+        assert_eq!(odd.actor_label(), "Ann · some-model", "an unknown family says the model, not a word we made up");
+        let none = Identity::of(&serde_json::json!({ "kind": "claude-cli" }), "", "", "claude-code", "work");
+        assert_eq!(none.actor_label(), "Claude");
     }
 
     #[test]

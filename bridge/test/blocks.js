@@ -106,6 +106,7 @@ module.exports = [
   { id: 'queue-panel', title: 'the queue panel', ids: ['R526'], needs: [], modes: ['js', 'rust'] },
   { id: 'identity', title: 'what an AI is: family, model, persona', ids: ['R916'], needs: [], modes: ['js', 'rust'] },
   { id: 'agents-panel', title: 'a card per agent', ids: ['R917'], needs: [], modes: ['js', 'rust'] },
+  { id: 'interject', title: 'an interject reaches a run that is working', ids: ['R918'], needs: [], modes: ['rust'] },
   { id: 'api-access-page', title: 'Settings, API access (page)', ids: ['R568', 'R570'], needs: [], modes: ['js', 'rust'] },
   { id: 'theme-menu', title: 'the Theme menu on top', ids: ['R544'], needs: [], modes: ['js', 'rust'] },
   { id: 'settings-groups', title: 'Settings: tabs, groups, Find a setting, page or modal, Downloads', ids: ['R546'], needs: [], modes: ['js', 'rust'] },

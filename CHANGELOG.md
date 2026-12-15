@@ -7,6 +7,30 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.0 — 2026-12-15
+
+MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**
+(T-492, T-511).
+
+- **The interject delivery is wired (T-492).** `/api/work/queue` hands the entries queued "at the next pause" to the
+  session's run as it saves them: `Work::interject` writes one line each down that run's open stdin (opened by
+  `work.interject`), the run's own record keeps what it wrote so a page that saves its whole queue again never writes
+  the same entry twice, the hub tells the page it took them (`interject_taken`) and drops them from the saved queue. An
+  entry it could not take (no run, no stdin, a full pipe) stays queued for after the reply, exactly as before; a message
+  queued "after" is untouched. At the run's first `result` the stdin still closes, so one process per message ends as
+  it always did.
+  `bridge/test/fake-claude.js` now reads streamed input as well: it answers the first line as it always answered a
+  message and answers a later one at once, the way a real run reads it at its next pause. Check **R918** (the Rust hub's,
+  block `interject`): a busy run takes the entry, answers it inside the same run, the page is told once, the queue is
+  empty, the run still ends by itself, and the hub writes nothing twice when the same queue is saved again.
+- **A change is recorded under the run's own name (T-511).** `identity.rs` `Identity::actor_label` makes it ("Sponge ·
+  Claude", "Sponge · DeepSeek", an unknown family says its own model rather than a word we made up); the run keeps it
+  from the model it really runs, and `work.rs` `tool_inner` puts it in every tool call as `_label` (the hub's own, never
+  the caller's). The board (`Actor::labelled`, used by `board_tool`), the team notes (`notes.rs` `tool`), the rules
+  (`rules_tool` overrides `Who::actor`), the team chat (`chat.rs` `team_tool`) and the docs wiki (`docs.rs` `author`)
+  write it as the `by` of what they record. A Claude-family run says what it always said, and a caller that sends no
+  label keeps the old default, so every record already saved reads as it did.
+
 ## 5.101.4 — 2026-12-15
 
 MINOR (opt-in): **an interject can reach a run that is still working** (T-492). A hub whose config says `work.interject: true` starts a Claude run with `--input-format stream-json` and keeps its stdin: an entry queued as "at the next pause" is written down it as the one line the installed binary reads (`{"type":"user","message":{"role":"user","content":…},"priority":"next","parent_tool_use_id":null}`), which Claude Code holds until the tool calls in flight finish and then answers with the rest of the turn, never mid-tool and never aborting the run. The hub takes the entry out of the run's queue and tells the page (`interject_taken`), which drops it instead of sending it again; at the run's first `result` the stdin closes, so the process ends exactly as it always did. `harness.rs` `claude_input_line`, `interject_enabled` and `RunContext.stream_input`, `work.rs` `Work::interject` / `close_stdin`, and unit tests for the line and the flag.

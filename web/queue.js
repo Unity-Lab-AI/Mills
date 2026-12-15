@@ -7,7 +7,9 @@
 //
 // Each queued entry carries a kind (T-522/T-523): 'after' (the default: it goes when the current reply ends) or
 // 'interject' (it reaches the run at its next pause, between two tool calls). They are shown apart: a label on the row
-// and a count in the summary. The hub still delivers both when the reply ends until the interject delivery is wired.
+// and a count in the summary. A run started with streamed input takes an interject at its next pause: the hub writes it
+// down the run's stdin and says so (interject_taken), and the page drops that entry from its own queue. Any other entry
+// waits for the end of the reply, as before.
 // Loaded before the main page script. The pure helpers at the top (no DOM) and mount() with a plain element API are what
 // the suite runs in node (R526).
 (function () {

@@ -48,7 +48,11 @@ impl AiHub for Hub {
     fn name_of(&self, u: &str) -> String { self.mods.name_of(u) }
     fn work_message(&self, a: &Account, message: &str, where_: Value) -> Value { self.mods.files.work_message(a, message, where_) }
     fn board_tool(&self, op: &str, account: &str, args: &Value) -> Value {
-        let out = super::board_op_presence(self, op, &self.mods.actor(account, true), args);
+        // T-511: the change is recorded under the run's own name ("Sponge · DeepSeek"), as the hub's tool call said
+        let actor = match args["_label"].as_str().filter(|l| !l.trim().is_empty()) { Some(l) => self.mods.actor(account, true).labelled(l), None => self.mods.actor(account, true) };
+        let mut args = args.clone();
+        if let Some(m) = args.as_object_mut() { m.remove("_label"); }
+        let out = super::board_op_presence(self, op, &actor, &args);
         if out.status == 200 { json!({ "ok": true, "result": out.body }) } else { json!({ "ok": false, "error": out.body["error"] }) }
     }
     fn run_left_claims(&self, end: Value) { super::run_left_claims(self, end) }
@@ -57,7 +61,9 @@ impl AiHub for Hub {
     fn team_tool(&self, name: &str, args: &Value, a: &Account) -> Value { pgm_hcom_internal::chat::team_tool(self, name, args, a) }
     fn company_tool(&self, caller: &pgm_ai_internal::work::Caller, a: &Account, name: &str, args: &Value) -> Value { super::company::tool(self, caller, a, name, args) }
     fn rules_tool(&self, name: &str, args: &Value, a: &Account, session: &str, project: &str) -> Value {
-        let who = super::rules::who(self, &a.username, true);
+        let mut who = super::rules::who(self, &a.username, true);
+        // T-511: the proposal carries the run's own name ("Sponge · DeepSeek"), never "· Claude" for another family
+        if let Some(l) = args["_label"].as_str().filter(|l| !l.trim().is_empty()) { who.actor = l.to_string(); }
         let out = self.mods.rules.tool(name, args, &who, session, project);
         if name == "rules_propose" && out["ok"] == serde_json::json!(true) { pgm_core_internal::audit::record(&a.username, "rules.propose", out["result"]["id"].as_str().unwrap_or(""), serde_json::json!({ "title": out["result"]["title"], "scope": out["result"]["scope"], "ai": true }), ""); }
         out

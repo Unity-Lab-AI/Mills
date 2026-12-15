@@ -213,12 +213,14 @@ impl Notes {
         let stem: String = stem.chars().take(80usize.saturating_sub(tail.len())).collect();
         format!("{dir}{}{tail}", stem.trim_end())
     }
-    /// Claude in a Work run, as "<person> · Claude" (bridge/notes.js call).
+    /// An AI in a Work run, as the name its run records ("<person> · Claude", "<person> · DeepSeek": `args["_label"]`
+    /// when the hub made one, T-511), else "<person> · Claude" (bridge/notes.js call).
     pub fn tool(&self, name: &str, args: &Value, who: &str) -> Value {
+        let label = args["_label"].as_str().filter(|l| !l.trim().is_empty()).map(String::from).unwrap_or_else(|| format!("{who} · Claude"));
         let r = match name {
             "notes_list" => Ok(json!({ "notes": self.search(args["q"].as_str().unwrap_or("")).into_iter().map(|n| { let at = n["at"].as_f64().unwrap_or(0.0) as i64; let mut o = json!({ "path": n["path"], "by": n["by"], "at": pgm_core_internal::time::iso_at(at), "size": n["size"] }); if !n["snippet"].as_str().unwrap_or("").is_empty() { o["snippet"] = n["snippet"].clone(); } o }).collect::<Vec<_>>() })),
             "notes_read" => self.read(args["path"].as_str().unwrap_or("")),
-            "notes_write" => self.write(&format!("{who} · Claude"), args["path"].as_str().unwrap_or(""), args["text"].as_str().unwrap_or(""), None),
+            "notes_write" => self.write(&label, args["path"].as_str().unwrap_or(""), args["text"].as_str().unwrap_or(""), None),
             "notes_delete" => self.remove(args["path"].as_str().unwrap_or("")),
             _ => return json!({ "ok": false, "error": format!("Unknown notes tool: {name}") }),
         };

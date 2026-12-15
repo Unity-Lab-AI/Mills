@@ -50,6 +50,7 @@ function check(id, label, pass, detail = '') {
   console.log(`${pass ? 'PASS' : 'FAIL'} ${id.padEnd(4)} ${label}${detail ? '  — ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; }
 }
+const R918_LABEL = 'an interject reaches the run that is still working (T-492): a run started with streamed input keeps its stdin, so an entry queued "at the next pause" is written down it while the run is busy (one user message with priority next), the run answers it in the same run without being stopped or restarted, the page is told the entry was taken (interject_taken) and the queue no longer holds it, and the run still ends by itself';
 const R489_LABEL = 'The Work session list (T-287) has what it needs: the hub names an untitled session, pins and unpins it, lists the messages waiting in it, shows it working (with the counter and the room per host) and then done with an unseen reply, renames and collapses a folder, archives the session out of the list and brings it back when opened; the page loads web/sessions.js instead of the Past sessions dialog, and its dots differ in colour and in shape for every state with the meaning on hover (a stalled run shows idle with its reason), it groups sessions into pinned, folders, today, earlier, hidden and archived (search opens what matches), counts "3 working · 1 needs you", shows "Gee\'s host 3/5", and builds the one session menu in its order with only what the hub supports';
 const R491_LABEL = 'Two hubs on one machine (live and dev) keep their own full copies and the bridge keeps them the same both ways: the first pairing brings over what live had, a task made on either hub appears on the other, a note written on dev, a Work transcript saved on live and a chat message (with its sender\'s key) reach the other hub, a hub that was down catches up, two edits of one task made apart end equal on both with the losing one kept in full in the task\'s activity, a malformed record sent to /__sync/ is refused and never applied while a kind from a newer build is kept, nothing without the secret (or through a proxy) is accepted, an account made on live signs in on dev with the same password while sessions stay each hub\'s own, /api/status shows the bridge up, and once equal nothing goes back and forth';
 const R532_LABEL = 'Agent mail in the page (T-298, T-517): t-user sees every message to and from their agent as a thread per agent pair, both directions with who, kind and time, and a message that went into one of their sessions opens that session; with the page open a new message from mills notifies, muting the pair stops the notifications (mills\'s next message is refused) but keeps the messages, Do Not Disturb mutes the notification only (the message is there); "pause my inbox" and "ask me first" change the hub\'s settings; a held hand-off shows an accept / decline card and accepting it makes the hub accept it (the task is re-assigned to t-user); the hub serves agents.js and the page loads it with its button, panel and menu tile';
@@ -1464,7 +1465,7 @@ async function setup() {
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
-    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, work: { shapeToolOutput: true } /* R740: tool output shaped on the relay (default: on for dev only) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
+    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, work: { shapeToolOutput: true, interject: true } /* R740: tool output shaped on the relay (default: on for dev only); T-492: a run's stdin stays open so R918 can interject */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
   // a stand-in for the server's Linux accounts (R159): t-user has one and linked it (its ~/uploaded_files exists and the
   // hub may write it); t-admin has none
@@ -6849,6 +6850,29 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const id of Object.keys(L533)) check(id, L533[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen).slice(0, 400));
     }
   }
+  // R918 (T-492): an interject reaches a run that is still working. A run started with streamed input keeps its stdin,
+  // so an entry queued "at the next pause" goes down it while the run is busy, and the run goes on with it instead of being
+  // stopped or restarted. The Rust hub runs Work, so this is --rust-hub's.
+  async function r918Check() {
+    const seen = {};
+    const post = (body) => fetch(H + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify(body) }).then((r) => r.text()).catch(() => {});
+    post({ message: 'SLOW r918 a first turn' });
+    for (let i = 0; i < 40; i++) { const d = (await call('/api/work/attach?run=&after=0', U)).data || {}; seen.run = d.run || ''; if (seen.run && d.busy) break; await sleep(100); }
+    seen.queuePost = (await call('/api/work/queue', U, { queue: [{ text: 'r918 interject now', kind: 'interject' }], sendNow: null })).status;
+    let d = (await call('/api/work/attach?run=' + seen.run + '&after=0', U)).data || {}, all = [...(d.events || [])], calm = 0;
+    for (let i = 0; i < 120 && calm < 3; i++) {
+      d = (await call(`/api/work/attach?run=${seen.run}&after=${d.next || 0}`, U)).data || {}; all.push(...(d.events || []));
+      calm = d.busy ? 0 : calm + 1; await sleep(150);
+    }
+    seen.taken = all.filter((e) => e.type === 'interject_taken').map((e) => e.text).join(',');
+    seen.echo = all.filter((e) => e.type === 'assistant').map((e) => JSON.stringify(e)).filter((t) => t.includes('INTERJECTED: r918 interject now')).length;
+    seen.ended = !d.busy && calm >= 3;
+    const after = (await call('/api/work/current', U)).data || {};
+    seen.left = JSON.stringify(after.queue || []);
+    await call('/api/work/queue', U, { queue: [], sendNow: null });
+    check('R918', R918_LABEL, seen.taken === 'r918 interject now' && seen.echo >= 1 && seen.ended && seen.left === '[]', JSON.stringify(seen));
+  }
+
   await block('session-list', async () => {
   if (RUST_HUB) { await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
   });
@@ -6860,6 +6884,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   });
   await block('agents-panel', async () => {
   await r917Check();
+  });
+  await block('interject', async () => {
+  if (RUST_HUB) await r918Check(); else skip('R918', R918_LABEL, 'the Rust hub runs Work: --rust-hub runs it');
   });
   await block('api-access-page', async () => {
   await r565Check(); // T-369 G4: Settings → API access page side (both modes)

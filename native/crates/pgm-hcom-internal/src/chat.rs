@@ -1329,6 +1329,9 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
     let vis = people_for(hub, u, &us); let outside = c.is_outside(u);
     let ok = |v: Value| json!({ "ok": true, "result": v }); let no = |e: String| json!({ "ok": false, "error": e });
     let disp = |x: &str| hub.name_of(x);
+    // T-511: a message a run posts says which AI it was, as the hub named its run ("Sponge · DeepSeek"), never "· Claude"
+    // for a model of another family; a caller with no label keeps the old name.
+    let label = args["_label"].as_str().filter(|l| !l.trim().is_empty()).map(String::from).unwrap_or_else(|| format!("{} · Claude", disp(u)));
     let now = now_ms() as i64;
     // (plans/presence.md: with the label, working / accepting work, do not disturb and the status text, so an AI can check
     // before it assigns or messages)
@@ -1375,7 +1378,6 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
             // the person's own rules where they post: timeouts, permissions, the new-member wait, slowmode
             let place = if conv.is_empty() || conv == "room" { "room".to_string() } else { conv.clone() };
             if to.is_empty() { let ctx = ctx!(hub, us.clone()); let why = c.guilds.post_check(&place, u, false, false, &ctx); if !why.is_empty() { return no(why); } }
-            let label = format!("{} · Claude", disp(u));
             let seq = agent_say(hub, &text, &to, &label, u, if conv != "room" { &conv } else { "" });
             if to.is_empty() { c.guilds.note_post_by(&place, u); }
             ok(json!({ "posted": true, "seq": seq, "as": label, "to": if !to.is_empty() { to } else if !conv.is_empty() && conv != "room" { conv } else { "everyone".into() } }))

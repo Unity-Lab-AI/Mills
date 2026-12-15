@@ -184,7 +184,7 @@ impl Modules {
         if self.instance.allows("mirror") { self.mirror.changed(&self.board, out.changes.clone()); }
         out
     }
-    fn actor(&self, user: &str, agent: bool) -> board::Actor { board::Actor { user: user.to_string(), agent, name: self.name_of(user) } }
+    fn actor(&self, user: &str, agent: bool) -> board::Actor { board::Actor::new(user, agent, &self.name_of(user)) }
 }
 /// Presence on the board (T-262): every task card in `v` (the board view, a list, one task, the calendar) gains, add-only,
 /// `holder` (the live status of whoever holds its claim: user, name, presence, label, working, since, text, offline) and
@@ -330,7 +330,7 @@ pub fn start_background(hub: &Arc<Hub>) {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             loop {
                 let h2 = h.clone();
-                let ops = move |op: &str, b: &Value| -> Value { let fa = board::Actor { user: "forgejo".into(), agent: false, name: "Forgejo".into() }; h2.mods.board_op(op, &fa, b).body };
+                let ops = move |op: &str, b: &Value| -> Value { let fa = board::Actor::new("forgejo", false, "Forgejo"); h2.mods.board_op(op, &fa, b).body };
                 h.mods.mirror.poll(&h.mods.board, &ops).await;
                 tokio::time::sleep(every).await;
             }

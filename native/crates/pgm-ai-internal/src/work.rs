@@ -48,11 +48,16 @@ struct Run { /** the session's journal (T-331): every event also goes there */ j
     dir: String, tasks: Vec<String>,
     /// The PGM session this run follows on the Jcode PGM Server (T-376 stage 3, crate::pgm_work: "ps-…"); "" = a run of its own here.
     pgm: String,
+    /// The name this run's changes are recorded under (T-511: "Sponge · Claude", "Sponge · DeepSeek"): its person and its
+    /// own family, made once when it starts from the model it really runs. "" = unknown (a run that started elsewhere),
+    /// and then the hub records it the way it always did.
+    actor: String,
     /// T-492: the writer of this run's streamed input while it is open. A run started with `--input-format stream-json`
     /// (`work.interject`) keeps its stdin, so a message can reach it at the next pause; an interject goes down this as one
     /// JSON line. It is taken out when the run's first `result` arrives (and with the record when the run ends), which
-    /// closes stdin and lets the process exit exactly as it always did. `interjects` counts what has been written.
-    stdin: Option<tokio::sync::mpsc::Sender<String>>, interjects: usize }
+    /// closes stdin and lets the process exit exactly as it always did. `interjected` is what has been written down it,
+    /// so an entry the page saves again is never written twice.
+    stdin: Option<tokio::sync::mpsc::Sender<String>>, interjected: Vec<String> }
 /// Who a tool call is, as the hub's own records say (never a header the caller typed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
@@ -297,23 +302,37 @@ impl Work {
         if let Some(r) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(key) { r.stdin = None; }
     }
 
-    /// Hand the queued interjects to a run that is still going (T-492): one JSON line down its open stdin each, counted so
-    /// the same entry is never written twice. Answers what it took, so the page can drop those entries from its own queue.
+    /// Hand the queued interjects to a run that is still going (T-492): one JSON line down its open stdin each, kept in
+    /// the run's own record so the same entry is never written twice (the page saves its queue whole, so the same entry
+    /// comes back in the list until the hub says it was taken). Answers what it took this time, so the page drops those
+    /// entries from its own queue and the hub drops them from the saved one.
     pub(crate) fn interject(&self, key: &str, entries: &[String]) -> Vec<String> {
         let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         let Some(r) = runs.get_mut(key) else { return vec![] };
-        let Some(tx) = r.stdin.as_ref() else { return vec![] };
+        let Some(tx) = r.stdin.clone() else { return vec![] };
         let mut took = Vec::new();
-        while r.interjects < entries.len() {
-            let text = entries[r.interjects].clone();
-            if tx.try_send(crate::harness::claude_input_line(&text)).is_err() { break; }
-            r.interjects += 1;
-            took.push(text);
+        for text in entries {
+            if r.interjected.iter().any(|t| t == text) { continue; }
+            // a full pipe (the child is not reading) keeps the rest queued for the next turn rather than blocking this
+            if tx.try_send(crate::harness::claude_input_line(text)).is_err() { break; }
+            r.interjected.push(text.clone());
+            took.push(text.clone());
         }
         took
     }
 
 
+    /// The name the hub records this run's changes under (T-511): the run's own label when it started here ("Sponge ·
+    /// DeepSeek"), else the way it always was ("Sponge · Claude"). `run` is the run id its tool calls carry ("" = the
+    /// person's first run of that account).
+    pub fn actor_label(&self, person: &str, run: &str) -> String {
+        let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let found = runs.values().find(|r| !run.is_empty() && r.id == run).or_else(|| runs.values().find(|r| r.account.eq_ignore_ascii_case(person) && (!r.id.is_empty())));
+        match found.map(|r| r.actor.as_str()).filter(|x| !x.is_empty()) {
+            Some(a) => a.to_string(),
+            None => if person.is_empty() { "Claude".to_string() } else { format!("{person} · Claude") },
+        }
+    }
     pub fn busy_key(&self, key: &str) -> bool { self.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key) }
     /// The run key of a run of theirs that waits for something from their browser: the primary session's first.
     fn run_key_of(&self, u: &str) -> Option<String> { let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner()); if runs.contains_key(u) { return Some(u.to_string()); } let p = format!("{u}#"); runs.keys().find(|k| k.starts_with(&p)).cloned() }
@@ -819,7 +838,7 @@ impl Work {
             return Some((r.id.clone(), rx, false, r.secret.clone()));
         }
         let (id, secret) = (pgm_core_internal::crypto::random_hex(8), pgm_core_internal::crypto::random_hex(24));
-        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into(), stdin: None, interjects: 0 });
+        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into(), actor: String::new(), stdin: None, interjected: Vec::new() });
         drop(runs);
         self.busy_changed.notify_one();
         Some((id, rx, true, secret))
@@ -1264,7 +1283,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let jf = sessions::journal_file(a, &sx);
     if std::fs::metadata(&jf).map(|m| m.len() > sessions::JOURNAL_MAX).unwrap_or(false) { pgm_core_internal::store::global().flush(); let _ = std::fs::rename(&jf, jf.with_extension("old.jsonl")); pgm_core_internal::store::forget_hot(&jf); }
     pgm_core_internal::store::global().append_line(&jf, &json!({ "run": run_id, "at": now_ms(), "user": message, "fresh": fresh }));
-    w.runs.lock().unwrap_or_else(|e| e.into_inner()).insert(sx.key.clone(), Run { journal: Some(jf), id: run_id.clone(), tx: tx.clone(), pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: s(&prov, "id"), project: wd.project.clone(), branch: wd.branch.clone(), started: now_ms(), secret: run_secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if !sx.primary || planner { sx.sid.clone() } else { String::new() }, started_by: test_started_by(&b).unwrap_or_else(|| a.username.clone()), machines: Vec::new(), dir: wd.dir.display().to_string(), tasks: Vec::new(), pgm: String::new(), stdin: None, interjects: 0 });
+    w.runs.lock().unwrap_or_else(|e| e.into_inner()).insert(sx.key.clone(), Run { journal: Some(jf), id: run_id.clone(), tx: tx.clone(), pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: s(&prov, "id"), project: wd.project.clone(), branch: wd.branch.clone(), started: now_ms(), secret: run_secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if !sx.primary || planner { sx.sid.clone() } else { String::new() }, started_by: test_started_by(&b).unwrap_or_else(|| a.username.clone()), machines: Vec::new(), dir: wd.dir.display().to_string(), tasks: Vec::new(), pgm: String::new(), actor: crate::identity::Identity::of(&prov, &model, &hub.name_of(&a.username), "", "work").actor_label(), stdin: None, interjected: Vec::new() });
     // its id first, so the page can join it again after a reload (/api/work/attach); older pages ignore it
     w.emit(&sx.key, json!({ "type": "bridge_run", "id": run_id, "session": sx.sid }));
     pgm_core_internal::obs::count("vr_runs_started", &[("harness", harness), ("kind", &kind)]);
@@ -1455,6 +1474,11 @@ pub async fn tool(hub: &Arc<dyn AiHub>, which: &str, account: &str, b: &Value) -
 async fn tool_inner(hub: &Arc<dyn AiHub>, which: &str, caller: &Caller, b: &Value) -> Value {
     let account = caller.account.as_str();
     let (name, args) = (s(b, "name"), if b["args"].is_object() { b["args"].clone() } else { json!({}) });
+    // T-511: a change the hub records (a board note, a team note, a rule, a chat message) carries the run's own name: its
+    // person and its own family, never "Claude" for a model of another family. The hub makes it, never the caller.
+    let label = hub.work().actor_label(&hub.name_of(account), &caller.run);
+    let mut args = args;
+    if let Some(m) = args.as_object_mut() { m.remove("_label"); m.insert("_label".into(), json!(label)); }
     // a planner session's run (its relay names the session): the hub refuses what a planner may not do, whatever the tool list said (T-275)
     if let Some(a) = hub.account(account) { if sessions::is_planner(&a, b["session"].as_str().unwrap_or("")) {
         let why = planner_refusal(which, &name, &args); if !why.is_empty() { return json!({ "ok": false, "error": why }); }
@@ -1946,6 +1970,18 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             };
             st["queue"] = json!(q.iter().filter_map(clean).take(50).collect::<Vec<_>>());
             st["sendNow"] = text_of(&b["sendNow"]).map(Value::String).unwrap_or(Value::Null);
+            // T-492: an entry queued "at the next pause" goes down the running session's open stdin now (the harness
+            // holds it until its next pause). What it took comes out of the queue and is told to the page
+            // (interject_taken); what it could not take (no run, no stdin, a full pipe) stays queued for after the reply.
+            let waking: Vec<String> = st["queue"].as_array().map(|qs| qs.iter().filter(|m| m["kind"] == json!("interject")).filter_map(|m| m["text"].as_str().map(String::from)).collect()).unwrap_or_default();
+            if !waking.is_empty() {
+                let took = w.interject(&sx.key, &waking);
+                if !took.is_empty() {
+                    st["queue"] = json!(st["queue"].as_array().cloned().unwrap_or_default().into_iter().filter(|m| !(m["kind"] == json!("interject") && took.iter().any(|t| m["text"].as_str() == Some(t.as_str())))).collect::<Vec<_>>());
+                    sessions::save_scurrent(a, &sx, &mut st);
+                    for t in &took { w.emit_key(&sx.key, json!({ "type": "interject_taken", "text": t })); }
+                }
+            }
             let n = st["queue"].as_array().map(|x| x.len()).unwrap_or(0);
             sessions::save_scurrent(a, &sx, &mut st);
             answer(200, json!({ "ok": true, "queue": n }))
@@ -2306,7 +2342,7 @@ mod tests {
     fn put_run(w: &Work, key: &str, account: &str, sid: &str, sess_env: &str, secret: &str, id: &str, remote: &str) {
         let (tx, _rx) = mpsc::unbounded_channel();
         w.runs.lock().unwrap().insert(key.into(), Run { journal: None, id: id.into(), tx, pid: None, remote: remote.into(), pending: HashMap::new(), ev: RunLog::default(), last: 0, answered: false, prov: String::new(), project: String::new(), branch: String::new(), started: 0,
-            secret: secret.into(), account: account.into(), sid: sid.into(), sess_env: sess_env.into(), started_by: account.into(), machines: Vec::new(), dir: String::new(), tasks: Vec::new(), pgm: String::new(), stdin: None, interjects: 0 });
+            secret: secret.into(), account: account.into(), sid: sid.into(), sess_env: sess_env.into(), started_by: account.into(), machines: Vec::new(), dir: String::new(), tasks: Vec::new(), pgm: String::new(), actor: String::new(), stdin: None, interjected: Vec::new() });
     }
     /// T-308: the per-run secret names the run; the account and session come from the run record; a header that disagrees is refused;
     /// the deprecated shared secret still works (and says so); nothing else is ours.
