@@ -287,7 +287,7 @@
       if (t.archivedAt) btn('reply', 'Restore', () => op('restore', { id: t.id }).then(() => openDetail(t.id)));
       else if (t.status === 'done' && B.data.archive) btn('archive', 'Archive', () => op('archive', { id: t.id }).then(() => openDetail(t.id)));
     }
-    if (OPT.ai) btn('bot', 'Give to Claude', () => giveToClaude(t));
+    if (OPT.ai) btn('bot', 'Give to the AI', () => giveToClaude(t));
     if (!held) btn('share', 'Delegate', () => delegate(t)); // hand it to a teammate with a signed note (assignee + note in one step)
     if (!held) {
       const del = btn('trash', 'Delete', async () => {
@@ -396,15 +396,15 @@
         const top = el('div', 'bdTop'); top.append(el('span', 'bdId', t.id));
         if (t.priority) top.append(priBadge(t));
         if (t.dueAt) top.append(el('span', 'bdDue ' + dueClass(t), fmtDue(t.dueAt)));
-        if (t.claim) top.append(el('span', 'bdMuted', (t.claim.agent ? 'Claude · ' : '') + minsLeft(t.claim.until) + ' min'));
+        if (t.claim) top.append(el('span', 'bdMuted', (t.claim.agent ? 'AI · ' : '') + minsLeft(t.claim.until) + ' min'));
         r.append(top, el('div', 'bdTitle', t.title));
         const acts = el('div', 'tpActs');
-        const give = label(el('button', 'ghost'), 'bot', 'Claude'); give.type = 'button'; give.title = 'Put this task in the box for Claude'; give.onclick = () => giveToClaude(t);
+        const give = label(el('button', 'ghost'), 'bot', 'AI'); give.type = 'button'; give.title = 'Put this task in the box for the AI'; give.onclick = () => giveToClaude(t);
         const openB = label(el('button', 'ghost'), 'board', 'Open'); openB.type = 'button'; openB.onclick = () => { B.board = t.board; showScreen('board'); openDetail(t.id); };
         if (OPT.ai) acts.append(give); acts.append(openB); r.append(acts); host.append(r);
       }
     };
-    section('Held by you or your Claude', held, 'Nothing claimed.');
+    section('Held by you or your AI', held, 'Nothing claimed.');
     section('Due within a week', soon, 'Nothing due.');
     section('Assigned to you', mine, 'Nothing else assigned.');
   }
@@ -440,14 +440,14 @@
         if (t.priority) r.append(priBadge(t));
         r.append(el('span', 'bdTitle', t.title));
         if (t.dueAt) r.append(el('span', 'bdDue ' + dueClass(t), fmtDue(t.dueAt)));
-        if (t.claim) r.append(el('span', 'bdMuted', (t.claim.agent ? 'Claude · ' : 'held · ') + minsLeft(t.claim.until) + ' min'));
+        if (t.claim) r.append(el('span', 'bdMuted', (t.claim.agent ? 'AI · ' : 'held · ') + minsLeft(t.claim.until) + ' min'));
         const acts = el('div', 'mdActs');
         const b = (icon, text, fn, title) => { const x = label(el('button', 'ghost'), icon, text); x.type = 'button'; x.title = title || text; x.onclick = fn; acts.append(x); };
         b('check', 'Done', () => op('complete', { id: t.id }).then(renderMyDay));
         b('calendar', 'Tomorrow', () => shift(t, 1), 'Move the due date to tomorrow');
         b('repeat', 'Next week', () => shift(t, 7), 'Move the due date a week on');
         b('board', 'Open', () => { $('myDay').hidden = true; B.board = t.board; showScreen('board'); openDetail(t.id); });
-        if (OPT.ai) b('bot', 'Claude', () => { $('myDay').hidden = true; giveToClaude(t); });
+        if (OPT.ai) b('bot', 'AI', () => { $('myDay').hidden = true; giveToClaude(t); });
         r.append(acts); body.append(r);
       }
     };

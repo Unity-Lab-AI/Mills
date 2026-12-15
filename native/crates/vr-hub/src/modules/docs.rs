@@ -174,7 +174,13 @@ fn in_wiki_or_400(path: &str) -> Result<String, (u16, Value)> {
     if wiki::in_wiki(&p).is_none() { return Err(err(400, format!("Only the wiki's pages are changed here (Projects/<project>/docs/…); {p} is not one."))); }
     Ok(p)
 }
-fn author(hub: &Hub, u: &str, agent: bool) -> Author { let n = hub.mods.name_of(u); Author::new(&if agent { format!("{n} · Claude") } else { n }, &format!("{u}@viberoller")) }
+/// Who a vault commit is by: the person, or their AI named as its run says (`_label`, T-511: "Sponge · DeepSeek"), else
+/// "Sponge · Claude" the way it always was.
+fn author(hub: &Hub, u: &str, agent: bool, label: &str) -> Author {
+    let n = hub.mods.name_of(u);
+    let name = if !agent { n } else if label.trim().is_empty() { format!("{n} · Claude") } else { label.to_string() };
+    Author::new(&name, &format!("{u}@viberoller"))
+}
 fn current_fm(hub: &Hub, path: &str) -> Option<(String, Map<String, Value>)> { let t = std::fs::read_to_string(hub.mods.docs.vault.abs(path)).ok()?; let fm = wiki::front_matter(&t); Some((t, fm)) }
 fn mirror_refusal(fm: &Map<String, Value>) -> Option<(u16, Value)> {
     wiki::is_mirror(fm).then(|| err(403, format!("This page is mirrored from {} in the repository: edit it there (the wiki follows it).", fm.get("source").and_then(Value::as_str).unwrap_or("a repo file"))))
@@ -237,7 +243,7 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
             }
             // an AI's text is marked needs-review until a person accepts it (T-424)
             let marked; let text = if agent { marked = wiki::mark_needs_review(text); marked.as_str() } else { text };
-            let who = author(hub, u, agent);
+            let who = author(hub, u, agent, b["_label"].as_str().unwrap_or(""));
             let out = vault_out(d.vault.write(&path, text, Base::from_opt(b["base"].as_str()), &who, &format!("docs: write {path}")))?;
             if out["unchanged"] != json!(true) {
                 after_change(hub, &path, "write", &who.name, &out);
@@ -249,7 +255,7 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
         "delete" => {
             let path = in_wiki_or_400(&resolve(hub, &s("path"), &project))?;
             if let Some((_, fm)) = current_fm(hub, &path) { if let Some(x) = mirror_refusal(&fm) { return Err(x); } }
-            let who = author(hub, u, agent);
+            let who = author(hub, u, agent, b["_label"].as_str().unwrap_or(""));
             let base = match b["base"].as_str().filter(|x| !x.trim().is_empty()) { Some(r) => Base::Rev(r.to_string()), None => Base::Any };
             let out = vault_out(d.vault.remove(&path, base, &who))?;
             after_change(hub, &path, "delete", &who.name, &out);
@@ -258,7 +264,7 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
         "move" => {
             let from = in_wiki_or_400(&resolve(hub, &s("from"), &project))?; let to = in_wiki_or_400(&resolve(hub, &s("to"), &project))?;
             if let Some((_, fm)) = current_fm(hub, &from) { if let Some(x) = mirror_refusal(&fm) { return Err(x); } }
-            let who = author(hub, u, agent);
+            let who = author(hub, u, agent, b["_label"].as_str().unwrap_or(""));
             let base = match b["base"].as_str().filter(|x| !x.trim().is_empty()) { Some(r) => Base::Rev(r.to_string()), None => Base::Any };
             let out = vault_out(d.vault.mv(&from, &to, base, &who))?;
             after_change(hub, &from, "delete", &who.name, &out); after_change(hub, &to, "write", &who.name, &out);
@@ -266,7 +272,7 @@ pub fn op(hub: &Hub, u: &str, agent: bool, what: &str, b: &Value) -> (u16, Value
         }
         "restore" => {
             let path = in_wiki_or_400(&resolve(hub, &s("path"), &project))?;
-            let who = author(hub, u, agent);
+            let who = author(hub, u, agent, b["_label"].as_str().unwrap_or(""));
             let rev = s("rev");
             let out = vault_out(d.vault.restore(&path, (!rev.is_empty()).then_some(rev.as_str()), &who))?;
             if out["unchanged"] != json!(true) { after_change(hub, &path, "restore", &who.name, &out); }

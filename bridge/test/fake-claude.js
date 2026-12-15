@@ -24,8 +24,17 @@ const out = (ev) => process.stdout.write(JSON.stringify(ev) + '\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let input = '';
-process.stdin.on('data', (c) => { input += c; });
-process.stdin.on('end', async () => {
+// T-492: a streamed-input run (`--input-format stream-json`) gets one JSON line per message and the hub keeps the pipe
+// open, so this fake answers the FIRST line as it has always answered a message, answers any later line (an interject) at
+// once, the way a real run reads it at its next pause, and does not wait for the end of input before it starts.
+const STREAM = opt('--input-format') === 'stream-json';
+// T-492: the hub asks a binary whether it takes streamed input by running it with --help (it does that once per command,
+// before it starts a run that way). The real claude lists the flag; this fake must answer the same, or no run here streams.
+if (argv.includes('--help')) { console.log('Usage: claude [options]\n  --input-format <format>   text (default) or stream-json\n  --output-format <format>  text (default) or stream-json'); process.exit(0); }
+const contentOf = (line) => { try { const v = JSON.parse(line), m = v.message || {}; return typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map((b) => b.text || '').join('') : line); } catch { return line; } };
+let started = false;
+const extra = [];
+async function answer() {
   out({ type: 'system', subtype: 'init', session_id: session, model });
   if (input.includes('SLOWER')) await sleep(15000); else if (input.includes('SLOW')) await sleep(4000);
   // "DENIEDFIRST" (R484): a turn that ends with a refused tool first (a result with permission_denials, as a real run sends after each
@@ -506,4 +515,25 @@ process.stdin.on('end', async () => {
   out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, session_id: session, uuid: finalUuid, result: input.includes('FULLECHO') ? 'echo: ' + input : `echo: ${input.slice(-200)} | model=${model}`,
     ...(usage ? { modelUsage: { [model]: { inputTokens: 4000, outputTokens: 300, contextWindow: 200000 } } } : {}),
     ...(input.includes('DENIED') ? { permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_denied', tool_input: { command: 'rm -rf build' } }] } : {}) });
+  // a streamed run ends with its first result, as every run always did: the hub closes stdin then (so a message that
+  // arrives after this point is the next turn's, not ours)
+  if (STREAM) process.exit(0);
+}
+let buf = ''; // what has arrived and is not a whole line yet (streamed input only)
+process.stdin.on('data', (c) => {
+  if (!STREAM) { input += c; return; }
+  buf += c;
+  let nl;
+  while ((nl = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+    if (!started) { started = true; input = contentOf(line); answer(); } // the run's own message, answered as always
+    // an interject: a real run reads it at its next pause, during the turn it is already on, so this fake answers it right
+    // away and the turn's own result still ends the run
+    else { const t = contentOf(line); extra.push(t); out({ type: 'assistant', session_id: session, message: { model, content: [{ type: 'text', text: 'INTERJECTED: ' + t }] } }); }
+  }
+});
+process.stdin.on('end', async () => {
+  if (STREAM) return; // a streamed run ends with its first result (the hub closes stdin then)
+  await answer();
 });

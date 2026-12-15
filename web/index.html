@@ -193,12 +193,42 @@
   #queuePanel button { padding: .15rem .5rem; font-size: .74rem; } #queuePanel button.danger { color: var(--bad); border-color: var(--bad); }
   #queuePanel .qpList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
   #queuePanel .qpItem { border: 1px dashed var(--muted); border-radius: 8px; padding: .3rem .45rem; } #queuePanel .qpItem.now { border-style: solid; border-color: var(--accent); }
+  #queuePanel .qpItem.interject { border-style: solid; border-color: var(--warn, #d9a300); } #queuePanel .qpKind { color: var(--warn, #d9a300); font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; border: 1px solid currentColor; border-radius: .5rem; padding: 0 .3rem; }
   #queuePanel .qpRow { display: flex; align-items: center; gap: .3rem; } #queuePanel .qpPlace { flex: 1; color: var(--muted); font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
   #queuePanel .qpText { margin-top: .2rem; white-space: pre-wrap; word-break: break-word; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   #queuePanel .qpItem.open .qpText { display: block; }
   #queuePanel .qpNote { color: var(--muted); } #queuePanel .qpSub { color: var(--muted); font-size: .72rem; margin-top: .3rem; border-top: 1px solid var(--line); padding-top: .4rem; }
   #queuePanel .qpOther { display: flex; gap: .4rem; text-align: left; width: 100%; } #queuePanel .qpOT { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #queuePanel .qpON { color: var(--muted); }
   @media (max-width: 760px) { #queuePanel { position: absolute; top: 0; right: 0; bottom: 0; width: min(20rem, 88%); z-index: 5; box-shadow: -6px 0 18px rgba(0, 0, 0, .25); } }
+  /* ── the "My agents" panel (web/agents-panel.js, T-490 / T-514): one card per agent this run started ── */
+  #myAgents { flex: none; width: 17rem; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: .5rem .6rem; font-size: .8rem; display: flex; flex-direction: column; gap: .45rem; }
+  #myAgents[hidden] { display: none; }
+  #myAgents .agPHead { display: flex; align-items: baseline; gap: .45rem; } #myAgents .agPSum { flex: 1; color: var(--muted); font-size: .74rem; }
+  #myAgents .agPClose { padding: 0 .3rem; }
+  #myAgents .agCard { border: 1px solid var(--line); border-radius: 8px; padding: .4rem .5rem; display: flex; flex-direction: column; gap: .25rem; background: var(--bg); }
+  #myAgents .agCard.agStatus-running { border-color: var(--accent); }
+  #myAgents .agCard.agStatus-failed { border-color: var(--bad); }
+  #myAgents .agCard.agStatus-done, #myAgents .agCard.agStatus-unknown { opacity: .72; }
+  #myAgents .agCard[tabindex] { cursor: pointer; } #myAgents .agCard[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #myAgents .agHead { display: flex; align-items: baseline; gap: .35rem; flex-wrap: wrap; }
+  #myAgents .agName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #myAgents .agRole { color: var(--muted); font-size: .7rem; }
+  #myAgents .agStatus { margin-left: auto; color: var(--muted); font-size: .68rem; text-transform: uppercase; letter-spacing: .03em; }
+  #myAgents .agStatus.agStatus-running { color: var(--accent); }
+  #myAgents .agStatus.agStatus-waiting { color: var(--warn, #d9a300); }
+  #myAgents .agStatus.agStatus-done { color: var(--good); }
+  #myAgents .agStatus.agStatus-failed { color: var(--bad); }
+  #myAgents .agFoot { display: flex; gap: .4rem; color: var(--muted); font-size: .7rem; min-width: 0; }
+  #myAgents .agTool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #myAgents .agTokens { margin-left: auto; white-space: nowrap; }
+  #myAgents .agNote { color: var(--muted); }
+  /* one agent open at a time (T-514): the card it belongs to, and its own view under it */
+  #myAgents .agCard.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  #myAgents .agDetail { border: 1px solid var(--line); border-top: 2px solid var(--accent); border-radius: 8px; margin: -.25rem 0 .1rem .6rem; padding: .4rem .5rem; display: flex; flex-direction: column; gap: .2rem; background: var(--panel); }
+  #myAgents .agRow { display: flex; gap: .5rem; align-items: baseline; min-width: 0; }
+  #myAgents .agKey { color: var(--muted); font-size: .7rem; width: 4.2rem; flex: none; }
+  #myAgents .agVal { font-size: .74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agStrip { margin-left: .35rem; color: var(--muted); font-size: .72rem; }
+  @media (max-width: 760px) { #myAgents { position: absolute; top: 0; right: 0; bottom: 0; width: min(20rem, 88%); z-index: 5; box-shadow: -6px 0 18px rgba(0, 0, 0, .25); } }
   /* ── the agent threads (web/agents.js, T-298): a sidebar like the queue's; per agent pair, both directions, the held card ── */
   #agentsPanel { flex: none; width: 23rem; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: .5rem .6rem; font-size: .8rem; display: flex; flex-direction: column; gap: .45rem; }
   #agentsPanel[hidden], #agentsBtn[hidden], #goAgents[hidden] { display: none; }
@@ -469,6 +499,7 @@
   #composer textarea { resize: none; height: 4.2rem; }
   .sendCol { display: flex; flex-direction: column; gap: .4rem; }
   .sendCol button { white-space: nowrap; min-width: 6.5rem; }
+  .sendCol #interject { white-space: normal; max-width: 9rem; line-height: 1.15; }
   button.dictate.on { background: var(--bad); color: #fff; border-color: var(--bad); animation: recPulse 1.2s infinite; }
   button.dictate.armed { background: var(--good); color: #111; border-color: var(--good); }
   .msg.me.queued { opacity: .6; border: 1px dashed var(--muted); }
@@ -1187,7 +1218,7 @@
     <section class="menuSec" data-menusec="productivity" aria-label="Productivity">
       <h2>Productivity</h2>
       <div class="choices">
-        <button id="goWork" class="tile"><svg class="ic lead"><use href="#i-code"/></svg>Work<small>Claude, your files and the team, side by side</small></button>
+        <button id="goWork" class="tile"><svg class="ic lead"><use href="#i-code"/></svg>Work<small>the AI, your files and the team, side by side</small></button>
         <button id="goStory" class="tile"><svg class="ic lead"><use href="#i-board"/></svg>Storyboard<small>One canvas per project: cards, files, threads and arrows, with an AI that remembers</small></button>
         <button id="goCompany" class="tile"><svg class="ic lead"><use href="#i-users"/></svg>Company<small>A team of AI agents on a project: org chart, goals and issues, heartbeats, budgets, your approvals</small><span class="badge" id="companyBadge" hidden></span></button>
         <button id="goChat" class="tile"><svg class="ic lead"><use href="#i-chat"/></svg>Chat<small>Servers, channels, groups and calls, end-to-end encrypted</small><span class="badge" id="chatBadge" hidden></span></button>
@@ -1485,7 +1516,7 @@
 <!-- My day (web/board.js): the planner view over the tasks assigned to or held by you -->
 <div id="myDay" class="modal" hidden>
   <div class="box">
-    <div class="bar"><span id="mdTitle">My day</span><button class="ghost" id="mdClaude" title="Put a planning request in Claude's box in Work"><svg class="ic lead"><use href="#i-bot"/></svg>Plan with Claude</button><button class="ghost" id="mdClose">Close</button></div>
+    <div class="bar"><span id="mdTitle">My day</span><button class="ghost" id="mdClaude" title="Put a planning request in the AI's box in Work"><svg class="ic lead"><use href="#i-bot"/></svg>Plan with the AI</button><button class="ghost" id="mdClose">Close</button></div>
     <div class="setBody" id="mdBody"></div>
   </div>
 </div>
@@ -1827,6 +1858,7 @@
         <button type="button" class="ghost" id="coviewBtn" hidden title="Co-view: everyone you pick follows what you have open (screen, board task, note, chat) live in their own page">Co-view</button>
         <button type="button" class="ghost" id="gitBtn" title="Git at a glance: what changed in your own worktree, stage, commit, update, merge">Git</button>
         <button type="button" class="ghost" id="queueBtn" aria-expanded="false" aria-controls="queuePanel" title="Queued messages: see, copy or cancel what is still to go">Queue<span id="queueBadge" class="qBadge" hidden></span></button>
+        <button type="button" class="ghost" id="myAgentsBtn" aria-expanded="false" aria-controls="myAgents" title="My agents: none yet">My agents<span id="myAgentsStrip" class="agStrip" hidden></span></button>
         <button type="button" class="ghost" id="agentsBtn" hidden aria-expanded="false" aria-controls="agentsPanel" title="Agent threads: what your agent and the others' say to each other, and your say in it">Agents<span id="agentsBadge" class="qBadge" hidden></span></button>
         <button class="ghost min" data-min="chat" title="Minimize">—</button></div>
       <div id="xferNote" class="xferNote" hidden role="note"></div>
@@ -1849,9 +1881,10 @@
       <div id="orUseBar" class="orUseBar" hidden role="status"></div>
       <div id="useBar" hidden role="status"></div><!-- what this run uses on your computer: web/machines.js (T-314) -->
       <div id="logRow"><!-- the conversation, and the queue panel next to it (web/queue.js, T-188) -->
-        <div id="log"><div class="sys">Tell Claude what you need. Open a folder on your PC first so it can build and edit files there.</div></div>
+        <div id="log"><div class="sys">Tell the AI what you need. Open a folder on your PC first so it can build and edit files there.</div></div>
         <aside id="queuePanel" hidden aria-label="Queued messages"></aside>
         <aside id="agentsPanel" hidden aria-label="Agent threads"></aside><!-- web/agents.js (T-298) -->
+        <aside id="myAgents" hidden aria-label="My agents"></aside><!-- web/agents-panel.js (T-490 / T-514): one card per agent this run started -->
       </div>
       <div id="slashMenu" hidden></div>
       <div id="hwMenu" hidden></div><!-- the Hyper Workflows matching "/hyperwork <name>" (web/hyperwork.js, T-207) -->
@@ -1862,9 +1895,10 @@
           <button type="button" class="ghost attPlus" id="enhance" title="Enhance this prompt: a throw-away Claude rewrites it clearer and task by task, keeping everything you said (not a session, nothing of this conversation goes with it). You read it before sending; click again to get your own text back." aria-label="Enhance the prompt"><svg class="ic"><use href="#i-sparkle"/></svg></button>
         </div>
         <input type="file" id="workFiles" multiple hidden>
-        <textarea id="input" placeholder="Tell Claude what to build…  (Enter to send, Shift+Enter for a new line)"></textarea>
+        <textarea id="input" placeholder="Tell the AI what to build…  (Enter to send, Shift+Enter for a new line)"></textarea>
         <div class="sendCol">
-          <button type="submit" id="send" title="Send. While Claude is busy: queue it for right after this reply.">Send</button>
+          <button type="submit" id="send" title="Send. While the AI is working: queue it for right after this reply.">Send</button>
+          <button type="button" class="ghost" id="interject" title="Interject at the next pause: it reaches the AI while it is still working, after the tool call it is on finishes. It never stops or breaks the run.">Interject at the next pause</button>
           <button type="button" class="ghost dictate" id="workDictate" hidden><svg class="ic lead"><use href="#i-talk"/></svg>Talk</button>
           <button type="button" class="ghost" id="stop" hidden title="Stop Claude. With text in the box: stop and send that text right away.">Stop</button>
         </div>
@@ -1938,11 +1972,13 @@
 <script src="attach.js"></script>
 <script src="board.js"></script>
 <script src="menu.js"></script>
+<script src="identity.js"></script><!-- what an AI is: family · model · persona (T-489) -->
 <script src="sessions.js"></script>
 <script src="queue.js"></script>
 <script src="apisetup.js"></script>
 <script src="tools.js"></script>
 <script src="agents.js"></script>
+<script src="agents-panel.js"></script><!-- My agents: a card per agent (T-490) -->
 <script>
 MD.isDark = () => !lightTheme; // diagrams follow the light / dark theme
 MD.icon = (name, cls) => ic(name, cls); // markdown uses the same icon set (image links)
@@ -3032,6 +3068,10 @@ $('model').onchange = async () => {
 // empty or "Send now" when it has text: stop the current reply and send that text immediately,
 // ahead of anything queued.
 let busy = false, fresh = false, sendNowMessage = null;
+// T-492: whether this hub can hand an entry queued "at the next pause" to a run that is still working (its config
+// work.interject). The hub says so in /api/work/current; an older hub (or the JavaScript one) never can, and then the
+// button says the entry goes after the reply, so this page never promises what will not happen.
+let hubInterject = false;
 const queue = []; // { message, el }
 function updateStopButton() { $('stop').textContent = busy && $('input').value.trim() ? 'Send now' : 'Stop'; }
 function setBusy(b) { busy = b; $('send').textContent = b ? 'Queue' : 'Send'; $('stop').hidden = !b; updateStopButton(); gitRefresh(); }
@@ -3071,7 +3111,7 @@ const gitShow = (text, bad) => { const o = $('gitOut'); o.hidden = !text; o.text
 function gitRender(s) {
   gitState = s; const working = !!s.working || busy;
   $('gitBranch').textContent = s.branch || '…'; $('gitBranch').title = s.dir || '';
-  $('gitAB').textContent = s.exists === false ? (s.note || '') : (s.noBase ? '' : `${s.ahead} ahead · ${s.behind} behind ${s.base}`) + (s.rightBranch === false ? ' · on the wrong branch' : '') + (working ? ' · Claude is working' : '');
+  $('gitAB').textContent = s.exists === false ? (s.note || '') : (s.noBase ? '' : `${s.ahead} ahead · ${s.behind} behind ${s.base}`) + (s.rightBranch === false ? ' · on the wrong branch' : '') + (working ? ' · the AI is working' : '');
   const box = $('gitFiles'); box.textContent = '';
   const files = s.files || [];
   if (!files.length) { const d = document.createElement('div'); d.className = 'muted'; d.textContent = s.exists === false ? '' : 'Nothing changed' + (s.last ? ' · last: ' + s.last : ''); box.appendChild(d); }
@@ -3137,6 +3177,12 @@ function setWorkLibFiles(list, text) {
 const workFileBytes = async (f) => { const r = await api('/api/work/file/' + f.id); if (!r.ok) throw new Error(r.status === 404 ? 'no longer kept (30 days)' : r.statusText); return r.arrayBuffer(); };
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
+  submitWork('after');
+});
+// Interject at the next pause (T-523): the same message, queued with kind 'interject' so the hub can hand it to the run
+// at its next pause (it is still delivered when the reply ends until that delivery is wired). Idle, it is simply sent.
+$('interject').onclick = () => submitWork('interject');
+async function submitWork(kind) {
   let message = $('input').value.trim();
   const picked = workTray.files.slice(), fromLib = workLibFiles.slice();
   if (!message && !picked.length && !fromLib.length) return; // text, files, or both
@@ -3148,11 +3194,11 @@ $('composer').addEventListener('submit', async (e) => {
     finally { b.disabled = false; setBusy(busy); }
   }
   $('input').value = ''; updateStopButton(); $('slashMenu').hidden = true; SESSIONS.typing('');
-  if (busy || slotWait) enqueue(message); else send(message);
-});
+  if (busy || slotWait) enqueue(message, false, false, kind); else send(message);
+}
 // The queue (and a pending "Send now") is kept on the hub (bridge/work-state.js), so a reload, closing the
 // browser or a hub restart loses nothing: every change is saved, and opening Work brings the queue back.
-function saveQueue() { json('/api/work/queue', { method: 'POST', body: JSON.stringify({ queue: queue.map((q) => q.message), sendNow: sendNowMessage }) }).catch(() => {}); queuePanel.render(); }
+function saveQueue() { json('/api/work/queue', { method: 'POST', body: JSON.stringify({ queue: queue.map((q) => (q.kind === 'interject' ? { text: q.message, kind: 'interject' } : q.message)), sendNow: sendNowMessage }) }).catch(() => {}); queuePanel.render(); }
 // The queue panel (web/queue.js, T-188): every message still to go, with cancel / copy, one or all; it changes the
 // queue only through these, so the bubbles, the hub's copy and the people watching a share stay the same as the panel.
 function cancelQueued(it) { // the queue panel's cancel, and the menu of a queued bubble
@@ -3162,7 +3208,7 @@ function cancelQueued(it) { // the queue panel's cancel, and the menu of a queue
 }
 const queuePanel = typeof QUEUE === 'undefined' ? { render() {}, setOpen() {} } : QUEUE.mount({
   box: $('queuePanel'), button: $('queueBtn'), badge: $('queueBadge'), store,
-  queue: () => queue.map((q) => q.message), sendNow: () => sendNowMessage,
+  queue: () => queue.map((q) => ({ text: q.message, kind: q.kind || 'after' })), sendNow: () => sendNowMessage,
   sessions: () => ((SESSIONS.data() || {}).sessions) || [], current: () => SESSIONS.onScreen(), titleOf: SESSIONS.titleOf,
   open: (id) => openWorkSession(id),
   cancel: cancelQueued,
@@ -3182,6 +3228,13 @@ const agentsPanel = typeof AGENTS === 'undefined' ? { start() {}, stop() {}, ren
   open: (id) => { showScreen('shell'); openWorkSession(id); },
   notify: (n) => agentNotify(n),
   note: (text, bad) => sys(text, bad),
+});
+// The "My agents" panel (web/agents-panel.js, T-490 / T-514): one card per agent this AI has started (Claude Code's
+// subagents and its background shell / MCP tasks, the hub's `agent` records from run_agents.rs), fed by the `agent`
+// and `agents` events of a run; the button carries the one-line count, and open / closed is remembered (vr.agentsPanel).
+const myAgentsPanel = typeof VR_AGENTS_PANEL === 'undefined' ? { render() {}, apply() {}, setOpen() {} } : VR_AGENTS_PANEL.mount($('myAgents'), {
+  button: $('myAgentsBtn'), strip: $('myAgentsStrip'), store,
+  empty: 'No agents. The agents this AI starts (subagents, shell or MCP tasks) appear here, one card each.',
 });
 // a new agent message: the page's own ways of telling (a sound, a toast in Work, the desktop app's notification when the
 // window is in the background); Do Not Disturb mutes all of them (the message is in the thread all the same)
@@ -3217,12 +3270,13 @@ if (typeof MENU !== 'undefined') MENU.attach(log, (t) => {
     cancel: () => { const i = queue.findIndex((q) => q.el === b); if (i >= 0) cancelQueued({ kind: 'queued', at: i, text: queue[i].message }); },
   });
 });
-function enqueue(message, restoring, first) { // first: back at the head of the queue (it was refused: over the session limit)
-  const el = bubble('me queued'); renderText(el, message); msgStatus(el, 'queued', first ? 'Waiting for a free session slot: goes as soon as one frees' : restoring ? 'Queued (kept through the restart / reload): goes next' : 'Queued: goes after the current reply');
+function enqueue(message, restoring, first, kind) { // first: back at the head of the queue (it was refused: over the session limit)
+  const k = kind === 'interject' ? 'interject' : 'after';
+  const el = bubble('me queued'); renderText(el, message); msgStatus(el, 'queued', first ? 'Waiting for a free session slot: goes as soon as one frees' : restoring ? 'Queued (kept through the restart / reload): goes next' : k === 'interject' ? (hubInterject ? 'Interject at the next pause: reaches the AI once the tool call it is on finishes' : 'Queued: goes after the current reply (this hub cannot interject)') : 'Queued: goes after the current reply');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'unqueue'; x.append(ic('close')); x.title = 'Remove from queue'; x.setAttribute('aria-label', 'Remove from queue');
   x.onclick = () => { const i = queue.findIndex((q) => q.el === el); if (i >= 0) queue.splice(i, 1); el.remove(); postLive(); saveQueue(); };
   el.prepend(x);
-  if (first && queue.length) { queue[0].el.before(el); queue.unshift({ message, el }); } else queue.push({ message, el });
+  if (first && queue.length) { queue[0].el.before(el); queue.unshift({ message, el, kind: k }); } else queue.push({ message, el, kind: k });
   scroll(); postLive();
   if (!restoring) saveQueue(); else queuePanel.render();
 }
@@ -3260,8 +3314,8 @@ async function send(message) {
   const gen = workGen, ac = new AbortController(); workAbort = ac;
   const mine = bubble('me'); renderText(mine, message); record('me', message); scroll(true); // you sent it: to the bottom
   const t0 = Date.now(); runOutcome = null; runEnded = false; curRun = null; runRes = { id: '', seen: new Set(), n: 0, out: 0, el: null }; stopRequested = false;
-  msgStatus(mine, 'working', 'Claude is working on this…');
-  const tick = setInterval(() => { if (!runOutcome) msgStatus(mine, 'working', 'Claude is working on this… ' + elapsed(t0)); }, 5000);
+  msgStatus(mine, 'working', 'The AI is working on this…');
+  const tick = setInterval(() => { if (!runOutcome) msgStatus(mine, 'working', 'The AI is working on this… ' + elapsed(t0)); }, 5000);
   setBusy(true); runModel = ''; stderrText = ''; showThinking();
   SESSIONS.autoTitle(message);
   try {
@@ -3566,6 +3620,14 @@ async function restorePlans() {
 }
 function handleEvent(ev) {
   if (typeof MACHINES !== 'undefined') MACHINES.onEvent(ev); // the in-use bar (web/machines.js, T-314)
+  if (ev.type === 'agent' || ev.type === 'agents') { myAgentsPanel.apply(ev); return; } // the run's agents, one card each (T-490)
+  // an interject the hub has already handed to the running run (T-492): it is in the run now, so this page drops it
+  // from its own queue (the hub's copy is updated by the next save) instead of sending it again after the reply
+  if (ev.type === 'interject_taken') {
+    const i = queue.findIndex((q) => q.kind === 'interject' && q.message === ev.text);
+    if (i >= 0) { queue[i].el.remove(); queue.splice(i, 1); queuePanel.render(); }
+    return;
+  }
   if (ev.type === 'bridge_run') { curRun = { id: ev.id, n: 0 }; if (runRes.id !== ev.id) runRes = { id: ev.id, seen: new Set(), n: 0, out: 0, el: null }; return; }
   if (ev.type === 'bridge_plan') { showPlan(ev); scroll(); return; }
   if (ev.type === 'bridge_plan_answered') { closePlan(ev); return; }
@@ -3590,6 +3652,7 @@ function handleEvent(ev) {
     const rkey = ev.uuid || ((runRes.id || (curRun && curRun.id) || '') + '#' + (curRun ? curRun.n : runRes.seen.size));
     if (runRes.seen.has(rkey)) { scroll(); return; }
     runRes.seen.add(rkey); runRes.n++;
+    myAgentsPanel.render([]); // the run's agents end with it (the hub closes them; a new run starts with none)
     runOutcome = hv.error ? { state: 'failed', text: 'Stopped with an error' } : { state: 'done', text: 'Done' + (hv.durationMs ? ' in ' + Math.round(hv.durationMs / 1000) + ' s' : '') };
     const note = resultNote(hv, { model: runModel ? modelName(runModel) : '', turns: runRes.n, out: runRes.out, interrupted: !!sendNowMessage, stopped: stopRequested, stderr: stderrText });
     if (runRes.el && runRes.el.isConnected) { runRes.el.textContent = note.text; runRes.el.className = 'sys' + (note.bad ? ' bad' : ''); }
@@ -3800,7 +3863,7 @@ $('stop').onclick = () => {
 // /clear (and /new): the conversation starts over; the session, its worktree and its files stay. Asked first (T-330).
 function newChatNow() {
   if (busy) return sys('Stop Claude before starting a new chat.', true);
-  fresh = true; log.innerHTML = ''; setConversation(null, null, []);
+  fresh = true; log.innerHTML = ''; setConversation(null, null, []); myAgentsPanel.render([]);
   if (usageData) { usageData.context = null; paintUsage(); } // a new session starts with an empty context window
   sys('New conversation — Claude starts fresh on your next message.');
 };
@@ -3851,7 +3914,7 @@ function paintTransfer() {
 function paintPlanner() {
   const on = !!planSession;
   $('plannerBadge').hidden = !on; $('leavePlanner').hidden = !on;
-  $('input').placeholder = on ? 'Planner: tell Claude what to plan (it adds tasks to the board, it does not build)…  (Enter to send)' : 'Tell Claude what to build…  (Enter to send, Shift+Enter for a new line)';
+  $('input').placeholder = on ? 'Planner: tell the AI what to plan (it adds tasks to the board, it does not build)…  (Enter to send)' : 'Tell the AI what to build…  (Enter to send, Shift+Enter for a new line)';
   $('composer').style.outline = on ? '2px solid #6d4aff' : '';
 }
 async function enterPlanner(id) {
@@ -4040,11 +4103,14 @@ async function loadConversation(switching, noWait) {
     archiveId = s.archiveId; archiveTitle = s.archiveTitle; transcript = s.transcript; savedLen = s.transcript.length; transcriptFrom = s.transcriptFrom || 0; historyMark();
     if (archiveTitle) label($('convTitle'), 'archive', archiveTitle); else $('convTitle').textContent = switching ? SESSIONS.titleOf(SESSIONS.byId(SESSIONS.onScreen()) || {}) : 'Unsaved session';
     fresh = false;
-    if (!switching) sys('Your previous conversation is back' + (s.updatedAt ? ' (last change ' + new Date(s.updatedAt).toLocaleString() + ')' : '') + ': Claude continues it. "New chat" starts a fresh one.');
+    if (!switching) sys('Your previous conversation is back' + (s.updatedAt ? ' (last change ' + new Date(s.updatedAt).toLocaleString() + ')' : '') + ': the AI continues it. "New chat" starts a fresh one.');
     scroll(true);
   }
+  hubInterject = s.interject === true; $('interject').title = hubInterject
+    ? 'Interject at the next pause: it reaches the AI while it is still working, after the tool call it is on finishes. It never stops or breaks the run.'
+    : 'Interject at the next pause: this hub cannot reach a run that is working (its config has no work.interject), so the entry goes after the reply, like a normal queued message.';
   if (s.sendNow && !sendNowMessage) sendNowMessage = s.sendNow;
-  for (const m of s.queue || []) enqueue(m, true);
+  for (const m of s.queue || []) enqueue(typeof m === 'string' ? m : (m && m.text) || '', true, false, m && m.kind);
   if ((s.queue || []).length || s.sendNow) sys('Your queue is back: ' + ((s.queue || []).length + (s.sendNow ? 1 : 0)) + ' message(s) still to go.');
   // a reply still going (the page was reloaded meanwhile): shown live from where this page was, to its end; the queue
   // waits for it (sending now would be refused and the message lost)
@@ -4078,7 +4144,7 @@ async function openWorkSession(id) {
     planSession = s.mode === 'planner' ? id : ''; try { if (planSession) sessionStorage.setItem(PLAN_KEY, planSession); else sessionStorage.removeItem(PLAN_KEY); } catch {}
     paintPlanner(); storyOnSession();
     await SESSIONS.release(id); // the list stops following it in the background (its conversation is saved first)
-    log.innerHTML = ''; queue.length = 0; sendNowMessage = null; queuePanel.render(); transcript = []; transcriptFrom = 0; archiveId = null; archiveTitle = null; savedLen = 0; lastSaveAt = 0;
+    log.innerHTML = ''; queue.length = 0; sendNowMessage = null; queuePanel.render(); myAgentsPanel.render([]); transcript = []; transcriptFrom = 0; archiveId = null; archiveTitle = null; savedLen = 0; lastSaveAt = 0;
     curRun = null; runEnded = false; fresh = false; slotWait = false; hideThinking(); setBusy(false);
     for (const q of openQuestions.values()) { try { q.stop(); } catch {} } openQuestions.clear(); openPlans.clear(); if (typeof RULES !== 'undefined') RULES.clearCards();
     $('convTitle').textContent = SESSIONS.titleOf(s); paintTransfer();
@@ -6756,7 +6822,7 @@ function openWatch(owner) {
       for (const e of d.events) { w.events.push(e); if (w.events.length > 400) w.events.shift(); renderWatchEvent(owner, w, e); }
       typing.textContent = d.live.typing || '';
       ql.textContent = '';
-      for (const q of d.live.queue || []) { const li = document.createElement('li'); li.textContent = 'queued: ' + q.slice(0, 300); ql.append(li); }
+      for (const q of d.live.queue || []) { const li = document.createElement('li'); li.textContent = 'queued: ' + String(typeof q === 'string' ? q : (q && q.text) || '').slice(0, 300); ql.append(li); }
       dot.classList.toggle('on', !!d.busy);
     }
   })();

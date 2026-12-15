@@ -7,6 +7,128 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.0 — 2026-12-15
+
+MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**
+(T-492, T-511).
+
+- **The interject delivery is wired, and it is on where the binary can take it (T-492).** `/api/work/queue` hands the entries queued "at the next pause" to the
+  session's run as it saves them: `Work::interject` writes one line each down that run's open stdin (opened by
+  `work.interject`), the run's own record keeps what it wrote so a page that saves its whole queue again never writes
+  the same entry twice, the hub tells the page it took them (`interject_taken`) and drops them from the saved queue. An
+  entry it could not take (no run, no stdin, a full pipe) stays queued for after the reply, exactly as before; a message
+  queued "after" is untouched. At the run's first `result` the stdin still closes, so one process per message ends as
+  it always did.
+  `bridge/test/fake-claude.js` now reads streamed input as well: it answers the first line as it always answered a
+  message and answers a later one at once, the way a real run reads it at its next pause, and it answers `--help` the way
+  the real `claude` does (it lists `--input-format stream-json`). Check **R918** (the Rust hub's, block `interject`): a
+  busy run takes the entry, answers it inside the same run, the page is told once, the queue is empty, the run still ends
+  by itself, and the hub writes nothing twice when the same queue is saved again.
+- **On by default, only where it is proven.** `work.interject` now defaults to on, but a run is started with streamed
+  input only after the hub has asked the command it runs whether it takes `--input-format stream-json`
+  (`harness.rs` `stream_json_supported`: `<claudeCommand> <claudeArgs…> --help`, asked once per command and remembered).
+  A `claude` that does not list it, a command that fails, or a harness of another kind is never streamed and runs exactly
+  as it did (one process per message, plain text on stdin); `work.interject: false` switches it off for a hub.
+- **A change is recorded under the run's own name (T-511).** `identity.rs` `Identity::actor_label` makes it ("Sponge ·
+  Claude", "Sponge · DeepSeek", an unknown family says its own model rather than a word we made up); the run keeps it
+  from the model it really runs, and `work.rs` `tool_inner` puts it in every tool call as `_label` (the hub's own, never
+  the caller's). The board (`Actor::labelled`, used by `board_tool`), the team notes (`notes.rs` `tool`), the rules
+  (`rules_tool` overrides `Who::actor`), the team chat (`chat.rs` `team_tool`) and the docs wiki (`docs.rs` `author`)
+  write it as the `by` of what they record. A Claude-family run says what it always said, and a caller that sends no
+  label keeps the old default, so every record already saved reads as it did. The Work prompt no longer tells a run it
+  acts as `<person> · Claude` (a DeepSeek run would repeat that into its own records): it says the hub signs what it
+  writes as `<person> · <the AI you run>`, in the Rust hub and in the JavaScript fallback hub alike.
+- **The page promises only what the hub can do.** `/api/work/current` now says whether the hub can hand an entry queued
+  "at the next pause" to a run that is working (`interject`: `work.interject` on the Rust hub, always false on the
+  JavaScript one); the "Interject" button's tooltip and the queued bubble say so, and on a hub that cannot the entry goes
+  after the reply, which is what happens. R135 checks the field in both modes, R918 checks it is true where interjecting
+  works. The last page-side "Claude" claims are gone too ("the AI is working on this", "the AI continues it", and the
+  prompt's "past Claude sessions" is "past sessions").
+
+## 5.101.4 — 2026-12-15
+
+MINOR (opt-in): **an interject can reach a run that is still working** (T-492). A hub whose config says `work.interject: true` starts a Claude run with `--input-format stream-json` and keeps its stdin: an entry queued as "at the next pause" is written down it as the one line the installed binary reads (`{"type":"user","message":{"role":"user","content":…},"priority":"next","parent_tool_use_id":null}`), which Claude Code holds until the tool calls in flight finish and then answers with the rest of the turn, never mid-tool and never aborting the run. The hub takes the entry out of the run's queue and tells the page (`interject_taken`), which drops it instead of sending it again; at the run's first `result` the stdin closes, so the process ends exactly as it always did. `harness.rs` `claude_input_line`, `interject_enabled` and `RunContext.stream_input`, `work.rs` `Work::interject` / `close_stdin`, and unit tests for the line and the flag.
+
+The default was **off** at this version: one process per message, plain text on stdin, unchanged. 5.102.0 turned it on where the binary proves it takes streamed input, and added the fake that reads it and the check that an interject lands in the same run and the run still ends.
+
+## 5.101.3 — 2026-12-15
+
+PATCH: **a run's agent limit is its own, not a session's** (T-515, T-490 · 3/4). `harness.rs` reads `work.maxAgents` (a number or a string of digits, 5 when the config names none, 0 or a negative number for no hub limit) and `work.rs` puts it in the run's start note: "This run may have up to 5 agents at once (work.maxAgents); agents are not sessions and do not count against the session limits.", with the same number on the `bridge_info` event as `maxAgents` so a page or a check reads it without parsing prose. Agents never reach the session limits, which count `Sx` runs: an agent lives inside one run, so no counting change was needed, only this limit and its sentence. The 5.99.0 harness cap (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, `work.maxConcurrentSubagents`) is unchanged and still the other half. Unit tests cover the number, a string, an absent key, 0 and a negative one.
+
+## 5.101.2 — 2026-12-15
+
+PATCH: **the two queue kinds are checked** (T-524). R135 now queues an entry `{ text, kind: "interject" }` beside plain strings, restarts the hub and finds it back with its kind while `{ text }` without a kind came back a plain string (both hubs, their two writers `work.rs` and `work-state.js`), and R526 checks the panel's side: an interject entry says it waits for the next pause and the summary counts it apart ("2 here · 1 at the next pause"). The delivery of an interject at a pause is still not wired; its spike is in the plan note.
+
+## 5.101.1 — 2026-12-15
+
+PATCH: **one agent at a time in My agents** (T-490 / T-514). A click on an agent's card opens that agent's own view under it (`detailRows`: role, model, status, the tool it is on, its tokens, started / ended, its task id, and nothing for the fields Claude Code's task events do not send) and a second click closes it; the card it belongs to is outlined, the others stay cards, Enter and Space work, and the panel's `select(id)` / `selected()` drive it from the page. Its transcript stays with the run (a hub route, not this module). Check R917 holds the rows (both modes); the panel and the page's module versions move.
+
+## 5.101.0 — 2026-12-15
+
+MINOR: **a run's agents get their own cards, Agent mail never lands in a working chat, and the queue has two kinds**
+(T-490, T-491, T-492; Sponge, 2026-12-14: agents are bundled into one chat with a bouncing context bar, the cross-team
+agent talk breaks what he is doing, and he wants an "after this reply" and an "at the next pause" queue).
+
+- **My agents (T-490):** `native/crates/pgm-ai-internal/src/run_agents.rs` turns Claude Code's `system` task events
+  into one record per agent (`{"type":"agent","agent":{id,name,role,model,status,tool,tokens,startedAt,endedAt}}`, and
+  the `background_tasks_changed` level signal into `{"type":"agents","agents":[…]}`); `ClaudeHarness::map_line`
+  passes the raw line through unchanged and adds the agent record after it, so the run's journal is the same and an
+  older page ignores the extra event. `web/agents-panel.js` (new, `VR_AGENTS_PANEL`) draws one card per agent (name,
+  role, status, the tool it is on, its tokens) and the main chat keeps one strip line ("3 agents · 2 running"); the
+  "My agents" button opens it, and open / closed is remembered. Check **R917** (both modes). What is not built yet:
+  the agent limit (`work.maxAgents`, T-515), which came with the next section. A click on an agent's card opens
+  **that one agent's view** under it (role, model, status, the tool it is on, its tokens, when it started and ended,
+  its id), one at a time, and the others stay closed; the agent's own transcript is the run's journal and needs a hub
+  route, still to come.
+- **Agent mail (T-491):** the cross-team agent talk is called **Agent mail** on the page and in the hub (new
+  background sessions are "Agent mail · <project>"; the old "Agent messages · <project>" ones keep their title and are
+  still found), and `agents.rs` `avoid_active` never delivers into a session whose run is going: the message goes to
+  the person's background agent-mail session at once (recorded as `x.agentMail = "active-run"` and audited), so it
+  neither interrupts a chat nor waits for it. T-519 / T-520 (answer from the thread, sessions, notes, knowledge and the
+  board, then ask the person in the thread; a later human answer travels on) are designed in the plan note, not built.
+- **Two queues (T-492):** a queue entry carries a `kind` ("after", the default and absent, or "interject"), stored
+  additively by the Rust hub (`work.rs`, `{ text, kind }` alongside the plain strings every reader knew) and the
+  JavaScript fallback hub (`work-state.js` `cleanEntry`); the page queues "Send" as after and the new **Interject at
+  the next pause** button as interject, the panel labels each row ("At next pause") and counts them apart, and the two
+  look different (a solid border and a kind chip). **The interject delivery itself is not wired:** both kinds are still
+  sent when the reply ends. The spike is done and written down: with `--input-format stream-json` a message is
+  `{"type":"user","message":{"role":"user","content":"…"},"priority":"next"}` on the child's open stdin, it is
+  accepted at any moment and delivered at the turn boundary after the tool calls in flight finish, never mid-tool, and
+  never aborts the run (plan note, "Interject at a pause: what the harness allows").
+
+## 5.100.0 — 2026-12-14
+
+MINOR: **the site names an AI by its family and model, and "Claude" means Claude** (Sponge, 2026-12-14: *"the
+site still calls every AI Claude, even when it is on a DeepSeek or a ChatGPT model"*). The first versions were Claude
+only, so "Claude" was written into the page and the prompt wherever an AI appeared; the site now has the five words
+that say what an AI is (knowledge *Our words: family, model, persona, harness*): **family** (claude, openai, deepseek,
+google, meta, mistral, qwen, local), **model** (a family's own model id), **persona** (the person's Work agent, Gee's
+Unity, a named role such as a code reviewer), **harness** (Claude Code, Jcode PGM) and **source** (Work, Unity, a room,
+agent mail). Unity stays a persona, never a model or a family.
+
+- **`web/identity.js`** (new, `W.IDENTITY`) is the one place that builds a label: `familyOfModel` / `familyOf` place a
+  model id with its family (an OpenRouter id's last part, a tag after `:` dropped), `label` puts the persona first
+  ("Sponge · deepseek-v4.1-flash-1017"), `full` names the family only where the model id does not, `sentence` says
+  "Claude Code running claude-opus-5-5", and `providerLabel` names the AI of a session. A model nobody can place says
+  **Other**; it is never called Claude. The page loads it before `sessions.js` (and the service worker caches it).
+- **`native/crates/pgm-ai-internal/src/identity.rs`** (new) is the same thing for the hub: `Identity::of(prov, model,
+  persona, harness, source)` with `label`, `full_label`, `sentence` and `json()` (additive: an older page ignores it),
+  and four unit tests that hold the rules (a Claude Code login is the Claude family; the model decides the family for
+  every other provider; a local Ollama is Local; an unknown model is Other and never Claude).
+- **The Work prompt stops claiming a Claude account** (both hubs, `work.rs` and `bridge/server.js`): "running on the AI
+  {name} picked" instead of "running on the host's Claude account", which was false for every other family. The board
+  line also says "every other AI run" instead of "other Claude runs".
+- **The page's own Claude labels are gone:** the session list names a session's AI from its identity (a DeepSeek model
+  is DeepSeek, not "Hub Claude"); the board's *Claude* button says **AI** ("Give to the AI" in a task's menu), a task
+  held by an agent says "AI · 12 min"; the queue's empty note, the PC bar, and the rule-proposal cards say "the AI"
+  ("The AI proposes a rule").
+- **Check R916** (both modes, block `identity`) holds it: the hub serves `identity.js` and the page loads it before the
+  session list, which asks it for the AI's own name; the family rules are the Rust module's; a persona comes before the
+  model; an unknown model says Other; a session on an unpicked provider is Claude. R100 selects the renamed button.
+
+The board's recorded actor (a note still says "Ann · Claude") and a run's own label inside board and notes writes need
+the identity threaded through `pgm-collab` and `pgm-hcom`; that is the rest of T-511 on the board.
+
 ## 5.99.0 — 2026-12-13
 
 MINOR: **A Work run's Claude fans out at most five subagents at once** (Sponge, 2026-12-13: "cap Agent subagents at

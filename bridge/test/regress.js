@@ -50,11 +50,12 @@ function check(id, label, pass, detail = '') {
   console.log(`${pass ? 'PASS' : 'FAIL'} ${id.padEnd(4)} ${label}${detail ? '  — ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; }
 }
+const R918_LABEL = 'an interject reaches the run that is still working (T-492): a run started with streamed input keeps its stdin, so an entry queued "at the next pause" is written down it while the run is busy (one user message with priority next), the run answers it in the same run without being stopped or restarted, the page is told the entry was taken (interject_taken) and the queue no longer holds it, and the run still ends by itself, and the hub says it can (interject: true in /api/work/current) so the page promises it';
 const R489_LABEL = 'The Work session list (T-287) has what it needs: the hub names an untitled session, pins and unpins it, lists the messages waiting in it, shows it working (with the counter and the room per host) and then done with an unseen reply, renames and collapses a folder, archives the session out of the list and brings it back when opened; the page loads web/sessions.js instead of the Past sessions dialog, and its dots differ in colour and in shape for every state with the meaning on hover (a stalled run shows idle with its reason), it groups sessions into pinned, folders, today, earlier, hidden and archived (search opens what matches), counts "3 working · 1 needs you", shows "Gee\'s host 3/5", and builds the one session menu in its order with only what the hub supports';
 const R491_LABEL = 'Two hubs on one machine (live and dev) keep their own full copies and the bridge keeps them the same both ways: the first pairing brings over what live had, a task made on either hub appears on the other, a note written on dev, a Work transcript saved on live and a chat message (with its sender\'s key) reach the other hub, a hub that was down catches up, two edits of one task made apart end equal on both with the losing one kept in full in the task\'s activity, a malformed record sent to /__sync/ is refused and never applied while a kind from a newer build is kept, nothing without the secret (or through a proxy) is accepted, an account made on live signs in on dev with the same password while sessions stay each hub\'s own, /api/status shows the bridge up, and once equal nothing goes back and forth';
-const R532_LABEL = 'agent threads in the page (T-298): t-user sees every message to and from their agent as a thread per agent pair, both directions with who, kind and time, and a message that went into one of their sessions opens that session; with the page open a new message from mills notifies, muting the pair stops the notifications (mills\'s next message is refused) but keeps the messages, Do Not Disturb mutes the notification only (the message is there); "pause my inbox" and "ask me first" change the hub\'s settings; a held hand-off shows an accept / decline card and accepting it makes the hub accept it (the task is re-assigned to t-user); the hub serves agents.js and the page loads it with its button, panel and menu tile';
-const R545_LABEL = 'agent threads in the page, the person\'s own say (T-298): t-user stops a thread from its header and the hub\'s thread is stopped (by a person) while the panel shows it stopped, dashed, with Reopen and no reply; Reopen makes it open again in the hub and the panel; "wake me" off and on changes the hub\'s setting; a question written in the panel\'s composer to Mills with a task ref arrives in Mills\'s thread as a question with that ref, written by t-user as a person, and the panel says it waits because Mills paused their inbox; a hand-off needs its task before it goes, and with one it waits for Mills\'s okay; a reply written in that thread goes into the same thread as a reply; when Mills has muted t-user the composer shows the hub\'s refusal as plain words and the person list says so; rate and hop limits, a stopped thread and an unknown person read as sentences; a hub without stop, reopen, the team list or send shows the controls it can and throws nothing';
-const R532B_LABEL ='agent threads in the page on a hub without /api/agents (an older hub or the JavaScript fallback hub): the panel renders nothing, its button and menu tile stay hidden, a refresh and a render throw nothing and nothing notifies';
+const R532_LABEL = 'Agent mail in the page (T-298, T-517): t-user sees every message to and from their agent as a thread per agent pair, both directions with who, kind and time, and a message that went into one of their sessions opens that session; with the page open a new message from mills notifies, muting the pair stops the notifications (mills\'s next message is refused) but keeps the messages, Do Not Disturb mutes the notification only (the message is there); "pause my inbox" and "ask me first" change the hub\'s settings; a held hand-off shows an accept / decline card and accepting it makes the hub accept it (the task is re-assigned to t-user); the hub serves agents.js and the page loads it with its button, panel and menu tile';
+const R545_LABEL = 'Agent mail in the page, the person\'s own say (T-298): t-user stops a thread from its header and the hub\'s thread is stopped (by a person) while the panel shows it stopped, dashed, with Reopen and no reply; Reopen makes it open again in the hub and the panel; "wake me" off and on changes the hub\'s setting; a question written in the panel\'s composer to Mills with a task ref arrives in Mills\'s thread as a question with that ref, written by t-user as a person, and the panel says it waits because Mills paused their inbox; a hand-off needs its task before it goes, and with one it waits for Mills\'s okay; a reply written in that thread goes into the same thread as a reply; when Mills has muted t-user the composer shows the hub\'s refusal as plain words and the person list says so; rate and hop limits, a stopped thread and an unknown person read as sentences; a hub without stop, reopen, the team list or send shows the controls it can and throws nothing';
+const R532B_LABEL ='Agent mail in the page on a hub without /api/agents (an older hub or the JavaScript fallback hub): the panel renders nothing, its button and menu tile stay hidden, a refresh and a render throw nothing and nothing notifies';
 const R531_LABEL = 'VibeRoller\'s menus (T-224) offer only what the person may do and call the page\'s existing actions: someone else\'s chat message has Reply, Copy and their profile but no Edit or Delete, your own adds Edit and Delete (asking twice, not Edit for a voice clip), Pin shows for who may pin and says Unpin when pinned, a moderator deletes in a channel but not in a DM, a deleted message offers no actions; a person, a channel, a group and a server offer what their buttons offer (Message and Mention not for yourself, Edit channel only for who may); a board card held by someone else only opens, goes to Claude and copies its id, a free one claims, completes, moves and assigns through sub-menus (the current column and assignee ticked) and archives when done; a file offers Edit and Run for Work files and only Delete when gone; a Work message is copied and sent again, a queued one cancelled through the queue panel; the chat, Work, the board, notes, files and the session list build their right-click and click / ⋯ menus from these lists';
 const L527 = {
   R538: 'a person on dev sees live\'s AI hosts and their own scopes: the AI hosts\' providers dev offers a person are the ones live offers that person (same ids, owners and models), each marked viaPeer; a model the owner did not allow them is cut on dev too, and a run with it is refused in live\'s words',
@@ -479,7 +480,8 @@ function puR17(page) {
     const input = D.make('textarea', 'input'), send = D.make('button', 'send'), stop = D.make('button', 'stop'), composer = D.make('form', 'composer'); D.make('div', 'slashMenu');
     send.textContent = 'Send'; stop.hidden = true;
     const went = [], local = [];
-    const ctx = puRun(page.index, ['$', 'setBusy', 'updateStopButton', 'runLocalSlash', "$('composer').addEventListener('submit'", "$('stop').onclick = "], {
+    // the composer's submit hands off to submitWork (5.101.0), so the check cuts both: the handler alone is now one line
+    const ctx = puRun(page.index, ['$', 'setBusy', 'updateStopButton', 'runLocalSlash', 'submitWork', "$('composer').addEventListener('submit'", "$('stop').onclick = "], {
       document: D.document, busy: false, slotWait: false, sendNowMessage: null, stopRequested: false, workTray: { files: [] }, workLibFiles: [],
       SLASH: [{ cmd: '/stop', local: () => local.push('/stop') }, { cmd: '/compact' }], SESSIONS: { typing() {} },
       gitRefresh() {}, saveQueue() {}, sys() {}, api: async () => ({}), enqueue: (m) => went.push('queued:' + m), send: (m) => went.push('sent:' + m),
@@ -727,8 +729,8 @@ async function puR106(page) {
     RC.refreshAgentWaits(); CR.advance(181000); RC.refreshAgentWaits(); chat.push(status(el2));
     seen.chat = chat.join(' | ');
   } catch (e) { seen.err = e.stack; }
-  const ok = seen.queued === 'queued: Queued: goes after the current reply' && seen.working === 'working: Claude is working on this…' && seen.done === 'done: Done'
-    && seen.failed === 'failed: Failed: the hub said no' && /^stopped: Stopped after 0 s$/.test(seen.stopped || '') && seen.ticking === 'working: Claude is working on this… 1 min 5 s'
+  const ok = seen.queued === 'queued: Queued: goes after the current reply' && seen.working === 'working: The AI is working on this…' && seen.done === 'done: Done'
+    && seen.failed === 'failed: Failed: the hub said no' && /^stopped: Stopped after 0 s$/.test(seen.stopped || '') && seen.ticking === 'working: The AI is working on this… 1 min 5 s'
     && seen.unity === 'done: Done in 0 s | stopped: Stopped | failed: Failed: no brain | failed: Failed: offline'
     && seen.chat === 'waiting: Sent to Unity, waiting… 5 s | working: Unity is answering… 5 s | done: Unity answered | failed: No answer from Unity yet';
   return { ok, seen };
@@ -742,9 +744,9 @@ function puR115(page) {
     menu.hidden = true;
     const ran = [], went = [];
     const stop = D.make('button', 'stop'); stop.onclick = () => ran.push('stop'); const share = D.make('button', 'shareBtn'); share.onclick = () => ran.push('share');
-    puRun(page.index, ['$', 'CLEAR_ASK', 'TRANSFER_ASK', 'SLASH', 'slashIdx', 'slashQuery', 'slashMatches', 'renderSlash', 'pickSlash', 'runLocalSlash',
+    puRun(page.index, ['$', 'CLEAR_ASK', 'TRANSFER_ASK', 'SLASH', 'slashIdx', 'slashQuery', 'slashMatches', 'renderSlash', 'pickSlash', 'runLocalSlash', 'submitWork',
       "$('input').addEventListener('input', () => { slashIdx = 0;", "$('input').addEventListener('keydown'", "$('composer').addEventListener('submit'"], {
-      document: D.document, HW: null, busy: false, slotWait: false, workTray: { files: [] }, workLibFiles: [], SESSIONS: { typing() {} }, updateStopButton() {}, setTimeout,
+      document: D.document, HW: null, busy: false, slotWait: false, workTray: { files: [] }, workLibFiles: [], SESSIONS: { typing() {} }, updateStopButton() {}, sys() {}, setBusy() {}, setTimeout,
       slashModel: (a) => ran.push('model ' + a), send: (m) => went.push(m), enqueue: (m) => went.push('queued ' + m),
     });
     const type = (v) => { input.value = v; input.dispatchEvent({ type: 'input' }); };
@@ -1463,7 +1465,7 @@ async function setup() {
     // R673-R679 (T-412): MCP connectors; a server connector's container is the RE test image with the fake MCP server in it
     // (the real one runs jcodepgm mcp serve), stopped after 6 idle seconds, housekeeping every second
     mcp: { hostDomain: 'mcp.test', tickSeconds: 1, ...(RE_T.ok ? { image: RE_T.image, runtime: 'podman', namePrefix: RE_T.prefix.replace('pgm-re-', 'pgm-mcp-'), env: RE_T.env.env || {}, engineArgs: RE_T.env.pre || [], cpus: '1', memory: '512m', mcpCommand: ['sh', '/opt/fake-rea/mcp.sh'], idleMinutes: 0.1 } : {}) },
-    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, work: { shapeToolOutput: true } /* R740: tool output shaped on the relay (default: on for dev only) */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
+    appSignin: { codeSeconds: 3 } /* R600-R605 (T-371): a browser sign-in code lives 3 s here (120 by default) so that R601 can see it expire */, hyperworkTeams: { core: ['t-admin', 't-user'] }, hyperworkSecrets: { R444_TOKEN: 'r444-sekrit-token-77' }, hyperworkNetwork: ['127.0.0.1'], hyperworkEventSecret: 'r472-event-secret-0123456789', rustHub: RUST_HUB ? { enabled: true, backPort: RUST_BACK, alone: RUST_ALONE } : false /* on by default since 3.22.0: the normal run is the JavaScript hub alone */, linuxPasswdFile: path.join(FAKE_LINUX, 'passwd'), aiNodeOfflineMs: 4000, presence: { workGapMs: 1500 }, board: { offlineGraceSeconds: 1 } /* R518: a holder offline for 1 s gets the automatic note */, port: PORT, tunnel: false, worktreeRoot: path.join(SCRATCH, 'worktrees'), projectsRoot: path.join(SCRATCH, 'projects'), projectsLocalClone: true, headroom: { url: `http://127.0.0.1:${PORT + 83}` } /* R499's stand-in Headroom; down for every other check (runs go straight to the relay) */, work: { shapeToolOutput: true, interject: true } /* R740: tool output shaped on the relay (default: on for dev only); T-492: a run's stdin stays open so R918 can interject */, claudeCommand: process.execPath, claudeArgs: [path.join(SB, 'test', 'fake-claude.js')] };
   fs.writeFileSync(path.join(SB, 'config.json'), JSON.stringify(cfg, null, 2));
   // a stand-in for the server's Linux accounts (R159): t-user has one and linked it (its ~/uploaded_files exists and the
   // hub may write it); t-admin has none
@@ -4316,13 +4318,13 @@ async function run() {
     const pane = $('taskPaneBody');
     seen100.pane = pane.querySelectorAll('.tpHead').map((h) => h.textContent).join(' / ') + ' :: ' + pane.querySelectorAll('.tpItem').map((r) => r.querySelector('.bdId').textContent).join(' ');
     b.shown.length = 0; $('input').value = '';
-    b.button(pane.querySelectorAll('.tpItem')[0], 'Claude').click();
+    b.button(pane.querySelectorAll('.tpItem')[0], 'AI').click();
     seen100.paneClaude = b.shown.join(' ') + ' :: ' + $('input').value;
     $('goCal').click(); seen100.menu = b.shown.slice(-1)[0];
     $('goBoard').click(); await b.tick();
     $('bdCols').querySelector('.bdCard[data-id="T-2"]').click(); await b.tick(); await b.tick();
     $('input').value = '';
-    b.button($('bdDetail'), 'Give to Claude').click();
+    b.button($('bdDetail'), 'Give to the AI').click();
     seen100.detailClaude = b.shown.slice(-1)[0] + ' :: ' + $('input').value;
   } catch (e) { err117 = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
   check('R117', 'the board reminds Ann once a day of her tasks that are overdue or due today (a toast and a notification each, never for a teammate\'s, a done or a later task); Delegate in a task asks whom and a note and makes one change (the assignee plus a signed "Handed to …" note), and says when there is no such person; the footer\'s activity line opens the whole board\'s activity; "/" puts the cursor in the filter (not while typing elsewhere); Ctrl+2, Ctrl+3, Ctrl+1 open Calendar, Work, Board',
@@ -4344,9 +4346,9 @@ async function run() {
   const run100 = await chat(U, 'RULETOOL ' + JSON.stringify({ has: ['task_claim it first'] }), { fresh: true });
   const said100 = (() => { try { return JSON.parse(texts(run100.events).split('\n').find((l) => l.startsWith('RULE:')).slice(5)).has; } catch { return {}; } })();
   seen100.prompt = said100['task_claim it first'] === true;
-  check('R100', 'the main menu has Board and Calendar and they open their screens; the hub serves board.js and the page loads it; the Tasks pane in Work lists what you or your Claude hold, what is due within a week and what is assigned to you, and its "Claude" button (like "Give to Claude" in a task) puts the task in Claude\'s box with the order to claim it first; Claude\'s Work prompt says to task_claim a board task first',
+  check('R100', 'the main menu has Board and Calendar and they open their screens; the hub serves board.js and the page loads it; the Tasks pane in Work lists what you or your AI hold, what is due within a week and what is assigned to you, and its "AI" button (like "Give to the AI" in a task) puts the task in the AI\'s box with the order to claim it first; Claude\'s Work prompt says to task_claim a board task first',
     !err117 && seen100.menu === 'cal' && seen100.page === true && seen100.prompt
-    && seen100.pane === 'Held by you or your Claude (1) / Due within a week (3) / Assigned to you (1) :: T-6 T-1 T-2 T-5 T-7'
+    && seen100.pane === 'Held by you or your AI (1) / Due within a week (3) / Assigned to you (1) :: T-6 T-1 T-2 T-5 T-7'
     && /^shell :: Work on board task T-6: "task T-6"\. Read it with task_get, claim it with task_claim before starting/.test(seen100.paneClaude)
     && /^shell :: Work on board task T-2: "call the bank"\. .*claim it with task_claim before starting/.test(seen100.detailClaude),
     err117 || JSON.stringify(seen100));
@@ -4408,7 +4410,7 @@ async function run() {
     b.button(row('T-1'), 'Open').click(); await b.tick(); await b.tick();
     seen.open = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + ($('bdDetail').hidden ? 'no panel' : $('bdDetail').querySelector('.bdId').textContent);
     $('bdMyDay').click(); $('input').value = '';
-    b.button(row('T-7'), 'Claude').click();
+    b.button(row('T-7'), 'AI').click();
     seen.claude = $('myDay').hidden + ' ' + b.shown.slice(-1)[0] + ' ' + $('input').value.slice(0, 40);
     // Plan with Claude: the whole list in Claude's box in Work
     $('bdMyDay').click(); $('input').value = '';
@@ -4417,9 +4419,9 @@ async function run() {
     const ymd = (ms) => new Date(ms).toISOString().slice(0, 10), due = (i) => b.data.tasks[i].dueAt;
     seen.planList = (seen.plan.match(/tasks: (.*?)\. Read the calendar/) || [])[1] === ['T-1 "late report" due ' + ymd(due(0)), 'T-2 "call the bank" due ' + ymd(due(1)), 'T-5 "write the plan" due ' + ymd(due(4)), 'T-6 "task T-6" due ' + ymd(due(5)), 'T-7 "task T-7" (no date)'].join('; ');
   } catch (e) { err = String(e && e.stack || e).split('\n').slice(0, 3).join(' '); }
-  check('R119', 'My day (from the Board and from the Calendar) shows Ann\'s own open tasks, assigned to her or held by her Claude, under Overdue / Today / This week / Later / No date yet, never a teammate\'s or a done one; each has Done, Tomorrow, Next week, Open and Claude: Next week moves the due date a week on, Tomorrow to tomorrow, Done completes it, Open shows it on the board, Claude hands it to Work; "Plan with Claude" puts the whole list in Claude\'s box in Work',
+  check('R119', 'My day (from the Board and from the Calendar) shows Ann\'s own open tasks, assigned to her or held by her AI, under Overdue / Today / This week / Later / No date yet, never a teammate\'s or a done one; each has Done, Tomorrow, Next week, Open and AI: Next week moves the due date a week on, Tomorrow to tomorrow, Done completes it, Open shows it on the board, AI hands it to Work; "Plan with the AI" puts the whole list in the AI\'s box in Work',
     !err && seen.board === 'Overdue1 Today1 This week1 Later1 No date yet1 :: T-1 T-2 T-5 T-6 T-7' && seen.sum === '1 due today · 1 overdue · 1 this week · 2 later or unscheduled'
-    && seen.actions === 'Done Tomorrow Next week Open Claude' && seen.closed && seen.fromCal && seen.moves === true && seen.open === 'true board T-1 · rev 1'
+    && seen.actions === 'Done Tomorrow Next week Open AI' && seen.closed && seen.fromCal && seen.moves === true && seen.open === 'true board T-1 · rev 1'
     && seen.claude.startsWith('true shell Work on board task T-7: "task T-7"') && /^true shell Plan my day\. These are my open board tasks: .*\. Read the calendar with board_calendar/.test(seen.plan) && seen.planList,
     err || JSON.stringify(seen));
   });
@@ -6374,10 +6376,10 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // (from D, the third account: the agent-talk block before used up the hour's messages from t-admin to t-user)
   // R913 (5.97.0; Sponge, 2026-12-10: agent messages about another project landed in the session they were working in, and
   // their own answer on the page never reached the session that then contradicted it): a message about a project goes to the
-  // receiver's session on it, else to an "Agent messages · <project>" session the hub opens in the background (the current
+  // receiver's session on it, else to an "Agent mail · <project>" session the hub opens in the background (the current
   // session untouched); the thread so far, with the person's own page words marked, comes with every delivered message.
   {
-    const L913 = { R913: 'an agent message about a project none of the receiver\'s sessions is on lands in an "Agent messages · <project>" session the hub opens in the background, not in their current session (whose conversation and current-ness stay as they were); the person answers in the thread from the page; the next message in the thread reaches the same agent-message session with the thread so far in front of it, the person\'s own page words marked as theirs (the run sees both)' };
+    const L913 = { R913: 'an agent message about a project none of the receiver\'s sessions is on lands in an "Agent mail · <project>" session the hub opens in the background, not in their current session (whose conversation and current-ness stay as they were); the person answers in the thread from the page; the next message in the thread reaches the same agent-mail session with the thread so far in front of it, the person\'s own page words marked as theirs (the run sees both)' };
     const ag = (p, tok, body) => call('/api/agents/' + p, tok, body);
     const sessions913 = async () => (await call('/api/work/sessions', U)).data || {};
     const calm913 = async (ms = 30000) => { const end = Date.now() + ms; let calm = 0; while (Date.now() < end) { const n = (await Promise.all([U, A, D].map((t) => call('/api/work/sessions', t)))).reduce((x, r) => x + (((r.data || {}).counts || {}).working || 0), 0); calm = n ? 0 : calm + 1; if (calm >= 3) return; await sleep(500); } };
@@ -6386,7 +6388,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     const conv = async (sid) => ((await call('/api/work/current' + (sid ? '?session=' + sid : ''), U)).data || {}).transcript || [];
     const curConv0 = JSON.stringify(await conv(cur0)).length;
     const first = await ag('send', D, { to: 't-user', kind: 'ask', text: 'r913 HISTORY? which engine build?', refs: { project: 'Planet-R913' }, wait: false });
-    let inbox = null; for (let i = 0; i < 80 && !inbox; i++) { inbox = ((await sessions913()).sessions || []).find((x) => /^Agent messages · Planet-R913$/.test(x.title || '')); if (!inbox) await sleep(250); }
+    let inbox = null; for (let i = 0; i < 80 && !inbox; i++) { inbox = ((await sessions913()).sessions || []).find((x) => /^Agent mail · Planet-R913$/.test(x.title || '')); if (!inbox) await sleep(250); }
     let landed = false; for (let i = 0; i < 80 && inbox && !landed; i++) { landed = JSON.stringify(await conv(inbox.id)).includes('r913 HISTORY? which engine build?'); if (!landed) await sleep(250); }
     await calm913();
     const after = await sessions913(), curConv1 = JSON.stringify(await conv(cur0));
@@ -6848,11 +6850,44 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       for (const id of Object.keys(L533)) check(id, L533[id], false, 'the check itself failed: ' + e.message + ' · ' + JSON.stringify(seen).slice(0, 400));
     }
   }
+  // R918 (T-492): an interject reaches a run that is still working. A run started with streamed input keeps its stdin,
+  // so an entry queued "at the next pause" goes down it while the run is busy, and the run goes on with it instead of being
+  // stopped or restarted. The Rust hub runs Work, so this is --rust-hub's.
+  async function r918Check() {
+    const seen = {};
+    const post = (body) => fetch(H + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + U }, body: JSON.stringify(body) }).then((r) => r.text()).catch(() => {});
+    post({ message: 'SLOW r918 a first turn' });
+    for (let i = 0; i < 40; i++) { const d = (await call('/api/work/attach?run=&after=0', U)).data || {}; seen.run = d.run || ''; if (seen.run && d.busy) break; await sleep(100); }
+    seen.queuePost = (await call('/api/work/queue', U, { queue: [{ text: 'r918 interject now', kind: 'interject' }], sendNow: null })).status;
+    let d = (await call('/api/work/attach?run=' + seen.run + '&after=0', U)).data || {}, all = [...(d.events || [])], calm = 0;
+    for (let i = 0; i < 120 && calm < 3; i++) {
+      d = (await call(`/api/work/attach?run=${seen.run}&after=${d.next || 0}`, U)).data || {}; all.push(...(d.events || []));
+      calm = d.busy ? 0 : calm + 1; await sleep(150);
+    }
+    seen.taken = all.filter((e) => e.type === 'interject_taken').map((e) => e.text).join(',');
+    seen.echo = all.filter((e) => e.type === 'assistant').map((e) => JSON.stringify(e)).filter((t) => t.includes('INTERJECTED: r918 interject now')).length;
+    seen.ended = !d.busy && calm >= 3;
+    const after = (await call('/api/work/current', U)).data || {};
+    seen.left = JSON.stringify(after.queue || []);
+    seen.cap = after.interject;
+    await call('/api/work/queue', U, { queue: [], sendNow: null });
+    check('R918', R918_LABEL, seen.taken === 'r918 interject now' && seen.echo >= 1 && seen.ended && seen.left === '[]' && seen.cap === true, JSON.stringify(seen));
+  }
+
   await block('session-list', async () => {
   if (RUST_HUB) { await r489Check(); } else skip('R489', R489_LABEL, 'the Rust hub\'s: --rust-hub runs it');
   });
   await block('queue-panel', async () => {
   await r526Check();
+  });
+  await block('identity', async () => {
+  await r916Check();
+  });
+  await block('agents-panel', async () => {
+  await r917Check();
+  });
+  await block('interject', async () => {
+  if (RUST_HUB) await r918Check(); else skip('R918', R918_LABEL, 'the Rust hub runs Work: --rust-hub runs it');
   });
   await block('api-access-page', async () => {
   await r565Check(); // T-369 G4: Settings → API access page side (both modes)
@@ -10352,7 +10387,7 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   // Work state (bridge/work-state.js) set before the restart, checked after it (R135)
   ws0 = (await call('/api/work/current', U)).data;
   wsSave = await call('/api/work/current', U, { transcript: [{ cls: 'me', text: 'hello r135' }, { cls: 'claude', text: 'answer r135' }, { cls: 'tool', text: 'Read file r135' }, { cls: 'bogus', text: 'dropped' }], archiveId: 'a-r135', archiveTitle: 'Title r135' });
-  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135'], sendNow: 'send now r135' });
+  wsQueue = await call('/api/work/queue', U, { queue: ['first queued r135', '', 'second queued r135', { text: 'interject r135', kind: 'interject' }, { text: 'after r135' }], sendNow: 'send now r135' }); // the last two: a kind kept, and one normalised back to a plain string (T-522)
   wsBad = await call('/api/work/queue', U, { queue: 'nope' });
   wsOther = (await call('/api/work/current', A)).data;
   wsFile = fs.existsSync(path.join(SB, 'profiles', 't-user', 'work-current.json'));
@@ -13525,16 +13560,95 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       await click(acts('openSession')[0]); seen.opened = st.opened;
       await click(acts('close')[0]); seen.closed = box.hidden && st.kept['vr.queuePanel'] === '0' && button.attrs['aria-expanded'] === 'false';
       seen.plain = Q.plain('<!--vr-files [{"n":"x.txt"},{"n":"y.png"}] -->') + ' | ' + Q.plain('just text');
+      // the two kinds (T-522/T-523): a plain string goes after the reply, an entry may say it waits for the next pause
+      seen.mixed = Q.items(['a', { text: 'c', kind: 'interject' }], null).map((x) => x.kind + ':' + x.qkind + ':' + x.text).join('|');
+      seen.mixedSummary = Q.summary(Q.totals(2, [], null, { after: 1, interject: 1 }));
     }
     const ok = seen.served && !!Q && seen.open && seen.places === 'Send now,#2,#3' && seen.texts === 'urgent|first|second\n[attached: a.png]' && seen.summary === '3 here · 5 in all your sessions' && seen.badge === '5'
       && seen.others === 's-b:Other one2 queued' && seen.notRedrawn && seen.copyAll === 'urgent\n\n---\n\nfirst\n\n---\n\nsecond\n[attached: a.png]' && seen.copyOne === 'second\n[attached: a.png]' && seen.copyFailed
       && seen.afterOne === 'second\n\n<!--vr-files [{"id":"f1","n":"a.png"}] --> / urgent / Send now,#2' && seen.armed && seen.cleared && seen.badgeAfter === '2' && seen.opened === 's-b' && seen.closed
-      && seen.plain === '[attached: x.txt, y.png] | just text';
-    check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; the hub serves queue.js and the page loads it with its button and sidebar',
+      && seen.plain === '[attached: x.txt, y.png] | just text' && seen.mixed === 'queued:after:a|queued:interject:c' && seen.mixedSummary === '2 here · 1 at the next pause';
+    check('R526', 'the Work queue panel (T-188) lists every message still to go in the open session, "Send now" first, then the queue in order, with the attachments named; copy one and copy all give the messages as written (a rule between them) and a refused clipboard says so; cancel one removes just that one, cancel all asks once more and then clears the queue and the "Send now" text; the badge and the summary count the other sessions\' waiting messages too (not archived ones), each a click away; a refresh with nothing changed does not redraw it; hiding it is remembered; an entry may wait for the next pause and is counted apart from the ones that go after the reply; the hub serves queue.js and the page loads it with its button and sidebar',
       ok, JSON.stringify(seen));
   }
-  // R568, R570 (T-369, G4): Settings -> API access, page side. R568 drives web/apisetup.js (pure), R570 runs the page's
-  // own API access code (single key, key list, Connect a tool) on stand-ins (R569, the served-markup check, folded in, 5.90).
+
+  // R916 (T-489, T-510): what an AI is. The hub serves web/identity.js and the page loads it before the session list, so
+  // a session's AI is named by its family and model: a DeepSeek or a ChatGPT model is never called Claude, and a model we
+  // cannot place says Other. The same rules as native/crates/pgm-ai-internal/src/identity.rs.
+  async function r916Check() {
+    const seen = {};
+    const page = await (await fetch(H + '/')).text(), js = await fetch(H + '/identity.js'), src = js.status === 200 ? await js.text() : '';
+    // both are script tags of the page, and identity.js comes first (the page's own comments name sessions.js earlier, so
+    // the tag is what is compared, not the bare name)
+    const iTag = page.indexOf('<script src="identity.js'), sTag = page.indexOf('<script src="sessions.js');
+    seen.served = js.status === 200 && iTag >= 0 && sTag > iTag;
+    const sl = await fetch(H + '/sessions.js'), slSrc = sl.status === 200 ? await sl.text() : '';
+    seen.usedBySessions = /IDENTITY\.providerLabel\(/.test(slSrc);
+    let I = null; try { const ctx = { window: {} }; require('vm').runInNewContext(src, ctx); I = ctx.window.IDENTITY; } catch (e) { seen.load = e.message; }
+    if (I) {
+      const orc = { kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1' };
+      seen.families = [I.familyOfModel('deepseek/deepseek-v4.1-flash-1017'), I.familyOfModel('gpt-5.2'), I.familyOfModel('gemini-3-pro'),
+        I.familyOfModel('llama3.1:8b'), I.familyOfModel('claude-opus-5-5'), I.familyOfModel('o3-mini')].join(',');
+      seen.providers = [I.familyOf({ kind: 'claude-cli' }, 'claude-opus-5-5'), I.familyOf(orc, 'deepseek/deepseek-v4.1-flash-1017'),
+        I.familyOf({ kind: 'openai', id: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1' }, 'unity-brain')].join(',');
+      seen.persona = I.label({ persona: 'Sponge', model: 'deepseek-v4.1-flash-1017' });
+      seen.full = I.full({ family: 'deepseek', model: 'v4.1-flash-1017' });
+      seen.unknown = I.full({ family: 'other', model: 'mystery-1' }) + ' | ' + I.familyName('whatever');
+      seen.neverClaude = !I.full({ family: 'deepseek', model: 'deepseek-v4.1-flash-1017' }).includes('Claude') && !I.full({ family: 'other', model: 'mystery-1' }).includes('Claude');
+      seen.sessionNames = [I.providerLabel('host', []), I.providerLabel('p2', [{ id: 'p2', label: 'My DeepSeek' }]),
+        I.providerLabel('p3', [{ id: 'p3', kind: 'openai', baseUrl: orc.baseUrl, model: 'gpt-5.2' }])].join(' | ');
+      seen.sentence = I.sentence({ harness: 'jcode', model: 'deepseek/deepseek-v4.1-flash-1017' });
+    }
+    const ok = seen.served && seen.usedBySessions && !!I && seen.families === 'deepseek,openai,google,meta,claude,openai'
+      && seen.providers === 'claude,deepseek,local' && seen.persona === 'Sponge · deepseek-v4.1-flash-1017' && seen.full === 'DeepSeek v4.1-flash-1017'
+      && seen.unknown === 'Other mystery-1 | Other' && seen.neverClaude && seen.sessionNames === 'Claude | My DeepSeek | gpt-5.2'
+      && seen.sentence === 'Jcode PGM running deepseek/deepseek-v4.1-flash-1017';
+    check('R916', 'the site names an AI by its family and model (T-489, T-510): the hub serves identity.js and the page loads it before the session list, which asks it for the AI\'s own name; a DeepSeek, OpenAI, Google or Meta model id is placed with its family, a Claude Code login is the Claude family, a local Ollama is Local, and a model nobody can place says Other and is never called Claude; a persona comes before the model ("Sponge · deepseek-v4.1-flash-1017"), the family is named only where the model id does not, and a session on an unpicked provider is Claude',
+      ok, JSON.stringify(seen));
+  }
+  // R917 (T-490, T-514): the run's agents, as cards. The hub serves web/agents-panel.js and the page loads it right
+  // after the agent threads, so a Work run with several agents has one card each and the main chat one line; the hub
+  // side of the same thing is run_agents.rs (its unit tests and harness.rs own where the event comes from).
+  async function r917Check() {
+    const seen = {};
+    const page = await (await fetch(H + '/')).text(), js = await fetch(H + '/agents-panel.js'), src = js.status === 200 ? await js.text() : '';
+    const tag = page.indexOf('<script src="agents-panel.js'), thr = page.indexOf('<script src="agents.js');
+    seen.served = js.status === 200 && tag >= 0 && thr >= 0;
+    // the page itself (T-514): the My agents sidebar, its toggle button and the mount call, fed by the run's agent events
+    seen.page = page.includes('<aside id="myAgents"') && page.includes('id="myAgentsBtn"') && page.includes('VR_AGENTS_PANEL.mount(')
+      && page.includes('myAgentsPanel.apply(ev)') && page.includes('myAgentsPanel.render([])');
+    let P = null; try { const ctx = { window: {} }; require('vm').runInNewContext(src, ctx); P = ctx.window.VR_AGENTS_PANEL; } catch (e) { seen.load = e.message; }
+    if (P) {
+      const cardsIn = [];
+      let cards = P.applyAgentEvent(cardsIn, { type: 'agent', agent: { id: 't-1', name: 'Check the vault', role: 'general-purpose', model: 'claude-opus-5-5', status: 'running' } });
+      cards = P.applyAgentEvent(cards, { type: 'agent', agent: { id: 't-1', tool: 'Read', tokens: 18422 } });
+      cards = P.applyAgentEvent(cards, { type: 'agent', agent: { id: 't-2', name: 'Run the tests', role: 'shell', status: 'running' } });
+      cards = P.applyAgentEvent(cards, { type: 'agent', agent: { id: 't-1', status: 'done', tokens: 120000 } });
+      cards = P.applyAgentEvent(cards, { type: 'agents', agents: [{ id: 't-3', role: 'mcp' }] });
+      const same = P.applyAgentEvent(cards, { type: 'assistant', message: { content: [] } });
+      seen.ids = cards.map((c) => c.id).join(',');
+      seen.one = [cards[0].status, cards[0].statusText, cards[0].tool, cards[0].tokens, cards[0].name].join(' ');
+      seen.second = cards[1].status + ' ' + cards[1].role;
+      seen.third = cards[2].status + ' ' + cards[2].role;
+      seen.strip = P.stripText(cards);
+      seen.stripOne = P.stripText([cards[2]]);
+      seen.tokens = [P.fmtTokens(18422), P.fmtTokens(999), P.fmtTokens(120000), P.fmtTokens(null)].join(' ');
+      seen.untouched = cardsIn.length === 0 && same.length === 3 && cards.length === 3;
+      seen.unknownStatus = P.card({ id: 'x', status: 'weird' }).statusText === '';
+      // one agent at a time (T-514): its own view lists every field the record has, nothing for the ones it lacks
+      seen.detail = P.detailRows({ id: 't-9', name: 'Check the vault', role: 'general-purpose', model: 'claude-opus-5-5', status: 'running', tool: 'Read', tokens: 18422, startedAt: 1797293000000 }).map(([k, v]) => k + '=' + v).join('|');
+      seen.detailClosed = P.detailRows({ id: 't-2', status: 'done' }).map(([k, v]) => k + '=' + v).join('|');
+      seen.detailSelected = /agDetail/.test(src) && /#myAgents \.agDetail/.test(page); // the module draws it, the page styles it
+    }
+    const ok = seen.served && seen.page && !!P && seen.ids === 't-1,t-2,t-3' && seen.one === 'done Done Read 120000 Check the vault'
+      && seen.second === 'running shell' && seen.third === 'running mcp' && seen.strip === '3 agents · 2 running · done'
+      && seen.stripOne === '1 agent · running' && seen.tokens === '18.4k 999 120k ' && seen.untouched && seen.unknownStatus
+      && seen.detail === 'Role=general-purpose|Model=claude-opus-5-5|Status=Running|On=Read|Tokens=18.4k|Started=2026-12-15 00:03|Id=t-9'
+      && seen.detailClosed === 'Status=Done|Id=t-2' && seen.detailSelected;
+    check('R917', 'a Work run with several agents shows one card each (T-490): the hub serves agents-panel.js and the page loads it; an agent start makes a card, a progress line fills its tool and tokens without wiping its name, a second agent gets its own card, a notification closes its card as done or failed, a background set adds the tasks it names, and an event that is not about agents changes nothing; the main chat\'s one line counts them ("3 agents · 2 running · done") tokens read short (18.4k), and a click on a card opens that one agent\'s own view (role, model, status, the tool, its tokens, when it started, its id) under the card while the others stay closed',
+      ok, JSON.stringify(seen));
+  }
+
   async function r565Check() {
     const page = await (await fetch(H + '/')).text(), jsr = await fetch(H + '/apisetup.js'), src = jsr.status === 200 ? await jsr.text() : '';
     const seen = {};
@@ -15752,10 +15866,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });
-  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
+  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s, a queue entry that waits for the run\'s next pause keeping its kind while a plain one stays a plain string, and the hub saying whether it can hand such an entry to a run that is working (true on the Rust hub with work.interject, false on the JavaScript one); bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
     wsSave.status === 200 && wsQueue.status === 200 && wsBad.status === 400 && wsFile && (ws0.transcript || []).length === 0 && (wsOther.transcript || []).length === 0 && (wsOther.queue || []).length === 0
     && pid2 !== pid1 && (ws1.transcript || []).map((t) => t.cls + ':' + t.text).join('|') === 'me:hello r135|claude:answer r135|tool:Read file r135' && ws1.archiveId === 'a-r135' && ws1.archiveTitle === 'Title r135'
-    && (ws1.queue || []).join('|') === 'first queued r135|second queued r135' && ws1.sendNow === 'send now r135'
+    && JSON.stringify(ws1.queue || []) === JSON.stringify(['first queued r135', 'second queued r135', { text: 'interject r135', kind: 'interject' }, 'after r135']) && ws1.sendNow === 'send now r135'
+    && ws1.interject === !!RUST_HUB
     && /function saveQueue\(\)/.test(html) && /x\.onclick = \(\) => \{[^\n]*saveQueue\(\)/.test(html) && /next\.el\.remove\(\); saveQueue\(\); send\(next\.message\)/.test(html) && /sendNowMessage = text;[^\n]*saveQueue\(\)/.test(html)
     && /restoreFolder\(\); restoreWork\(\);/.test(html) && /function restoreWork\(/.test(html) && /function record\(cls, text\) \{ transcript\.push\(\{ cls, text \}\); saveCurrentSoon\(\); \}/.test(html) && /transcript = items;[^\n]*saveCurrentSoon\(\)/.test(html),
     `after restart (pid ${pid1}→${pid2}): ${JSON.stringify(ws1).slice(0, 220)}`);

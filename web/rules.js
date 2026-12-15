@@ -287,8 +287,8 @@ const RULES = (() => {
   function card(ev, quiet) {
     const p = ev.proposal || {}; if (!ev.id || cards.has(ev.id) || later.has(ev.id) || typeof log === 'undefined') return;
     const what = p.action === 'change' ? 'a change to a rule' : p.action === 'remove' ? 'removing a rule' : p.kind === 'knowledge' ? 'knowledge' : 'a rule';
-    const c = qMk('div', 'qcard ruCard'); c.dataset.rule = ev.id; c.tabIndex = -1; c.setAttribute('role', 'group'); c.setAttribute('aria-label', 'Claude proposes ' + what);
-    const head = qMk('div', 'qhead'); head.append(qMk('div', 'qtitle', 'Claude proposes ' + what + ': ' + (p.title || '(no title)')), qMk('div', 'qstep', ev.id));
+    const c = qMk('div', 'qcard ruCard'); c.dataset.rule = ev.id; c.tabIndex = -1; c.setAttribute('role', 'group'); c.setAttribute('aria-label', 'The AI proposes ' + what);
+    const head = qMk('div', 'qhead'); head.append(qMk('div', 'qtitle', 'The AI proposes ' + what + ': ' + (p.title || '(no title)')), qMk('div', 'qstep', ev.id));
     c.append(head);
     if (p.action !== 'remove') { const t = qMk('div', 'md'); MD.render(t, p.text || '_Empty._'); c.append(t); }
     else if (p.rule) c.append(qMk('div', 'qhint', 'It would remove ' + p.rule + ' (' + (p.title || '') + ').'));
@@ -306,12 +306,12 @@ const RULES = (() => {
     ok.onclick = () => decide(true); no.onclick = () => decide(false);
     not.onclick = () => { later.set(ev.id); closeCard(ev.id, 'Not now: it waits on the Rules page'); };
     log.appendChild(c); cards.set(ev.id, { card: c, p, open: true });
-    if (!quiet) qAlert({ id: ev.id, at: ev.at, title: 'Claude proposes ' + what + ': ' + (p.title || '') });
+    if (!quiet) qAlert({ id: ev.id, at: ev.at, title: 'The AI proposes ' + what + ': ' + (p.title || '') });
   }
   function closeCard(id, words) {
     const o = cards.get(id); if (!o) return;
     const c = o.card, p = o.p; o.open = false; c.textContent = ''; c.className = 'qcard ruCard closed';
-    c.append(qMk('div', 'qtitle', 'Claude\'s proposal: ' + (p.title || id) + ' · ' + words));
+    c.append(qMk('div', 'qtitle', 'The proposal: ' + (p.title || id) + ' · ' + words));
   }
   // someone decided it (here, on the Rules page, another device): the card says so
   function decided(ev) {
