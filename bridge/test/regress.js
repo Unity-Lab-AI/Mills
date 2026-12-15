@@ -1865,12 +1865,16 @@ async function mcpConnectorChecks(U, A) {
       const net1 = ctrs()[0] ? netOf(ctrs()[0]) : '';
       const del = await mc('connectors/delete', U, { id: sid });
       const afterDel = await rpc(surl, INIT);
+      // the hub stops the container as part of the delete, but `podman ps` can still list it for a moment after its
+      // stop returns (the removal is the daemon's): the check waits for it to go, up to 10 s, and says how long it took
+      let gone = ctrs().length === 0, goneMs = 0;
+      for (let t = 0; t < 10000 && !gone; t += 250) { await sleep(250); goneMs = t + 250; gone = ctrs().length === 0; }
       check('R678', 'a server connector runs its tools in a container of its own: nothing runs until an AI site connects, which starts one at once (no network by default) so the first tool call does not wait for it, and the tools answer inside it (the arguments arrive exactly); its workspace is a folder the hub keeps, so what a tool wrote is still there after the container stopped for being idle and the next call started it again; switching the network on restarts it with one; deleting the connector removes the container, the workspace and the address',
         before === 0 && sInit.status === 200 && warmed.length === 1 && running.length === 1 && running[0] === warmed[0]
         && ((tl.data || {}).result || {}).tools && tl.data.result.tools.map((t) => t.name).join() === 'echo,big,nope' && /x.*h.llo/.test(tcText) && net0 === 'none'
         && (wrote.stdout || '').trim() === '/work/home' && onHost && idleGone && back.status === 200 && again2.length === 1 && again2[0] !== running[0] && kept === 'kept'
-        && stoppedForNet && net1 && net1 !== 'none' && del.status === 200 && ctrs().length === 0 && !fs.existsSync(path.join(SCRATCH, 'Mcp', sid)) && afterDel.status === 404,
-        `before ${before} init ${sInit.status} warmed ${warmed} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
+        && stoppedForNet && net1 && net1 !== 'none' && del.status === 200 && gone && !fs.existsSync(path.join(SCRATCH, 'Mcp', sid)) && afterDel.status === 404,
+        `before ${before} init ${sInit.status} warmed ${warmed} list ${JSON.stringify(tl.data).slice(0, 160)} running ${running} call ${tcText.slice(0, 80)} net ${net0} home ${(wrote.stdout || '').trim()} ${String(wrote.stderr || '').slice(0, 80)} host ${onHost} idle ${idleGone} back ${back.status} again ${again2} kept ${kept} net-on ${stoppedForNet}/${net1} del ${del.status} gone ${gone}/${goneMs} ms left ${ctrs()} ws ${fs.existsSync(path.join(SCRATCH, 'Mcp', sid))} url ${afterDel.status}`);
     } else skip('R678', 'a server connector\'s own container (T-412)', RE_T.why);
 
     // ---- R679: the connector's own host name (<id>-mcp.<domain>, once the wildcard DNS points at the hub)

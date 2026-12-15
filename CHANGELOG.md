@@ -23,6 +23,11 @@ greeting) and 15 s (the rest), so a suite beside a release build made the answer
 now 90 s, the reason is written at `waitAgent`, and R38/R36 print how long the answer took, so a slow machine is visible
 and a hub that does not answer still fails.
 
+One more check was racy for the same reason: R678 (a server connector's container) listed the containers the instant the
+delete answered, and `podman ps` can still show a container the daemon is removing, so a busy machine failed it (it was
+gone at once when the suite ran alone). It now waits up to 10 s for the container to go and prints how long it took
+("gone true/0 ms" when the machine is idle).
+
 ## 5.102.0 — 2026-12-15
 
 MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**
