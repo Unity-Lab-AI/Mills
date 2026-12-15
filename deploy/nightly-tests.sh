@@ -73,6 +73,13 @@ if [ -f "$LOGS/trace-js.json" ] && [ -f "$LOGS/trace-rust.json" ] && cp bridge/t
   grep -q '(changed)' "$LOGS/impact.log" && MAPNOTE=" The suite's impact map changed: $LOGS/impact-map.json on the server can be committed as bridge/test/impact-map.json."
 fi
 
+# the build law's caps (R-0bcb81): what a day of builds left is swept, and folders nothing has used go (the server's
+# own script, so a machine without it still runs the night)
+SWEEP=/srv/apps/sharedwork/_agents/build-sweep.sh
+if [ -f "$SWEEP" ]; then
+  sh "$SWEEP" /srv/apps/sharedwork/_agents/targets/VibeRoller 2>&1 | while read -r l; do say "$l"; done || true
+fi
+
 # the summary for the team chat
 LINES=$(grep -E '^(OK  |FAIL) ' "$LOGS/gate.log" | sed 's/ — .*//' | sed 's/^/- /')
 FAILS=$(grep -E '^ {7}' "$LOGS/gate.log" | sed 's/^ *//' | cut -c1-220 | head -n 15 | sed 's/^/  - /')

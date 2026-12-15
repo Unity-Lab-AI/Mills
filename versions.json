@@ -1,5 +1,5 @@
 {
-  "project": "5.102.3",
+  "project": "5.102.4",
   "modules": {
     "bridge/ai-node.js": "3.5.0",
     "bridge/ai-nodes-front.js": "1.0.0",

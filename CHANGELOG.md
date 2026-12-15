@@ -7,6 +7,20 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.4 — 2026-12-15
+
+PATCH: **a run on the Jcode PGM Server gets the same run environment as a run here** (T-525). A Work session on the
+team's OpenRouter through the server had no `FORGEJO_TOKEN` and no git `extraHeader`, so `worktree.js merge` inside it
+failed on the person's own Forgejo while the same run here worked. The hub now sends `Work::work_env` with every PGM
+message (the person's token, login, URL, the extraHeader and `GIT_CONFIG_COUNT`), and the PGM server applies what a run
+may set (`FORGEJO_*`, `GIT_CONFIG_*`, `GIT_TERMINAL_PROMPT`; its own `JCODE_*` settings and `PATH` stay the server's).
+R627 checks the server saw them and that the page never does. The server side needs the matching Jcode PGM release.
+
+The nightly also sweeps the build targets now (build law R-0bcb81): `_agents/build-sweep.sh` prunes one-off folders
+(`targets/viberoller-suite-<hash>`, `-gate-<hash>`, 44 GB of them) and kept folders past 72 hours (release 7 days), a
+one-off only when nothing inside it changed in 3 days so a running build is never touched. Corrected T-526: cargo-sweep
+was installed all along; the gap was that nothing pruned.
+
 ## 5.102.3 — 2026-12-15
 
 PATCH: **a plan is written under the name of the run that drafted it** (T-511, the last place that said Claude for every
