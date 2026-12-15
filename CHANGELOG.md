@@ -7,6 +7,12 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.101.4 — 2026-12-15
+
+MINOR (opt-in): **an interject can reach a run that is still working** (T-492). A hub whose config says `work.interject: true` starts a Claude run with `--input-format stream-json` and keeps its stdin: an entry queued as "at the next pause" is written down it as the one line the installed binary reads (`{"type":"user","message":{"role":"user","content":…},"priority":"next","parent_tool_use_id":null}`), which Claude Code holds until the tool calls in flight finish and then answers with the rest of the turn, never mid-tool and never aborting the run. The hub takes the entry out of the run's queue and tells the page (`interject_taken`), which drops it instead of sending it again; at the run's first `result` the stdin closes, so the process ends exactly as it always did. `harness.rs` `claude_input_line`, `interject_enabled` and `RunContext.stream_input`, `work.rs` `Work::interject` / `close_stdin`, and unit tests for the line and the flag.
+
+The default is **off**, which is what every hub that has not asked for it runs: one process per message, plain text on stdin, unchanged. Still to come before it can be made the default: a `bridge/test/fake-claude.js` that reads streamed input (it now reads stdin to its end, so a streamed run would wait for it), and a check that an interject lands in the same run and that the run still ends.
+
 ## 5.101.3 — 2026-12-15
 
 PATCH: **a run's agent limit is its own, not a session's** (T-515, T-490 · 3/4). `harness.rs` reads `work.maxAgents` (a number or a string of digits, 5 when the config names none, 0 or a negative number for no hub limit) and `work.rs` puts it in the run's start note: "This run may have up to 5 agents at once (work.maxAgents); agents are not sessions and do not count against the session limits.", with the same number on the `bridge_info` event as `maxAgents` so a page or a check reads it without parsing prose. Agents never reach the session limits, which count `Sx` runs: an agent lives inside one run, so no counting change was needed, only this limit and its sentence. The 5.99.0 harness cap (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, `work.maxConcurrentSubagents`) is unchanged and still the other half. Unit tests cover the number, a string, an absent key, 0 and a negative one.

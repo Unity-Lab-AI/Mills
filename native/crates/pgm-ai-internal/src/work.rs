@@ -47,7 +47,12 @@ struct Run { /** the session's journal (T-331): every event also goes there */ j
     /// claimed and has not completed or released yet (what it still holds when it ends).
     dir: String, tasks: Vec<String>,
     /// The PGM session this run follows on the Jcode PGM Server (T-376 stage 3, crate::pgm_work: "ps-…"); "" = a run of its own here.
-    pgm: String }
+    pgm: String,
+    /// T-492: the writer of this run's streamed input while it is open. A run started with `--input-format stream-json`
+    /// (`work.interject`) keeps its stdin, so a message can reach it at the next pause; an interject goes down this as one
+    /// JSON line. It is taken out when the run's first `result` arrives (and with the record when the run ends), which
+    /// closes stdin and lets the process exit exactly as it always did. `interjects` counts what has been written.
+    stdin: Option<tokio::sync::mpsc::Sender<String>>, interjects: usize }
 /// Who a tool call is, as the hub's own records say (never a header the caller typed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
@@ -286,6 +291,29 @@ impl Work {
         runs.iter().any(|(k, r)| r.project.eq_ignore_ascii_case(project) && user.map(|u| k == u || k.starts_with(&format!("{u}#"))).unwrap_or(true))
     }
     /// Is this one session running (its run key)?
+    /// Close a run's streamed stdin (T-492): dropping its writer lets the child see end-of-input and exit as it always
+    /// did. Called when the run's first `result` arrives, and harmless for a run that never opened one.
+    pub(crate) fn close_stdin(&self, key: &str) {
+        if let Some(r) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(key) { r.stdin = None; }
+    }
+
+    /// Hand the queued interjects to a run that is still going (T-492): one JSON line down its open stdin each, counted so
+    /// the same entry is never written twice. Answers what it took, so the page can drop those entries from its own queue.
+    pub(crate) fn interject(&self, key: &str, entries: &[String]) -> Vec<String> {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(r) = runs.get_mut(key) else { return vec![] };
+        let Some(tx) = r.stdin.as_ref() else { return vec![] };
+        let mut took = Vec::new();
+        while r.interjects < entries.len() {
+            let text = entries[r.interjects].clone();
+            if tx.try_send(crate::harness::claude_input_line(&text)).is_err() { break; }
+            r.interjects += 1;
+            took.push(text);
+        }
+        took
+    }
+
+
     pub fn busy_key(&self, key: &str) -> bool { self.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key) }
     /// The run key of a run of theirs that waits for something from their browser: the primary session's first.
     fn run_key_of(&self, u: &str) -> Option<String> { let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner()); if runs.contains_key(u) { return Some(u.to_string()); } let p = format!("{u}#"); runs.keys().find(|k| k.starts_with(&p)).cloned() }
@@ -791,7 +819,7 @@ impl Work {
             return Some((r.id.clone(), rx, false, r.secret.clone()));
         }
         let (id, secret) = (pgm_core_internal::crypto::random_hex(8), pgm_core_internal::crypto::random_hex(24));
-        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into() });
+        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into(), stdin: None, interjects: 0 });
         drop(runs);
         self.busy_changed.notify_one();
         Some((id, rx, true, secret))
@@ -1236,7 +1264,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     let jf = sessions::journal_file(a, &sx);
     if std::fs::metadata(&jf).map(|m| m.len() > sessions::JOURNAL_MAX).unwrap_or(false) { pgm_core_internal::store::global().flush(); let _ = std::fs::rename(&jf, jf.with_extension("old.jsonl")); pgm_core_internal::store::forget_hot(&jf); }
     pgm_core_internal::store::global().append_line(&jf, &json!({ "run": run_id, "at": now_ms(), "user": message, "fresh": fresh }));
-    w.runs.lock().unwrap_or_else(|e| e.into_inner()).insert(sx.key.clone(), Run { journal: Some(jf), id: run_id.clone(), tx: tx.clone(), pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: s(&prov, "id"), project: wd.project.clone(), branch: wd.branch.clone(), started: now_ms(), secret: run_secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if !sx.primary || planner { sx.sid.clone() } else { String::new() }, started_by: test_started_by(&b).unwrap_or_else(|| a.username.clone()), machines: Vec::new(), dir: wd.dir.display().to_string(), tasks: Vec::new(), pgm: String::new() });
+    w.runs.lock().unwrap_or_else(|e| e.into_inner()).insert(sx.key.clone(), Run { journal: Some(jf), id: run_id.clone(), tx: tx.clone(), pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: s(&prov, "id"), project: wd.project.clone(), branch: wd.branch.clone(), started: now_ms(), secret: run_secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if !sx.primary || planner { sx.sid.clone() } else { String::new() }, started_by: test_started_by(&b).unwrap_or_else(|| a.username.clone()), machines: Vec::new(), dir: wd.dir.display().to_string(), tasks: Vec::new(), pgm: String::new(), stdin: None, interjects: 0 });
     // its id first, so the page can join it again after a reload (/api/work/attach); older pages ignore it
     w.emit(&sx.key, json!({ "type": "bridge_run", "id": run_id, "session": sx.sid }));
     pgm_core_internal::obs::count("vr_runs_started", &[("harness", harness), ("kind", &kind)]);
@@ -1319,7 +1347,7 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     if planner { claude_args.extend(["--disallowedTools".to_string(), PLANNER_DENIED.to_string()]); } // deny beats allow and any permission mode
     let state_model = fb_pair.clone().unwrap_or_else(|| s(&st, "model"));
     let spec = hx.command(&crate::harness::RunContext { prov: &hprov, input: &input, resume: if resume { Some(sid.as_str()) } else { None }, model: &model, state_model: &state_model, acct_dir: &a.dir, cwd: &wd.dir,
-        system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args });
+        system_prompt: if hkind == crate::harness::HarnessKind::Jcode { &jcode_prompt } else { &system_prompt }, mcp_json: &mcp_json, mcp_config: &mcp_config, permission_mode: &permission_mode, allowed_tools: &tools, add_dirs: &add_dirs, claude_command: &claude_command, claude_args: &claude_args, stream_input: crate::harness::interject_enabled(&hub.cfg().get("work").cloned().unwrap_or(Value::Null)) });
     // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; `work.maxConcurrentSubagents`
     // moves it; a run's payload env or the machine's own variable wins over this)
     let mut spec = spec;
@@ -1332,6 +1360,10 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     // carries the number itself, so a page or a test reads it without parsing the sentence
     w.emit(&sx.key, json!({ "type": "bridge_info", "text": crate::harness::max_agents_note(&wcfg), "maxAgents": crate::harness::max_agents(&wcfg) }));
     let (command, harness_env, input) = (spec.program.clone(), spec.env.clone(), spec.stdin.clone());
+    // T-492: a streamed-input run keeps its stdin for the life of the run, so an interject can reach it at a pause
+    let streaming = spec.args.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json");
+    let (interject_tx, interject_rx) = tokio::sync::mpsc::channel::<String>(16);
+    let mut interject_rx = streaming.then_some(interject_rx); // a run that takes no more messages drops the receiver
     let mut cmd = tokio::process::Command::new(&command);
     cmd.args(&spec.args).current_dir(&spec.cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(false);
     let fe = w.work_env(&a.username); let get = |k: &str| fe.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -1373,13 +1405,26 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
             Ok(c) => c,
             Err(e) => { crate::work_container::forget(&id); if let Some(t) = &or_tok { crate::openrouter::relay_forget(t); } w.emit(&sx2.key, json!({ "type": "bridge_error", "text": format!("Could not start {command}: {e}") })); w.finish(&*h, &a2, &sx2, &id, json!(-2)); return; }
         };
-        if let Some(r) = w.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&sx2.key) { r.pid = child.id(); }
-        if let Some(mut stdin) = child.stdin.take() { let inp = input.clone(); tokio::spawn(async move { let _ = stdin.write_all(inp.as_bytes()).await; let _ = stdin.shutdown().await; }); }
+        if let Some(r) = w.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&sx2.key) { r.pid = child.id(); if streaming { r.stdin = Some(interject_tx); } }
+        if let Some(mut stdin) = child.stdin.take() {
+            let inp = input.clone();
+            tokio::spawn(async move {
+                if stdin.write_all(inp.as_bytes()).await.is_err() { return; }
+                // a streamed-input run: every interject is one JSON line, written when it is queued (Claude Code holds it
+                // until the tool calls in flight finish, then answers it with the rest of the turn: never mid-tool)
+                if let Some(rx) = interject_rx.as_mut() { while let Some(line) = rx.recv().await { if stdin.write_all(line.as_bytes()).await.is_err() { break; } } }
+                let _ = stdin.shutdown().await; // stdin closes when the run's sender is dropped (its first result, or the run ending)
+            });
+        }
         let err_task = child.stderr.take().map(|e| { let (h, u) = (h.clone(), sx2.key.clone()); tokio::spawn(async move { use tokio::io::AsyncReadExt; let mut e = e; let mut buf = vec![0u8; 8192]; while let Ok(n) = e.read(&mut buf).await { if n == 0 { break; } h.work().emit(&u, json!({ "type": "stderr", "text": String::from_utf8_lossy(&buf[..n]) })); } }) });
         if let Some(out) = child.stdout.take() {
             let mut lines = tokio::io::BufReader::new(out).lines();
             while let Ok(Some(l)) = lines.next_line().await {
                 for e in hx.map_line(&l) {
+                    // T-492: a result is the end of a turn, not of the run; but the run ends as it always did, so the
+                    // streamed stdin closes here (an interject written before this point is already in Claude's queue
+                    // and is answered in the turn it starts; one queued after it is a normal "after this reply" message)
+                    if matches!(e, crate::harness::HubEvent::Result(_)) { w.close_stdin(&sx2.key); }
                     match e { crate::harness::HubEvent::Raw(_) => w.emit(&sx2.key, e.into_value()), e => w.on_event(&*h, &a2, &sx2, e.into_value(), &source) }
                 }
             }
@@ -2261,7 +2306,7 @@ mod tests {
     fn put_run(w: &Work, key: &str, account: &str, sid: &str, sess_env: &str, secret: &str, id: &str, remote: &str) {
         let (tx, _rx) = mpsc::unbounded_channel();
         w.runs.lock().unwrap().insert(key.into(), Run { journal: None, id: id.into(), tx, pid: None, remote: remote.into(), pending: HashMap::new(), ev: RunLog::default(), last: 0, answered: false, prov: String::new(), project: String::new(), branch: String::new(), started: 0,
-            secret: secret.into(), account: account.into(), sid: sid.into(), sess_env: sess_env.into(), started_by: account.into(), machines: Vec::new(), dir: String::new(), tasks: Vec::new(), pgm: String::new() });
+            secret: secret.into(), account: account.into(), sid: sid.into(), sess_env: sess_env.into(), started_by: account.into(), machines: Vec::new(), dir: String::new(), tasks: Vec::new(), pgm: String::new(), stdin: None, interjects: 0 });
     }
     /// T-308: the per-run secret names the run; the account and session come from the run record; a header that disagrees is refused;
     /// the deprecated shared secret still works (and says so); nothing else is ours.

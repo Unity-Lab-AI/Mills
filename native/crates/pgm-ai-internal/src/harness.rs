@@ -146,6 +146,9 @@ pub struct RunContext<'a> {
     /// `claudeCommand` / `claudeArgs` from the hub config (the regression runner's fake Claude; else `claude`)
     pub claude_command: &'a str,
     pub claude_args: &'a [String],
+    /// T-492: a Claude run whose stdin stays open for an interject (`--input-format stream-json`). Off by default: a run
+    /// then gets its message as plain text and one process per message, exactly as before this existed.
+    pub stream_input: bool,
 }
 
 /// How to start the process of one run.
@@ -209,6 +212,28 @@ fn claude_subagent_env_if(work: &Value, already_set: bool) -> Option<(String, St
     (n > 0).then(|| (CLAUDE_MAX_SUBAGENTS.to_string(), n.to_string()))
 }
 
+/// Whether a Claude run keeps its stdin open so a message can reach it mid-run (T-492): `work.interject`, as a boolean,
+/// 1/0, or a word ("on", "true", "yes"). Off unless the config asks for it, so every hub that has not asked keeps the
+/// run it always had (one process per message, plain text on stdin, the process ending at its result).
+pub fn interject_enabled(work: &Value) -> bool {
+    match work.get("interject") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(Value::String(x)) => matches!(x.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"),
+        _ => false,
+    }
+}
+
+/// One user message as a line of Claude Code's streamed input (T-492): with `--input-format stream-json` stdin is
+/// newline-delimited JSON, and a message written this way is accepted at any moment and delivered at the next turn
+/// boundary (`priority` = "next"): the tool calls already in flight finish, their results and the message go to the model
+/// together, and nothing is aborted. Read off the installed binary, 2026-12-15 (`SDKUserMessage`, its queue defaulting a
+/// missing priority to "next"); the plan note plans/identity-and-agents-2026-12-14.md has the longer version.
+pub fn claude_input_line(text: &str) -> String {
+    let v = serde_json::json!({ "type": "user", "message": { "role": "user", "content": text }, "priority": "next", "parent_tool_use_id": Value::Null });
+    format!("{v}\n")
+}
+
 /// The hub's own limit on the agents one run shows at once (T-515): `work.maxAgents`, 5 when the config names none.
 /// Agents are not sessions: this is what the hub counts and shows, never a session limit.
 pub const DEFAULT_MAX_AGENTS: i64 = 5;
@@ -246,11 +271,15 @@ impl Harness for ClaudeHarness {
         args.extend(["--mcp-config".into(), ctx.mcp_config.display().to_string(), "--strict-mcp-config".into(), "--append-system-prompt".into(), ctx.system_prompt.into()]);
         if !ctx.allowed_tools.is_empty() { args.push("--allowedTools".into()); args.push(ctx.allowed_tools.join(",")); }
         if !ctx.model.is_empty() { args.push("--model".into()); args.push(ctx.model.into()); }
+        // T-492: streamed input is what lets a message reach a run that is still working (an interject at its next pause);
+        // the same flag also changes what stdin carries, a JSON line instead of plain text
+        if ctx.stream_input { args.extend(["--input-format".into(), "stream-json".into()]); }
         if let Some(r) = ctx.resume { args.extend(self.session_resume_args(r)); }
         for d in ctx.add_dirs { args.push("--add-dir".into()); args.push(d.clone()); }
         // T-396: the team's rules and knowledge live in VibeRoller's Rules (every engine gets them); Claude Code's own
         // private memory would keep rules nobody else sees, so a Work run has it off
-        CommandSpec { program: ctx.claude_command.into(), args, env: vec![(CLAUDE_NO_AUTO_MEMORY.0.into(), CLAUDE_NO_AUTO_MEMORY.1.into())], cwd: ctx.cwd.to_path_buf(), stdin: ctx.input.into() }
+        let stdin = if ctx.stream_input { claude_input_line(ctx.input) } else { ctx.input.into() };
+        CommandSpec { program: ctx.claude_command.into(), args, env: vec![(CLAUDE_NO_AUTO_MEMORY.0.into(), CLAUDE_NO_AUTO_MEMORY.1.into())], cwd: ctx.cwd.to_path_buf(), stdin }
     }
     fn map_line(&mut self, line: &str) -> Vec<HubEvent> {
         let l = line.trim(); if l.is_empty() { return vec![]; }
@@ -490,6 +519,32 @@ mod tests {
     }
 
     #[test]
+    fn an_interject_is_one_stream_json_line_and_the_flag_changes_stdin() {
+        // T-492: the line the installed claude reads with --input-format stream-json (read from its SDKUserMessage)
+        assert_eq!(claude_input_line("hi"), "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"priority\":\"next\",\"parent_tool_use_id\":null}\n");
+        let v: Value = serde_json::from_str(claude_input_line("a \"quote\" and a \\ backslash").trim()).unwrap();
+        assert_eq!((v["type"].as_str(), v["message"]["content"].as_str(), v["priority"].as_str()), (Some("user"), Some("a \"quote\" and a \\ backslash"), Some("next")));
+        // the flag is what makes a run take a second message at all: without it the message is plain text on stdin
+        let (mcp, tools, dirs, cargs) = (json!({ "mcpServers": {} }), Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new());
+        let prov = json!({ "kind": "claude-cli" });
+        let tmp = std::env::temp_dir().join(format!("pgm-harness-s-{}", pgm_core_internal::crypto::random_hex(4)));
+        let mk = |stream: bool| RunContext { prov: Box::leak(Box::new(prov.clone())), input: "hello", resume: None, model: "m", state_model: "m", acct_dir: Box::leak(Box::new(tmp.clone())), cwd: Path::new("/wt"),
+            system_prompt: "SP", mcp_json: Box::leak(Box::new(mcp.clone())), mcp_config: Path::new("/p/.mcp.json"), permission_mode: "default", allowed_tools: Box::leak(Box::new(tools.clone())), add_dirs: Box::leak(Box::new(dirs.clone())), claude_command: "claude", claude_args: Box::leak(Box::new(cargs.clone())), stream_input: stream };
+        assert!(!interject_enabled(&json!({})));
+        assert!(interject_enabled(&json!({ "interject": true })));
+        assert!(interject_enabled(&json!({ "interject": 1 })) && interject_enabled(&json!({ "interject": "on" })) && interject_enabled(&json!({ "interject": "YES" })));
+        assert!(!interject_enabled(&json!({ "interject": 0 })) && !interject_enabled(&json!({ "interject": "off" })) && !interject_enabled(&json!({ "interject": false })));
+        let plain = ClaudeHarness.command(&mk(false));
+        let streamed = ClaudeHarness.command(&mk(true));
+        assert_eq!(plain.stdin, "hello");
+        assert!(!plain.args.iter().any(|a| a == "--input-format"));
+        assert_eq!(streamed.stdin, claude_input_line("hello"));
+        assert_eq!(streamed.args.iter().filter(|a| *a == "--input-format").count(), 1);
+        assert!(streamed.args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn the_start_note_names_the_agent_limit_and_says_agents_are_not_sessions() {
         let n = max_agents_note(&json!({}));
         assert!(n.contains("up to 5 agents at once (work.maxAgents)"), "{n}");
@@ -505,16 +560,16 @@ mod tests {
         let (mcp, tools, dirs, cargs) = (json!({ "mcpServers": {} }), vec!["Read".to_string(), "Bash(x:*)".to_string()], vec!["/att".to_string()], vec!["--fake".to_string()]);
         let prov = json!({ "kind": "jcode", "command": "/opt/jcodepgm", "provider": "viberoller", "models": ["m1", "m2"], "label": "J" });
         let tmp = std::env::temp_dir().join(format!("pgm-harness-{}", pgm_core_internal::crypto::random_hex(4)));
-        let mk = |prov: &'_ Value, resume: Option<&'static str>| RunContext { prov: Box::leak(Box::new(prov.clone())), input: "hello", resume, model: "claude-x", state_model: "m2", acct_dir: Box::leak(Box::new(tmp.clone())), cwd: Path::new("/wt"),
-            system_prompt: "SP", mcp_json: Box::leak(Box::new(mcp.clone())), mcp_config: Path::new("/p/.mcp.json"), permission_mode: "default", allowed_tools: Box::leak(Box::new(tools.clone())), add_dirs: Box::leak(Box::new(dirs.clone())), claude_command: "claude", claude_args: Box::leak(Box::new(cargs.clone())) };
-        let c = ClaudeHarness.command(&mk(&prov, Some("sess")));
+        let mk = |prov: &'_ Value, resume: Option<&'static str>, stream: bool| RunContext { prov: Box::leak(Box::new(prov.clone())), input: "hello", resume, model: "claude-x", state_model: "m2", acct_dir: Box::leak(Box::new(tmp.clone())), cwd: Path::new("/wt"),
+            system_prompt: "SP", mcp_json: Box::leak(Box::new(mcp.clone())), mcp_config: Path::new("/p/.mcp.json"), permission_mode: "default", allowed_tools: Box::leak(Box::new(tools.clone())), add_dirs: Box::leak(Box::new(dirs.clone())), claude_command: "claude", claude_args: Box::leak(Box::new(cargs.clone())), stream_input: stream };
+        let c = ClaudeHarness.command(&mk(&prov, Some("sess"), false));
         assert_eq!(c.program, "claude"); assert_eq!(c.stdin, "hello"); assert_eq!(c.cwd, PathBuf::from("/wt"));
         // T-396: the one variable a Work run's Claude gets from its harness: its private auto-memory off (the rules are the team's)
         assert_eq!(c.env, [("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string())]);
         assert_eq!(c.args, ["--fake", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "default", "--mcp-config", "/p/.mcp.json", "--strict-mcp-config", "--append-system-prompt", "SP",
             "--allowedTools", "Read,Bash(x:*)", "--model", "claude-x", "--resume", "sess", "--add-dir", "/att"]);
         let jh = JcodeHarness::new(&prov, "m2");
-        let j = jh.command(&mk(&prov, Some("sess")));
+        let j = jh.command(&mk(&prov, Some("sess"), false));
         assert_eq!(j.program, "/opt/jcodepgm"); assert_eq!(j.stdin, "");
         assert_eq!(j.args, ["run", "--ndjson", "--no-update", "-p", "viberoller", "-m", "m2", "--resume", "sess", "hello"]);
         assert!(j.env.iter().any(|(k, v)| k == "JCODE_HOME" && v == &tmp.join("jcode-home").display().to_string()));

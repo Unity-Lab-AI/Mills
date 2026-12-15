@@ -3617,6 +3617,13 @@ async function restorePlans() {
 function handleEvent(ev) {
   if (typeof MACHINES !== 'undefined') MACHINES.onEvent(ev); // the in-use bar (web/machines.js, T-314)
   if (ev.type === 'agent' || ev.type === 'agents') { myAgentsPanel.apply(ev); return; } // the run's agents, one card each (T-490)
+  // an interject the hub has already handed to the running run (T-492): it is in the run now, so this page drops it
+  // from its own queue (the hub's copy is updated by the next save) instead of sending it again after the reply
+  if (ev.type === 'interject_taken') {
+    const i = queue.findIndex((q) => q.kind === 'interject' && q.message === ev.text);
+    if (i >= 0) { queue[i].el.remove(); queue.splice(i, 1); queuePanel.render(); }
+    return;
+  }
   if (ev.type === 'bridge_run') { curRun = { id: ev.id, n: 0 }; if (runRes.id !== ev.id) runRes = { id: ev.id, seen: new Set(), n: 0, out: 0, el: null }; return; }
   if (ev.type === 'bridge_plan') { showPlan(ev); scroll(); return; }
   if (ev.type === 'bridge_plan_answered') { closePlan(ev); return; }

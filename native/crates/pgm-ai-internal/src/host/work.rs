@@ -40,7 +40,7 @@ pub fn jcode_spec(p: &Provider, payload: &Value, dir: &Path, jcode_root: &Path, 
     let resume = payload["resume"].as_str().filter(|s| !s.is_empty());
     let input = payload["message"].as_str().unwrap_or("");
     hx.command(&RunContext { prov: &prov, input, resume, model: "", state_model: payload["stateModel"].as_str().unwrap_or(""), acct_dir: &acct_dir, cwd: dir,
-        system_prompt: payload["systemPrompt"].as_str().unwrap_or(""), mcp_json: mcp, mcp_config: Path::new(""), permission_mode: "", allowed_tools: &[], add_dirs: &[], claude_command: "", claude_args: &[] })
+        system_prompt: payload["systemPrompt"].as_str().unwrap_or(""), mcp_json: mcp, mcp_config: Path::new(""), permission_mode: "", allowed_tools: &[], add_dirs: &[], claude_command: "", claude_args: &[], stream_input: false })
 }
 
 fn valid_user(u: &str) -> bool { !u.is_empty() && u.len() <= 32 && u.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') }
