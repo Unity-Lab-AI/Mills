@@ -7,6 +7,10 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.101.1 — 2026-12-15
+
+PATCH: **one agent at a time in My agents** (T-490 / T-514). A click on an agent's card opens that agent's own view under it (`detailRows`: role, model, status, the tool it is on, its tokens, started / ended, its task id, and nothing for the fields Claude Code's task events do not send) and a second click closes it; the card it belongs to is outlined, the others stay cards, Enter and Space work, and the panel's `select(id)` / `selected()` drive it from the page. Its transcript stays with the run (a hub route, not this module). Check R917 holds the rows (both modes); the panel and the page's module versions move.
+
 ## 5.101.0 — 2026-12-15
 
 MINOR: **a run's agents get their own cards, Agent mail never lands in a working chat, and the queue has two kinds**
