@@ -2891,16 +2891,21 @@ async function run() {
     for (const m of (await call('/api/room/messages?since=' + after, tok)).data.messages || []) if (m.from === 'claude') out.push({ seq: m.seq, text: await roomRead(priv, m) });
     return out;
   };
-  waitAgent = async (tok, priv, after, test, ms = 15000) => {
-    for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) return hit; await sleep(400); }
+  // Unity's answer goes through the assistant, whose own budget for one model call is 60 s (bridge/assistant.js, the
+  // Ollama fetch's timeout): the wait here is longer than that, so a busy machine (a build beside the suite) makes the
+  // answer slow, not missing, while a hub that really does not answer still fails. It says how long it waited either way.
+  waitAgent = async (tok, priv, after, test, ms = 90000) => {
+    const t0 = Date.now();
+    for (let t = 0; t < ms; t += 400) { const hit = (await agentMsgs(tok, priv, after)).find((x) => x.text && test(x.text)); if (hit) { hit.ms = Date.now() - t0; return hit; } await sleep(400); }
     return null;
   };
   privA = pairs['t-admin'].priv;
   ownerOf.set(privA, 't-admin'); ownerOf.set(restored, 't-user');
   const agentMember = ((await call('/api/room/members', U)).data.members || []).find((m) => m.username === 'claude');
   check('R35a', 'room agent listed in members (agent: true, public key)', !!(agentMember && agentMember.agent && agentMember.pub && agentMember.pub.x));
-  const greet = await waitAgent(U, restored, 0, (t) => /just signed in/.test(t), 30000);
-  check('R38', 'sign-in greeting from the agent (Unity) that the person decrypts', !!greet && !!agentMember && agentMember.display === 'Unity');
+  const greet = await waitAgent(U, restored, 0, (t) => /just signed in/.test(t));
+  check('R38', 'greeting from the agent (Unity) that the person decrypts once they sign in', !!greet && !!agentMember && agentMember.display === 'Unity',
+    greet ? `answer after ${greet.ms} ms` : 'no answer in 90 s (the assistant allows 60 s for one model call)');
   await sleep(2500); // let any queued greeting run finish
   const seq0 = Math.max(0, ...((await call('/api/room/messages?since=0', U)).data.messages || []).map((m) => m.seq));
   await roomSend(U, restored, 'just chatting, nobody named');
@@ -2914,7 +2919,8 @@ async function run() {
   const ansA = ans && (await agentMsgs(A, privA, seq0)).find((x) => x.seq === ans.seq);
   await roomSend(A, privA, '@Unity ping-unity');
   const viaUnity = await waitAgent(A, privA, seq0, (t) => t.includes('ping-unity'));
-  check('R36', 'unnamed message → no reply; @claude → no reply; @unity → one reply every member decrypts (any capitalisation)', quiet && quiet2 && !!ans && !!(ansA && ansA.text) && !!viaUnity);
+  check('R36', 'unnamed message → no reply; @claude → no reply; @unity → one reply every member decrypts (any capitalisation)', quiet && quiet2 && !!ans && !!(ansA && ansA.text) && !!viaUnity,
+    `quiet ${quiet}/${quiet2}, answer ${ans ? ans.ms + ' ms' : 'none in 90 s'}, other member read ${!!(ansA && ansA.text)}, @Unity ${!!viaUnity}`);
   await sleep(1500);
   const pidR = (await call('/api/status')).data.pid;
   await roomSend(U, restored, '@unity SLOW ping-r37');
@@ -4130,11 +4136,12 @@ async function run() {
   const bGone = !((await call('/api/board', A)).data.tasks || []).some((t) => t.id === tid);
   const onDiskB = JSON.parse(fs.readFileSync(path.join(SCRATCH, 'Board', 'board.json'), 'utf8')).tasks.find((t) => t.id === tid) || {};
   const mcpRt = fs.readFileSync((RUST_ALONE ? path.join(SB, 'profiles', 't-admin', '.mcp-runtime-hub.json') : path.join(SB, '.mcp-runtime.json')), 'utf8'); // the MCP servers a Work run gets: the JavaScript hub's file, or the Rust hub's own (alone)
-  check('R99', 'team board: create wakes other people\'s long poll; a claim blocks others\' edits + claims; a stale revision is refused; assignee; monthly repeat re-arms month-end aware (Jan 31 → Feb 28 → Mar 31, leap Feb 29); Claude in a Work run creates / claims / notes as "<person> · Claude" and its claim blocks even its own person; delete leaves a tombstone; board MCP wired into Work runs',
+  check('R99', 'team board: create wakes other people\'s long poll; a claim blocks others\' edits + claims; a stale revision is refused; assignee; monthly repeat re-arms month-end aware (Jan 31 → Feb 28 → Mar 31, leap Feb 29); a Work run\'s AI creates / claims / notes as "<person> · <the AI its run is>" (T-511: "· Claude" only for the Claude family) and its claim blocks even its own person; delete leaves a tombstone; board MCP wired into Work runs',
     bt.status === 200 && (bWoke.data.tasks || []).some((t) => t.id === tid) && bClaim.status === 200 && bClaim.data.task.status === 'doing'
     && bBlockedU.status === 409 && bClaimU.status === 409 && bStale.status === 409 && bOk.status === 200 && bOk.data.task.assignee === 't-user'
     && bDone1.status === 200 && after1.status === 'todo' && d1.getMonth() === 1 && d1.getDate() === 28 && bDone2.status === 200 && d2.getMonth() === 2 && d2.getDate() === 31 && leap === 29
-    && agentOut.made && agentOut.claimed && agentOut.noted && agentTask && agentTask.claim && agentTask.claim.agent && /· Claude$/.test(agentTask.claim.by)
+    && agentOut.made && agentOut.claimed && agentOut.noted && agentTask && agentTask.claim && agentTask.claim.agent && agentTask.claim.key === 't-admin#agent'
+    && /^Tadmin · \S/.test(agentTask.claim.by)
     && agentBlocks.status === 409 && /progress from the agent r70/.test(agentDetail.body || '') && bDel.status === 409 && bDel2.status === 200 && bGone && onDiskB.deleted === true
     && /board-mcp\.js/.test(mcpRt) && /mcp__board/.test(fs.readFileSync(path.join(SB, 'config.json'), 'utf8')),
     `create ${bt.status}, claim ${bClaim.status}, blocked ${bBlockedU.status}/${bClaimU.status}, stale ${bStale.status}, due ${d1.getMonth() + 1}/${d1.getDate()} → ${d2.getMonth() + 1}/${d2.getDate()} (leap ${leap}), agent ${JSON.stringify(agentOut)}, agent-held edit ${agentBlocks.status}`);
@@ -4372,12 +4379,12 @@ async function run() {
   await call('/api/notes/delete', U, { path: 'Meetings/Archive/first.md' }); await call('/api/notes/delete', U, { path: 'Meetings/Archive' });
   const ntDelOk = await call('/api/notes/delete', U, { path: 'Meetings' });
   const onDiskNotes = fs.existsSync(path.join(SCRATCH, 'Notes'));
-  check('R118', 'team notes: folders + .md notes on the host (Mills/Notes), CRLF → LF, names case-insensitive (duplicate refused), no path escape / hidden / non-.md, read by anyone signed in, stale save → 409, search over path + text with snippets, move into a new folder, Claude writes / lists / reads (any case) / deletes as "<person> · Claude" and cannot escape, non-empty folder not deletable; [static] Notes screen + menu button + web/notes.js',
+  check('R118', 'team notes: folders + .md notes on the host (Mills/Notes), CRLF → LF, names case-insensitive (duplicate refused), no path escape / hidden / non-.md, read by anyone signed in, stale save → 409, search over path + text with snippets, move into a new folder, a Work run\'s AI writes / lists / reads (any case) / deletes as "<person> · <the AI its run is>" and cannot escape, non-empty folder not deletable; [static] Notes screen + menu button + web/notes.js',
     Array.isArray(nt0.tree) && ntF.status === 200 && ntW.status === 200 && ntW.data.created === true && ntDup.status === 400 && ntEsc.status === 400 && ntDot.status === 400 && ntNoMd.status === 400
     && ntR.text === 'line one\nneedle-r118 here\n' && /^(Tuser|Tee Nick)$/.test(ntR.by) && ntStale.status === 409 && ntOk.status === 200 && ntOk.data.by === 'Tadmin'
     && (ntS.items || []).length === 1 && /needle-r118/.test(ntS.items[0].snippet) && ntMv.status === 200 && ntMv.data.to === 'Meetings/Archive/first.md'
     && ntTree.tree.some((f) => f.type === 'folder' && f.name === 'Meetings' && f.children.some((c) => c.type === 'folder' && c.name === 'Archive' && c.children.some((n) => n.name === 'first')))
-    && ntOut.wrote === 'Tadmin · Claude' && Array.isArray(ntOut.listed) && ntOut.listed.includes('plans/Claude Plan.md') && ntOut.read === true && ntOut.bad === false && ntOut.deleted === true
+    && /^Tadmin · \S/.test(ntOut.wrote || '') && Array.isArray(ntOut.listed) && ntOut.listed.includes('plans/Claude Plan.md') && ntOut.read === true && ntOut.bad === false && ntOut.deleted === true
     && ntDelFull.status === 400 && ntDelOk.status === 200 && onDiskNotes
     && /id="goNotes"/.test(html) && /<div id="notes" class="screen"/.test(html) && /<script src="notes\.js"><\/script>/.test(html) && /const NOTES = /.test(html) && /NOTES\.onVersion\(d\.notesVer\)/.test(html),
     `write ${ntW.status}, dup ${ntDup.status}, esc ${ntEsc.status}, read ${JSON.stringify((ntR.text || '').slice(0, 30))} by ${ntR.by}, stale ${ntStale.status}, ok ${ntOk.status} by ${ntOk.data && ntOk.data.by}, search ${(ntS.items || []).length}, move ${ntMv.status}, tree ${JSON.stringify(ntTree.tree).slice(0, 120)}, claude ${JSON.stringify(ntOut)}, del ${ntDelFull.status}/${ntDelOk.status}`);
