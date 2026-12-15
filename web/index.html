@@ -3068,6 +3068,10 @@ $('model').onchange = async () => {
 // empty or "Send now" when it has text: stop the current reply and send that text immediately,
 // ahead of anything queued.
 let busy = false, fresh = false, sendNowMessage = null;
+// T-492: whether this hub can hand an entry queued "at the next pause" to a run that is still working (its config
+// work.interject). The hub says so in /api/work/current; an older hub (or the JavaScript one) never can, and then the
+// button says the entry goes after the reply, so this page never promises what will not happen.
+let hubInterject = false;
 const queue = []; // { message, el }
 function updateStopButton() { $('stop').textContent = busy && $('input').value.trim() ? 'Send now' : 'Stop'; }
 function setBusy(b) { busy = b; $('send').textContent = b ? 'Queue' : 'Send'; $('stop').hidden = !b; updateStopButton(); gitRefresh(); }
@@ -3107,7 +3111,7 @@ const gitShow = (text, bad) => { const o = $('gitOut'); o.hidden = !text; o.text
 function gitRender(s) {
   gitState = s; const working = !!s.working || busy;
   $('gitBranch').textContent = s.branch || '…'; $('gitBranch').title = s.dir || '';
-  $('gitAB').textContent = s.exists === false ? (s.note || '') : (s.noBase ? '' : `${s.ahead} ahead · ${s.behind} behind ${s.base}`) + (s.rightBranch === false ? ' · on the wrong branch' : '') + (working ? ' · Claude is working' : '');
+  $('gitAB').textContent = s.exists === false ? (s.note || '') : (s.noBase ? '' : `${s.ahead} ahead · ${s.behind} behind ${s.base}`) + (s.rightBranch === false ? ' · on the wrong branch' : '') + (working ? ' · the AI is working' : '');
   const box = $('gitFiles'); box.textContent = '';
   const files = s.files || [];
   if (!files.length) { const d = document.createElement('div'); d.className = 'muted'; d.textContent = s.exists === false ? '' : 'Nothing changed' + (s.last ? ' · last: ' + s.last : ''); box.appendChild(d); }
@@ -3268,7 +3272,7 @@ if (typeof MENU !== 'undefined') MENU.attach(log, (t) => {
 });
 function enqueue(message, restoring, first, kind) { // first: back at the head of the queue (it was refused: over the session limit)
   const k = kind === 'interject' ? 'interject' : 'after';
-  const el = bubble('me queued'); renderText(el, message); msgStatus(el, 'queued', first ? 'Waiting for a free session slot: goes as soon as one frees' : restoring ? 'Queued (kept through the restart / reload): goes next' : k === 'interject' ? 'Interject at the next pause: reaches Claude once the tool call it is on finishes' : 'Queued: goes after the current reply');
+  const el = bubble('me queued'); renderText(el, message); msgStatus(el, 'queued', first ? 'Waiting for a free session slot: goes as soon as one frees' : restoring ? 'Queued (kept through the restart / reload): goes next' : k === 'interject' ? (hubInterject ? 'Interject at the next pause: reaches the AI once the tool call it is on finishes' : 'Queued: goes after the current reply (this hub cannot interject)') : 'Queued: goes after the current reply');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'unqueue'; x.append(ic('close')); x.title = 'Remove from queue'; x.setAttribute('aria-label', 'Remove from queue');
   x.onclick = () => { const i = queue.findIndex((q) => q.el === el); if (i >= 0) queue.splice(i, 1); el.remove(); postLive(); saveQueue(); };
   el.prepend(x);
@@ -3310,8 +3314,8 @@ async function send(message) {
   const gen = workGen, ac = new AbortController(); workAbort = ac;
   const mine = bubble('me'); renderText(mine, message); record('me', message); scroll(true); // you sent it: to the bottom
   const t0 = Date.now(); runOutcome = null; runEnded = false; curRun = null; runRes = { id: '', seen: new Set(), n: 0, out: 0, el: null }; stopRequested = false;
-  msgStatus(mine, 'working', 'Claude is working on this…');
-  const tick = setInterval(() => { if (!runOutcome) msgStatus(mine, 'working', 'Claude is working on this… ' + elapsed(t0)); }, 5000);
+  msgStatus(mine, 'working', 'The AI is working on this…');
+  const tick = setInterval(() => { if (!runOutcome) msgStatus(mine, 'working', 'The AI is working on this… ' + elapsed(t0)); }, 5000);
   setBusy(true); runModel = ''; stderrText = ''; showThinking();
   SESSIONS.autoTitle(message);
   try {
@@ -4099,9 +4103,12 @@ async function loadConversation(switching, noWait) {
     archiveId = s.archiveId; archiveTitle = s.archiveTitle; transcript = s.transcript; savedLen = s.transcript.length; transcriptFrom = s.transcriptFrom || 0; historyMark();
     if (archiveTitle) label($('convTitle'), 'archive', archiveTitle); else $('convTitle').textContent = switching ? SESSIONS.titleOf(SESSIONS.byId(SESSIONS.onScreen()) || {}) : 'Unsaved session';
     fresh = false;
-    if (!switching) sys('Your previous conversation is back' + (s.updatedAt ? ' (last change ' + new Date(s.updatedAt).toLocaleString() + ')' : '') + ': Claude continues it. "New chat" starts a fresh one.');
+    if (!switching) sys('Your previous conversation is back' + (s.updatedAt ? ' (last change ' + new Date(s.updatedAt).toLocaleString() + ')' : '') + ': the AI continues it. "New chat" starts a fresh one.');
     scroll(true);
   }
+  hubInterject = s.interject === true; $('interject').title = hubInterject
+    ? 'Interject at the next pause: it reaches the AI while it is still working, after the tool call it is on finishes. It never stops or breaks the run.'
+    : 'Interject at the next pause: this hub cannot reach a run that is working (its config has no work.interject), so the entry goes after the reply, like a normal queued message.';
   if (s.sendNow && !sendNowMessage) sendNowMessage = s.sendNow;
   for (const m of s.queue || []) enqueue(typeof m === 'string' ? m : (m && m.text) || '', true, false, m && m.kind);
   if ((s.queue || []).length || s.sendNow) sys('Your queue is back: ' + ((s.queue || []).length + (s.sendNow ? 1 : 0)) + ' message(s) still to go.');

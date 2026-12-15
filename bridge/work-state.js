@@ -53,7 +53,9 @@ module.exports = function createWorkState({ send, readBody }) {
     return m.kind === 'interject' ? { text, kind: 'interject' } : text;
   };
   async function route(p, req, res, acct) {
-    if (p === '/api/work/current' && req.method === 'GET') { const s = load(acct); send(res, 200, s); return true; }
+    // interject: false, always: this hub runs one process per message and never reaches a run that is working (T-492). The
+    // field is additive, so the page can say what an entry queued "at the next pause" will really do.
+    if (p === '/api/work/current' && req.method === 'GET') { const s = load(acct); send(res, 200, { ...s, interject: false }); return true; }
     if (p === '/api/work/current' && req.method === 'POST') {
       const b = await readBody(req), s = load(acct);
       try { s.transcript = cleanTranscript(b.transcript); } catch (e) { send(res, 400, { error: e.message }); return true; }

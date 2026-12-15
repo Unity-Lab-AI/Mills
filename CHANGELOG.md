@@ -32,6 +32,12 @@ MINOR: **an interject reaches the run that is working, and the hub records a cha
   label keeps the old default, so every record already saved reads as it did. The Work prompt no longer tells a run it
   acts as `<person> · Claude` (a DeepSeek run would repeat that into its own records): it says the hub signs what it
   writes as `<person> · <the AI you run>`, in the Rust hub and in the JavaScript fallback hub alike.
+- **The page promises only what the hub can do.** `/api/work/current` now says whether the hub can hand an entry queued
+  "at the next pause" to a run that is working (`interject`: `work.interject` on the Rust hub, always false on the
+  JavaScript one); the "Interject" button's tooltip and the queued bubble say so, and on a hub that cannot the entry goes
+  after the reply, which is what happens. R135 checks the field in both modes, R918 checks it is true where interjecting
+  works. The last page-side "Claude" claims are gone too ("the AI is working on this", "the AI continues it", and the
+  prompt's "past Claude sessions" is "past sessions").
 
 ## 5.101.4 — 2026-12-15
 

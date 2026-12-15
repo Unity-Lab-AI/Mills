@@ -50,7 +50,7 @@ function check(id, label, pass, detail = '') {
   console.log(`${pass ? 'PASS' : 'FAIL'} ${id.padEnd(4)} ${label}${detail ? '  — ' + detail : ''}`);
   if (STOP_AFTER && id === STOP_AFTER) { const e = new Error('stopped after ' + id); e.stopAfter = true; throw e; }
 }
-const R918_LABEL = 'an interject reaches the run that is still working (T-492): a run started with streamed input keeps its stdin, so an entry queued "at the next pause" is written down it while the run is busy (one user message with priority next), the run answers it in the same run without being stopped or restarted, the page is told the entry was taken (interject_taken) and the queue no longer holds it, and the run still ends by itself';
+const R918_LABEL = 'an interject reaches the run that is still working (T-492): a run started with streamed input keeps its stdin, so an entry queued "at the next pause" is written down it while the run is busy (one user message with priority next), the run answers it in the same run without being stopped or restarted, the page is told the entry was taken (interject_taken) and the queue no longer holds it, and the run still ends by itself, and the hub says it can (interject: true in /api/work/current) so the page promises it';
 const R489_LABEL = 'The Work session list (T-287) has what it needs: the hub names an untitled session, pins and unpins it, lists the messages waiting in it, shows it working (with the counter and the room per host) and then done with an unseen reply, renames and collapses a folder, archives the session out of the list and brings it back when opened; the page loads web/sessions.js instead of the Past sessions dialog, and its dots differ in colour and in shape for every state with the meaning on hover (a stalled run shows idle with its reason), it groups sessions into pinned, folders, today, earlier, hidden and archived (search opens what matches), counts "3 working · 1 needs you", shows "Gee\'s host 3/5", and builds the one session menu in its order with only what the hub supports';
 const R491_LABEL = 'Two hubs on one machine (live and dev) keep their own full copies and the bridge keeps them the same both ways: the first pairing brings over what live had, a task made on either hub appears on the other, a note written on dev, a Work transcript saved on live and a chat message (with its sender\'s key) reach the other hub, a hub that was down catches up, two edits of one task made apart end equal on both with the losing one kept in full in the task\'s activity, a malformed record sent to /__sync/ is refused and never applied while a kind from a newer build is kept, nothing without the secret (or through a proxy) is accepted, an account made on live signs in on dev with the same password while sessions stay each hub\'s own, /api/status shows the bridge up, and once equal nothing goes back and forth';
 const R532_LABEL = 'Agent mail in the page (T-298, T-517): t-user sees every message to and from their agent as a thread per agent pair, both directions with who, kind and time, and a message that went into one of their sessions opens that session; with the page open a new message from mills notifies, muting the pair stops the notifications (mills\'s next message is refused) but keeps the messages, Do Not Disturb mutes the notification only (the message is there); "pause my inbox" and "ask me first" change the hub\'s settings; a held hand-off shows an accept / decline card and accepting it makes the hub accept it (the task is re-assigned to t-user); the hub serves agents.js and the page loads it with its button, panel and menu tile';
@@ -729,8 +729,8 @@ async function puR106(page) {
     RC.refreshAgentWaits(); CR.advance(181000); RC.refreshAgentWaits(); chat.push(status(el2));
     seen.chat = chat.join(' | ');
   } catch (e) { seen.err = e.stack; }
-  const ok = seen.queued === 'queued: Queued: goes after the current reply' && seen.working === 'working: Claude is working on this…' && seen.done === 'done: Done'
-    && seen.failed === 'failed: Failed: the hub said no' && /^stopped: Stopped after 0 s$/.test(seen.stopped || '') && seen.ticking === 'working: Claude is working on this… 1 min 5 s'
+  const ok = seen.queued === 'queued: Queued: goes after the current reply' && seen.working === 'working: The AI is working on this…' && seen.done === 'done: Done'
+    && seen.failed === 'failed: Failed: the hub said no' && /^stopped: Stopped after 0 s$/.test(seen.stopped || '') && seen.ticking === 'working: The AI is working on this… 1 min 5 s'
     && seen.unity === 'done: Done in 0 s | stopped: Stopped | failed: Failed: no brain | failed: Failed: offline'
     && seen.chat === 'waiting: Sent to Unity, waiting… 5 s | working: Unity is answering… 5 s | done: Unity answered | failed: No answer from Unity yet';
   return { ok, seen };
@@ -6869,8 +6869,9 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     seen.ended = !d.busy && calm >= 3;
     const after = (await call('/api/work/current', U)).data || {};
     seen.left = JSON.stringify(after.queue || []);
+    seen.cap = after.interject;
     await call('/api/work/queue', U, { queue: [], sendNow: null });
-    check('R918', R918_LABEL, seen.taken === 'r918 interject now' && seen.echo >= 1 && seen.ended && seen.left === '[]', JSON.stringify(seen));
+    check('R918', R918_LABEL, seen.taken === 'r918 interject now' && seen.echo >= 1 && seen.ended && seen.left === '[]' && seen.cap === true, JSON.stringify(seen));
   }
 
   await block('session-list', async () => {
@@ -15865,10 +15866,11 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   await block('work-state-after', async () => {
   const ws1 = (await call('/api/work/current', U)).data;
   await call('/api/work/queue', U, { queue: [], sendNow: null }); await call('/api/work/current', U, { transcript: [] });
-  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s, a queue entry that waits for the run\'s next pause keeping its kind while a plain one stays a plain string; bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
+  check('R135', 'Work state survives restarts: the conversation on screen (me / claude / tool entries, its saved-session id + title) and the queue + a pending "Send now" are kept per person on the hub (their profile folder), come back unchanged after a hub restart, and are nobody else\'s, a queue entry that waits for the run\'s next pause keeping its kind while a plain one stays a plain string, and the hub saying whether it can hand such an entry to a run that is working (true on the Rust hub with work.interject, false on the JavaScript one); bad input refused, empty messages dropped; [static] every queue change is saved, opening Work restores the conversation and the queue and starts the queue running, New chat clears it',
     wsSave.status === 200 && wsQueue.status === 200 && wsBad.status === 400 && wsFile && (ws0.transcript || []).length === 0 && (wsOther.transcript || []).length === 0 && (wsOther.queue || []).length === 0
     && pid2 !== pid1 && (ws1.transcript || []).map((t) => t.cls + ':' + t.text).join('|') === 'me:hello r135|claude:answer r135|tool:Read file r135' && ws1.archiveId === 'a-r135' && ws1.archiveTitle === 'Title r135'
     && JSON.stringify(ws1.queue || []) === JSON.stringify(['first queued r135', 'second queued r135', { text: 'interject r135', kind: 'interject' }, 'after r135']) && ws1.sendNow === 'send now r135'
+    && ws1.interject === !!RUST_HUB
     && /function saveQueue\(\)/.test(html) && /x\.onclick = \(\) => \{[^\n]*saveQueue\(\)/.test(html) && /next\.el\.remove\(\); saveQueue\(\); send\(next\.message\)/.test(html) && /sendNowMessage = text;[^\n]*saveQueue\(\)/.test(html)
     && /restoreFolder\(\); restoreWork\(\);/.test(html) && /function restoreWork\(/.test(html) && /function record\(cls, text\) \{ transcript\.push\(\{ cls, text \}\); saveCurrentSoon\(\); \}/.test(html) && /transcript = items;[^\n]*saveCurrentSoon\(\)/.test(html),
     `after restart (pid ${pid1}→${pid2}): ${JSON.stringify(ws1).slice(0, 220)}`);
