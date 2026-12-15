@@ -7,6 +7,16 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.102.1 — 2026-12-15
+
+PATCH: **a run the hub cannot place is recorded as "<person> · AI", never a family it is not** (T-511). The nightly on
+5.102.0 found two checks failing in the release-build smoke tier: a run whose provider names no model (kind `jcode`, no
+model picked) came out as `Tadmin · Other`, a word we made up, and R99 (board) and R118 (team notes) expected
+`· Claude`. `Identity::actor_label` now says the family when it knows it, the model by name when it does not, and just
+`AI` when there is neither: an AI wrote the note, and the hub does not guess a family for it. R99 and R118 assert what
+the code does (the record is `<person> · <the AI its run is>`, an agent's write, with the agent's claim key), so they
+hold for a Claude run and for any other. The release-build smoke tier is 43/0 again (it was 41/2).
+
 ## 5.102.0 — 2026-12-15
 
 MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**

@@ -84,7 +84,9 @@ impl Identity {
     /// model of an unknown family says its own name instead of a word we made up (T-511: the hub used to write
     /// "· Claude" for every AI).
     pub fn actor_label(&self) -> String {
-        let who = if self.family == "other" && !self.model.is_empty() { self.model.clone() } else { family_name(&self.family).to_string() };
+        // a run we cannot place says the model by name, and one with no model at all says just "AI": it is an AI that
+        // wrote this, and the hub never guesses a family for it (nor says the person alone, which would hide the AI)
+        let who = if self.family != "other" { family_name(&self.family).to_string() } else if !self.model.is_empty() { self.model.clone() } else { "AI".to_string() };
         if self.persona.is_empty() { who } else { format!("{} · {who}", self.persona) }
     }
     /// What a sentence says about it: "Claude Code running Fable 5.2", "Jcode PGM running DeepSeek v4.1-flash-1017".
@@ -144,6 +146,8 @@ mod tests {
         assert_eq!(d.actor_label(), "Sponge · DeepSeek");
         let odd = Identity::of(&serde_json::json!({}), "some-model", "Ann", "jcode", "work");
         assert_eq!(odd.actor_label(), "Ann · some-model", "an unknown family says the model, not a word we made up");
+        let bare = Identity::of(&serde_json::json!({}), "", "Ann", "jcode", "work");
+        assert_eq!(bare.actor_label(), "Ann · AI", "no model and no family: an AI wrote it, and it is not called Claude");
         let none = Identity::of(&serde_json::json!({ "kind": "claude-cli" }), "", "", "claude-code", "work");
         assert_eq!(none.actor_label(), "Claude");
     }
