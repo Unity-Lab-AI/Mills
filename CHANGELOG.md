@@ -7,6 +7,10 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.101.3 — 2026-12-15
+
+PATCH: **a run's agent limit is its own, not a session's** (T-515, T-490 · 3/4). `harness.rs` reads `work.maxAgents` (a number or a string of digits, 5 when the config names none, 0 or a negative number for no hub limit) and `work.rs` puts it in the run's start note: "This run may have up to 5 agents at once (work.maxAgents); agents are not sessions and do not count against the session limits.", with the same number on the `bridge_info` event as `maxAgents` so a page or a check reads it without parsing prose. Agents never reach the session limits, which count `Sx` runs: an agent lives inside one run, so no counting change was needed, only this limit and its sentence. The 5.99.0 harness cap (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, `work.maxConcurrentSubagents`) is unchanged and still the other half. Unit tests cover the number, a string, an absent key, 0 and a negative one.
+
 ## 5.101.2 — 2026-12-15
 
 PATCH: **the two queue kinds are checked** (T-524). R135 now queues an entry `{ text, kind: "interject" }` beside plain strings, restarts the hub and finds it back with its kind while `{ text }` without a kind came back a plain string (both hubs, their two writers `work.rs` and `work-state.js`), and R526 checks the panel's side: an interject entry says it waits for the next pause and the summary counts it apart ("2 here · 1 at the next pause"). The delivery of an interject at a pause is still not wired; its spike is in the plan note.
@@ -28,7 +32,7 @@ agent talk breaks what he is doing, and he wants an "after this reply" and an "a
   older page ignores the extra event. `web/agents-panel.js` (new, `VR_AGENTS_PANEL`) draws one card per agent (name,
   role, status, the tool it is on, its tokens) and the main chat keeps one strip line ("3 agents · 2 running"); the
   "My agents" button opens it, and open / closed is remembered. Check **R917** (both modes). What is not built yet:
-  the agent limit (`work.maxAgents`, T-515), which is the next item on T-490. A click on an agent's card opens
+  the agent limit (`work.maxAgents`, T-515), which came with the next section. A click on an agent's card opens
   **that one agent's view** under it (role, model, status, the tool it is on, its tokens, when it started and ended,
   its id), one at a time, and the others stay closed; the agent's own transcript is the run's journal and needs a hub
   route, still to come.
