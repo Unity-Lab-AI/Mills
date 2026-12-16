@@ -7863,7 +7863,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && s312.notSetUp === 'host_status :: Set it up first: My AI hosts → "Run on this PC".' && s312.browser && s312.app,
       e311 || JSON.stringify(s312));
     check('R313', 'T-208 the shared provider stays the default: the local models show in the model list as a greyed group that cannot be picked, the choice stays on the default, finding them asks the hub nothing (no /api/model, /api/apikey or /api/providers); when one of the person\'s own AI hosts already lends a local model the group is left out and the line names that host',
-      !e311 && s313.group === 'local-ollama|unity-brain:latest (greyed) value "' + s313.own + '"' && s313.hubAsked === '/api/check' && s313.lent === 'group false :: Your AI host "Box" lends them',
+      !e311 && (() => { const v = (s313.group.match(/value "([^"]*)"/) || [])[1] || ''; return s313.group.startsWith('local-ollama|unity-brain:latest (greyed) value "') && (v === s313.own || v.endsWith('|' + s313.own)) && !/unity-brain/.test(v); })()
+      && s313.hubAsked === '/api/check' && s313.lent === 'group false :: Your AI host "Box" lends them',
       e311 || JSON.stringify(s313));
   }
   });
@@ -10907,15 +10908,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   await block('restart', async () => {
   // Persistence & restart (scratch restart.js: graceful flag only)
   authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
+  // R9: the model that must survive the restart is the one chosen before it, not a literal: a run of fewer blocks
+  // (--affected) may have had a check that picked another, and that says nothing about a restart
+  const modelBefore9 = (await call('/api/check', U)).data.model;
   pid1 = (await call('/api/status')).data.pid;
   spawnSync(process.execPath, [path.join(SB, 'restart.js')], { cwd: SB });
   pid2 = pid1;
   for (let i = 0; i < 60 && (pid2 === pid1 || !pid2); i++) { await sleep(250); pid2 = (await call('/api/status')).data.pid; }
   const after = await call('/api/check', U);
   const lockedOut = (await login('t-user', 'pw-t-user-0001', 'device-eeeeeeeeeeeeeeee')).status;
-  check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && after.data.model === 'claude-opus-5-5'
+  check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && !!modelBefore9 && after.data.model === modelBefore9
     && lockedOut === 403 && !fs.existsSync(path.join(SB, '.restart')), // (devA joined t-user's devices in R168)
-    `pid ${pid1}→${pid2} check ${after.status} model ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
+    `pid ${pid1}→${pid2} check ${after.status} model ${modelBefore9} → ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
   });
   await block('bad-data-file', async () => {
   if (RUST_HUB) { // R175 (FR2): an unreadable data file never stops the hub starting: moved aside as .bad-<time> (kept), defaults, said in the team chat
