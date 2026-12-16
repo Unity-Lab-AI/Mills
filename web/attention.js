@@ -39,6 +39,10 @@ const ATTENTION = (() => {
     } else { g.connect(c.destination); }
     o.start(t); o.stop(t + dur + 0.05);
   }
+  // A browser keeps its sound asleep until the person has touched the page: the first input opens it (silently), so the
+  // ring 15 minutes later really plays even though nobody has clicked since.
+  { const warm = () => { audio(); window.removeEventListener('pointerdown', warm); window.removeEventListener('keydown', warm); };
+    window.addEventListener('pointerdown', warm); window.addEventListener('keydown', warm); }
   /** "Are you still there?": a rising shimmer into a soft two-note bell. */
   function ringCheck() {
     const c = audio(); if (!c) return;

@@ -7,6 +7,12 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.103.1 — 2026-12-16
+
+PATCH: **the question's sound really plays.** A browser keeps sound asleep until the person has touched the page, so a
+ring 15 minutes after the last click could have been silent. The first pointer or key press on the page opens the audio
+(silently) and it stays open; the ring, the resuming triad and the falling tone then play when they are asked for.
+
 ## 5.103.0 — 2026-12-16
 
 MINOR: **the 12-minute shutdown is gone: a run now asks "Are you still there?"** (T-528). A Work run used to be ended
