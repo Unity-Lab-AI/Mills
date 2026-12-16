@@ -2424,10 +2424,14 @@ async fn let_go(h: &Arc<dyn AiHub>, a: &Account, sx: &Sx, wd: &Wt, run: &str, wh
         .map(|q| match q { Value::String(x) => x.clone(), v => s(v, "text") })
         .filter(|x| !x.trim().is_empty()).take(20).map(|x| format!("- {}", x.chars().take(300).collect::<String>())).collect();
     let actor = w.actor_label(&a.display, run);
+    // the board tasks the run still holds: what it was working on, for whoever picks this up
+    let held: Vec<String> = w.runs.lock().unwrap_or_else(|e| e.into_inner()).values().find(|r| r.id == run).map(|r| r.tasks.clone()).unwrap_or_default();
+    let tasks: Vec<String> = held.iter().map(|t| format!("- {t}")).collect();
     let note = format!(
-        "# Where we left off\n\n**{actor}** was working on **{project}** (`{branch}`) and let go at {at}: {why}.\nNothing is lost: this note, the worktree as it was and the conversation are committed and pushed together.\n\n## The last turns\n{s}\n\n## Sent and not answered yet\n{q}\n\n## What to do\nOpen this session in VibeRoller and say **continue** (or send any message): the run picks up from here, and this\nfile can go.\n\n---\nWritten by VibeRoller, {version}. Nothing in it is a decision of the AI: it is the state it stopped in.\n",
+        "# Where we left off\n\n**{actor}** was working on **{project}** (`{branch}`) and let go at {at}: {why}.\nNothing is lost: this note, the worktree as it was and the conversation are committed and pushed together.\n\n## The last turns\n{s}\n\n## The board tasks it held\n{t}\n\n## Sent and not answered yet\n{q}\n\n## What to do\nOpen this session in VibeRoller and say **continue** (or send any message): the run picks up from here, and this\nfile can go.\n\n---\nWritten by VibeRoller, {version}. Nothing in it is a decision of the AI: it is the state it stopped in.\n",
         project = wd.project, branch = wd.branch, at = iso(), why = why,
         s = if turns.is_empty() { "- (nothing yet)".to_string() } else { turns.join("\n") },
+        t = if tasks.is_empty() { "- (none)".to_string() } else { tasks.join("\n") },
         q = if queued.is_empty() { "- (nothing)".to_string() } else { queued.join("\n") },
         version = env!("CARGO_PKG_VERSION"));
     let dir = wd.dir.clone();
