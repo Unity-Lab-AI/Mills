@@ -7,6 +7,24 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.103.2 — 2026-12-16
+
+PATCH: **the message boxes show what you type** (T-529). The Work box and the team chat's were a fixed two-line height in
+a wide box, with a send column of wide buttons eating the width: a long message was two visible lines you had to arrow
+through.
+
+- **They grow.** Three lines when empty, then with the text, up to **a third of the conversation** they sit in, and past
+  that they scroll inside themselves (`web/composer.js`, `W.COMPOSER`: `minPx` / `maxPx` / `fitPx`, wired to `input`,
+  `compositionend`, `paste` and the window's `resize`). The same for Unity's box.
+- **The width is the box's.** The buttons keep a narrow column that hugs its labels (they were `min-width: 6.5rem`), so
+  the text has the rest of the line.
+- **On a phone** the box takes the whole width and its buttons sit under it, in one wrapped row.
+- **"Interject at the next pause" is now "Send next"**: the explanation moved to the tooltip; nothing renders
+  parentheses any more.
+- **Checks:** R921 (block `composer`, JavaScript mode) runs the module in a vm: three lines to start, ten lines in ten,
+  a third of the conversation as the cap and the scroll beyond it, the wiring, and the static facts (no fixed 4.2rem, the
+  phone rule, the label, the service worker's list).
+
 ## 5.103.1 — 2026-12-16
 
 PATCH: **the question's sound really plays.** A browser keeps sound asleep until the person has touched the page, so a

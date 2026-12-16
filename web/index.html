@@ -495,11 +495,12 @@
   .qown { margin-top: .4rem; } .qerr { color: var(--bad); font-size: .8rem; } .qerr:empty { display: none; }
   .qfoot { display: flex; gap: .5rem; align-items: center; } .qgrow { flex: 1; }
   .qsum { display: flex; flex-direction: column; margin-top: .25rem; } .qsq { font-size: .78rem; } .qsa { color: var(--text); }
-  #composer { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid var(--line); }
-  #composer textarea { resize: none; height: 4.2rem; }
-  .sendCol { display: flex; flex-direction: column; gap: .4rem; }
-  .sendCol button { white-space: nowrap; min-width: 6.5rem; }
-  .sendCol #interject { white-space: normal; max-width: 9rem; line-height: 1.15; }
+  /* T-529: most of the width is the message box: it grows with the text (web/composer.js) up to a third of the
+     conversation and then scrolls inside itself, and the buttons keep a narrow column of their own instead of eating it */
+  #composer { display: flex; align-items: flex-end; gap: .5rem; padding: .75rem; border-top: 1px solid var(--line); }
+  #composer textarea { resize: none; flex: 1 1 auto; min-width: 0; height: auto; min-height: 4.5rem; max-height: 34vh; line-height: 1.5; overflow-y: hidden; }
+  .sendCol { display: flex; flex-direction: column; gap: .35rem; flex: 0 0 auto; }
+  .sendCol button { white-space: nowrap; min-width: 0; padding: .5rem .7rem; font-size: .85rem; }
   button.dictate.on { background: var(--bad); color: #fff; border-color: var(--bad); animation: recPulse 1.2s infinite; }
   button.dictate.armed { background: var(--good); color: #111; border-color: var(--good); }
   .msg.me.queued { opacity: .6; border: 1px dashed var(--muted); }
@@ -689,9 +690,11 @@
   #replyBar button { padding: .1rem .5rem; font-size: .8rem; }
   #mentionList { display: flex; gap: .3rem; flex-wrap: wrap; padding: .35rem .75rem 0; }
   #mentionList button { padding: .2rem .55rem; font-size: .8rem; }
-  #roomComposer { display: flex; gap: .5rem; padding: .6rem .75rem .75rem; border-top: 1px solid var(--line); }
-  #roomComposer textarea { resize: none; height: 3.2rem; }
-  #roomComposer .side { display: flex; flex-direction: column; gap: .35rem; }
+  /* T-529: the same as the Work box: the text has the width, the buttons keep their own small column */
+  #roomComposer { display: flex; align-items: flex-end; gap: .5rem; padding: .6rem .75rem .75rem; border-top: 1px solid var(--line); }
+  #roomComposer textarea { resize: none; flex: 1 1 auto; min-width: 0; height: auto; min-height: 4.5rem; max-height: 34vh; line-height: 1.5; overflow-y: hidden; }
+  #roomComposer .side { display: flex; flex-direction: column; gap: .35rem; flex: 0 0 auto; }
+  #roomComposer .side button { min-width: 0; padding: .5rem .7rem; }
   /* attachments (web/attach.js): the + button, the tray of picked files, and how sent ones show */
   .attPlus { align-self: flex-start; padding: .45rem; }
   #connBadge { position: fixed; top: .5rem; left: 50%; transform: translateX(-50%); z-index: 120; padding: .25rem .8rem; border-radius: 999px; font-size: .8rem; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.3); pointer-events: none; }
@@ -870,7 +873,7 @@
   body.appMode .rmsg.me { align-self: stretch; color: var(--text); }
   body.appMode .rmsg small b { font-size: .95rem; }
   body.appMode #roomComposer { padding: .5rem 1.1rem 1rem; border-top: 0; }
-  body.appMode #roomComposer textarea { background: color-mix(in srgb, var(--panel) 80%, var(--text) 5%); border-color: transparent; border-radius: 10px; height: 3rem; }
+  body.appMode #roomComposer textarea { background: color-mix(in srgb, var(--panel) 80%, var(--text) 5%); border-color: transparent; border-radius: 10px; }
   body.appMode #memberList { display: block; }
   @media (max-width: 900px) { body.appMode #memberList { display: none; } }
   #callSideHost:empty { display: none; }
@@ -993,9 +996,13 @@
     #roomCore.noside #roomSide { display: none; }
     .rmsg { max-width: 100%; }
     #roomComposer { padding: .5rem .55rem calc(.6rem + env(safe-area-inset-bottom)); }
-    #roomComposer textarea { height: 2.9rem; }
+
     #composer { padding: .5rem .55rem calc(.6rem + env(safe-area-inset-bottom)); }
-    .sendCol button { min-width: 5rem; }
+    /* T-529: on a phone the box takes the whole width and the buttons sit under it, so neither eats the other */
+    #composer, #roomComposer { flex-wrap: wrap; }
+    #composer textarea, #roomComposer textarea { flex: 1 1 100%; order: 1; }
+    #composer .leadCol, #composer .sendCol, #roomComposer .side { flex-direction: row; order: 2; align-items: center; }
+    #composer .sendCol, #roomComposer .side { flex: 1 1 auto; justify-content: flex-end; flex-wrap: wrap; }
     #usageBar { gap: .4rem .6rem; padding: .3rem .5rem; }
     /* work: stacked panes, each tall enough to use */
     #panes > section { min-height: 60vh; }
@@ -1102,7 +1109,7 @@
   #chat #log .sys { font-size: .74rem; opacity: .8; }
   #chat #composer { margin: .4rem max(.75rem, calc((100% - var(--read-w)) / 2 - .5rem)) 1rem; padding: .55rem .6rem .55rem .7rem; border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
     border-radius: 1.25rem; background: var(--panel); box-shadow: 0 6px 24px rgba(0,0,0,.22); }
-  #chat #composer textarea { background: transparent; border: 0; outline: none; box-shadow: none; padding: .45rem .3rem; line-height: 1.5; height: 3.1rem; }
+  #chat #composer textarea { background: transparent; border: 0; outline: none; box-shadow: none; padding: .45rem .3rem; line-height: 1.5; height: auto; min-height: 4.5rem; max-height: 34vh; overflow-y: hidden; }
   #chat #composer textarea:focus { outline: none; box-shadow: none; }
   #chat #composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
   #chat #composer .sendCol button { border-radius: .8rem; }
@@ -1898,7 +1905,7 @@
         <textarea id="input" placeholder="Tell the AI what to build…  (Enter to send, Shift+Enter for a new line)"></textarea>
         <div class="sendCol">
           <button type="submit" id="send" title="Send. While the AI is working: queue it for right after this reply.">Send</button>
-          <button type="button" class="ghost" id="interject" title="Interject at the next pause: it reaches the AI while it is still working, after the tool call it is on finishes. It never stops or breaks the run.">Interject at the next pause</button>
+          <button type="button" class="ghost" id="interject" title="Send next: an interject at the next pause. It reaches the AI while it is still working, after the tool call it is on finishes; it never stops or breaks the run.">Send next</button>
           <button type="button" class="ghost dictate" id="workDictate" hidden><svg class="ic lead"><use href="#i-talk"/></svg>Talk</button>
           <button type="button" class="ghost" id="stop" hidden title="Stop Claude. With text in the box: stop and send that text right away.">Stop</button>
         </div>
@@ -1976,6 +1983,7 @@
 <script src="sessions.js"></script>
 <script src="queue.js"></script>
 <script src="attention.js"></script><!-- T-528: "Are you still there?", its sounds (§ sounds.js of it) and the answer -->
+<script src="composer.js"></script><!-- T-529: the message boxes grow with the text, up to a third of the conversation -->
 <script src="apisetup.js"></script>
 <script src="tools.js"></script>
 <script src="agents.js"></script>
@@ -4114,8 +4122,8 @@ async function loadConversation(switching, noWait) {
     scroll(true);
   }
   hubInterject = s.interject === true; $('interject').title = hubInterject
-    ? 'Interject at the next pause: it reaches the AI while it is still working, after the tool call it is on finishes. It never stops or breaks the run.'
-    : 'Interject at the next pause: this hub cannot reach a run that is working (its config has no work.interject), so the entry goes after the reply, like a normal queued message.';
+    ? 'Send next: an interject at the next pause. It reaches the AI while it is still working, after the tool call it is on finishes; it never stops or breaks the run.'
+    : 'Send next: this hub cannot reach a run that is working (its config has no work.interject), so the entry goes after the reply, like a normal queued message.';
   if (s.sendNow && !sendNowMessage) sendNowMessage = s.sendNow;
   for (const m of s.queue || []) enqueue(typeof m === 'string' ? m : (m && m.text) || '', true, false, m && m.kind);
   if ((s.queue || []).length || s.sendNow) sys('Your queue is back: ' + ((s.queue || []).length + (s.sendNow ? 1 : 0)) + ' message(s) still to go.');
@@ -7018,6 +7026,8 @@ window.addEventListener('error', (e) => bootTrouble(e.message || 'a script error
 window.addEventListener('unhandledrejection', (e) => bootTrouble(String((e.reason && e.reason.message) || e.reason || 'an error')));
 setTimeout(() => { if (nothingShown()) bootTrouble('it took too long to open.'); }, 20000);
 function startPage() {
+  // T-529: the message boxes follow their text (web/composer.js); wired here, once every script above has loaded
+  try { if (typeof COMPOSER !== 'undefined') COMPOSER.init(); } catch (e) { console.error('the message boxes did not grow:', e); }
   connect().then((ok) => {
     if (!ok || !token) return;
     enter().catch((e) => { if (!token) return; console.error(e); $('login').hidden = false; $('loginErr').textContent = 'Could not open VibeRoller: ' + (e && e.message ? e.message : e) + ' Reload the page to try again.'; });
