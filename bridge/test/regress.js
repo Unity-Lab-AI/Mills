@@ -15985,6 +15985,35 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   } finally { fs.rmSync(pv, { recursive: true, force: true }); }
   });
 
+  await block('composer', async () => {
+  // R921 (T-529): the message boxes grow with the text instead of showing two lines, and stop at a third of the
+  // conversation where they scroll. The page's own code in a vm: no layout, but the arithmetic and the wiring are real.
+  const s921 = {};
+  try {
+    const vm = require('vm');
+    const win = { addEventListener() {}, setTimeout: (f) => f(), COMPOSER: null };
+    const ctx = { window: win, document: {}, getComputedStyle: () => ({ lineHeight: '24px', fontSize: '16px' }), setTimeout: (f) => f(), addEventListener() {}, console };
+    ctx.W = win;
+    vm.runInNewContext(fs.readFileSync(path.join(MILLS, 'web', 'composer.js'), 'utf8'), ctx);
+    const C = win.COMPOSER || {};
+    s921.sizes = [C.minPx(24), C.maxPx(900, 24), C.maxPx(100, 24), C.fitPx(240, 72, 300), C.fitPx(2000, 72, 300), C.fitPx(0, 72, 300)].join(' ');
+    // a box with ten lines in it grows to all ten; a long one stops at a third of the conversation and scrolls there
+    const box = { style: {}, scrollHeight: 240, listeners: {}, addEventListener(ev, fn) { this.listeners[ev] = fn; } };
+    const conv = { clientHeight: 900 };
+    s921.ten = C.fit(box, conv) + ' ' + box.style.height + ' ' + box.style.overflowY;
+    box.scrollHeight = 2000; C.attach(box, conv); s921.attached = box.style.height + ' ' + box.style.overflowY + ' ' + Object.keys(box.listeners).join(',');
+    box.scrollHeight = 96; box.listeners.input(); s921.after = box.style.height + ' ' + box.style.overflowY;
+    const html = fs.readFileSync(path.join(MILLS, 'web', 'index.html'), 'utf8'), sw = fs.readFileSync(path.join(MILLS, 'web', 'sw.js'), 'utf8');
+    // [static] the page's rules say the same: no fixed two-line height, a third is the cap, and a phone stacks the box
+    s921.css = [!/(^|\n)\s*#composer textarea \{[^}]*height: 4\.2rem/.test(html), !/\n\s*#roomComposer textarea \{[^}]*height: 3\.2rem/.test(html), /#composer textarea \{[^}]*min-height: 4\.5rem[^}]*overflow-y: hidden/.test(html), /#roomComposer textarea \{[^}]*min-height: 4\.5rem/.test(html), /#composer, #roomComposer \{ flex-wrap: wrap; \}/.test(html), /flex: 1 1 100%; order: 1/.test(html)].join(',');
+    s921.label = />Send next</.test(html) && !/>Interject at the next pause</.test(html) && /'composer\.js'/.test(sw);
+  } catch (e) { s921.error = String(e && e.message || e); }
+  check('R921', 'the message boxes show what you type (T-529): an empty one is three lines, ten lines of text fit in ten, and past a third of the conversation it stops growing there and scrolls inside itself (it is wired to follow the text as you type); the page no longer fixes them to a two-line height, the phone layout puts the buttons under the box, the second send button says "Send next" (its explanation is in the tooltip) and the module is in the service worker\'s list',
+    !s921.error && s921.sizes === '72 300 96 240 300 72' && s921.ten === '240 240px hidden' && s921.attached === '300px auto input,compositionend,paste' && s921.after === '96px hidden'
+    && s921.css === 'true,true,true,true,true,true' && s921.label === true,
+    s921.error || JSON.stringify(s921));
+  });
+
   await block('save', async () => {
   // R919: worktree.js save (T-528, the attention ladder's last step): commit everything and push the branch; on the
   // branch everyone builds on the work goes to a wip/<user>-<stamp> branch instead, pushed, and that branch stays as it

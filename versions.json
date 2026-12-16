@@ -1,5 +1,5 @@
 {
-  "project": "5.103.1",
+  "project": "5.103.2",
   "modules": {
     "bridge/ai-node.js": "3.5.0",
     "bridge/ai-nodes-front.js": "1.0.0",
@@ -64,7 +64,7 @@
     "web/guilds.js": "1.2.0",
     "web/hyperwork.js": "1.0.0",
     "web/identity.js": "1.0.0",
-    "web/index.html": "1.69.1",
+    "web/index.html": "1.69.2",
     "web/library.js": "1.2.0",
     "web/localai.js": "1.0.1",
     "web/machines.js": "1.0.1",
@@ -81,8 +81,9 @@
     "web/siteadmin.js": "1.0.0",
     "web/storyboard-ui.js": "1.2.0",
     "web/storyboard.css": "1.0.2",
-    "web/sw.js": "1.2.0",
+    "web/sw.js": "1.2.1",
     "web/tools.js": "1.0.0",
-    "web/attention.js": "1.0.1"
+    "web/attention.js": "1.0.1",
+    "web/composer.js": "1.0.0"
   }
 }
