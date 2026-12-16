@@ -158,6 +158,9 @@ pub struct Work {
     pub agents: crate::agents::Agents,
     /// the default AI for everyone (config defaultProvider: "" or "host:<owner>"), changed by AI Admin without a restart (T-379)
     default_pick: Mutex<String>,
+    /// T-528: what the page answered "Are you still there?" for a run, by run id (true = yes): the attention ladder reads
+    /// it and takes it out. Nothing there = nobody answered yet.
+    attention: Mutex<HashMap<String, bool>>,
 }
 use pgm_core_internal::json::{read_json, s, write_json};
 /// The freshness note's key: the person's worktree of a project, or one of their sessions'.
@@ -169,7 +172,7 @@ fn iso() -> String { pgm_core_internal::time::iso_now() }
 
 impl Work {
     pub fn new(root: &Path, cfg: &Config) -> Work {
-        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: fixed_work_secret(cfg).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), rule_keys: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()) }
+        Work { root: root.to_path_buf(), mills: root.join(".."), cfg: cfg.clone(), secret: fixed_work_secret(cfg).unwrap_or_else(|| pgm_core_internal::crypto::random_hex(24)), legacy_noted: Mutex::default(), wt: Worktrees::new(root, cfg), states: Mutex::default(), runs: Mutex::default(), ended: Mutex::default(), llm: Mutex::default(), fresh: Mutex::default(), shares: Mutex::default(), asks: Mutex::default(), plans: Mutex::default(), rule_keys: Mutex::default(), projects: Mutex::new((0, json!([]))), shares_changed: Notify::new(), busy_changed: Notify::new(), agents: crate::agents::Agents::default(), default_pick: Mutex::new(cfg.get("defaultProvider").and_then(Value::as_str).unwrap_or("").to_string()), attention: Mutex::default() }
     }
     // ---------- each person's Work state ----------
     fn state_file(a: &Account) -> PathBuf { a.dir.join("work.json") }
@@ -382,6 +385,23 @@ impl Work {
     }
     /// How long a run may send nothing of its own before it counts as stalled (config workSessions.stallAfterMs).
     pub fn stall_after(&self) -> u64 { self.cfg.get("workSessions").and_then(|w| w["stallAfterMs"].as_u64()).filter(|x| *x >= 10_000).unwrap_or(720_000) }
+    /// T-528: how long a run may go with no sign of its person (no mouse, no key, nothing sent, no event of the run)
+    /// before it asks whether they are still there (config workSessions.attentionAfterMs, 15 minutes).
+    /// Read from the files each time (the way the PGM server settings are), so an admin or the suite can change them
+    /// without a restart.
+    pub fn attention_after(&self) -> u64 { pgm_core_internal::config::Config::load(&self.root).get("workSessions").and_then(|w| w["attentionAfterMs"].as_u64()).filter(|x| *x >= 2_000).unwrap_or(900_000) }
+    /// T-528: how long the question waits for an answer before the run lets go of its work (attentionWaitMs, 10 minutes).
+    pub fn attention_wait(&self) -> u64 { pgm_core_internal::config::Config::load(&self.root).get("workSessions").and_then(|w| w["attentionWaitMs"].as_u64()).filter(|x| *x >= 2_000).unwrap_or(600_000) }
+    /// What the page answered "Are you still there?" for `run` (true = yes), taken out: the ladder reads it once.
+    pub fn attention_answer(&self, run: &str) -> Option<bool> { self.attention.lock().unwrap_or_else(|e| e.into_inner()).remove(run) }
+    /// The page's answer for `run` (POST /api/work/attention): kept until the ladder of that run reads it. Only that run's
+    /// own person may answer for it; false = not their run (or it has ended) and nothing was kept.
+    pub fn attention_answered(&self, account: &str, run: &str, yes: bool) -> bool {
+        let mine = !run.is_empty() && self.runs.lock().unwrap_or_else(|e| e.into_inner()).values().any(|r| r.id == run && r.account.eq_ignore_ascii_case(account));
+        if !mine { return false; }
+        self.attention.lock().unwrap_or_else(|e| e.into_inner()).insert(run.to_string(), yes);
+        true
+    }
     /// Is this a session with no project (T-238: the AI only, in the person's scratch folder)? For an account outside the
     /// team (T-460) also a session whose project it may not open (the hub's own, the default; one not shared with it, or
     /// no longer): it works in its scratch folder instead, never in a worktree of that project.
@@ -833,7 +853,7 @@ impl Work {
         // a run that follows a PGM session (T-376 stage 3): the server is told to stop, and the run ends here
         if !pgm.is_empty() { crate::pgm_work::stop(hub, &account, &pgm, &run); return; }
         if !remote.is_empty() { hub.ai().cancel_work(&remote); return; }
-        if let Some(pid) = pid { kill_pid(pid); }
+        if let Some(pid) = pid { crate::work::pause_pid(pid, false); kill_pid(pid); } // a paused run is let go first: SIGTERM waits on a stopped process
         // T-460: a run in a container (an account outside the team): killing the engine's client does not end the container
         crate::work_container::stop(&run);
     }
@@ -1155,7 +1175,7 @@ pub fn storyboard_result(v: Value) -> Value {
     json!({ "ok": false, "error": v["error"].as_str().unwrap_or("the storyboard tool failed").to_string() })
 }
 /// Asks a process to stop (pgm-platform-internal since 5.0.0).
-pub use pgm_platform_internal::proc::kill_pid;
+pub use pgm_platform_internal::proc::{kill_pid, pause_pid};
 
 fn ndjson(rx: mpsc::UnboundedReceiver<Result<Bytes, String>>) -> hyper::Response<pgm_net_internal::http::Body> {
     use http_body_util::BodyExt;
@@ -1303,20 +1323,17 @@ pub(crate) async fn chat(hub: &Arc<dyn AiHub>, a: &Account, r: &Req) -> Resp {
     pgm_core_internal::obs::count("vr_runs_started", &[("harness", harness), ("kind", &kind)]);
     pgm_core_internal::obs::info("work", "run started", json!({ "run": run_id, "user": a.username, "session": sx.sid, "harness": harness, "provider": s(&prov, "id"), "model": model, "project": wd.project, "resume": resume }));
     w.busy_changed.notify_one();
-    // the page hears something every 15 s while Claude thinks
-    // and every 15 s the run is checked: a run that sent nothing of its own for stallAfter (12 minutes: longer than the
-    // longest quiet tool call) is ended as silent, so its session counts as idle and frees its slot (plans/multi-session.md § 3)
-    { let (h, u, id, sid, a2) = (hub.clone(), sx.key.clone(), run_id.clone(), sx.sid.clone(), a.clone()); let stall = w.stall_after(); tokio::spawn(async move { loop {
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        let last = h.work().runs.lock().unwrap_or_else(|e| e.into_inner()).get(&u).filter(|r| r.id == id).map(|r| r.last);
-        let Some(last) = last else { return };
-        if now_ms().saturating_sub(last) > stall {
-            h.work().emit(&u, json!({ "type": "bridge_error", "text": format!("The run sent nothing for {} minutes, so it was ended (stalled). Send again to go on.", stall / 60_000) }));
-            sessions::touch(&a2, &sid, |m| { m.insert("ended".into(), json!({ "why": "silent", "at": now_ms() })); });
-            h.work().stop(&*h, &u); return;
-        }
-        h.work().emit(&u, json!({ "type": "ping" }));
-    } }); }
+    // the page hears something every 15 s while the AI thinks, and every 15 s the run is looked after: T-528, the
+    // attention ladder. No sign of its person (no mouse, no key, no message: /api/activity marks them here) and nothing
+    // from the run for attentionAfter (15 min) → the page rings and shows "Are you still there?", and the run is held
+    // where it is (SIGSTOP, so it does not spend tokens while nobody is there). Any input, or the button, and it goes on
+    // from exactly where it stopped. No answer for attentionWait (10 min), or "no": the work is saved (a note in the
+    // worktree, a commit and a push, on a WIP branch when the branch is the one everyone builds on), the person is told
+    // in the chat and here, and the run stops. While the person IS here the old silent-stall end still applies (stuck,
+    // not away: plans/multi-session.md § 3).
+    { let (h, u, id, sid, a2, sx2, wd2) = (hub.clone(), sx.key.clone(), run_id.clone(), sx.sid.clone(), a.clone(), sx.clone(), wd.clone());
+      let (after, wait, stall) = (w.attention_after(), w.attention_wait(), w.stall_after());
+      tokio::spawn(async move { run_attention(h, u, id, sid, a2, sx2, wd2, after, wait, stall).await; }); }
     let mut relay_env: Vec<(String, String)> = vec![];
     if kind == "host-claude" && s(&prov, "remoteKind") != "claude-cli-work" {
         // a host's Claude login, shared as AI only: Claude Code runs HERE, only its model calls travel to the host
@@ -1822,9 +1839,20 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
             let kept = hub.ai().usage.note_client_turns(u, &b["turns"]);
             answer(200, json!({ "ok": true, "kept": kept, "max": crate::usage::CLIENT_BATCH_MAX }))
         }
+        // T-528: "Are you still there?" answered: yes goes on from where the run was held, no lets go of the work now
+        "/api/work/attention" if post => {
+            let b = r.json();
+            let run = s(&b, "run");
+            let yes = !(b["yes"] == json!(false) || s(&b, "answer") == "no");
+            // a "yes" is the person at their keyboard (a "no" is them leaving, so it never counts as being here)
+            if yes { crate::activity::mark_seen(&a.username, pgm_core_internal::now_ms()); }
+            if w.attention_answered(&a.username, &run, yes) { answer(200, json!({ "ok": true, "yes": yes })) }
+            else { answer(404, json!({ "error": "That run is not going (or not yours)." })) }
+        }
         // T-450: the person's active minutes (the page, Jcode PGM) and what is learned from them (plans/keep-warm-v2.md)
         "/api/activity" if post => match crate::activity::note(&a.dir, &r.json(), pgm_core_internal::now_ms()) {
-            Ok(kept) => answer(200, json!({ "ok": true, "kept": kept })),
+            // T-528: they had input a moment ago, so a run that was asking whether they are still there hears "yes"
+            Ok(kept) => { crate::activity::mark_seen(&a.username, pgm_core_internal::now_ms()); answer(200, json!({ "ok": true, "kept": kept })) }
             Err(e) => answer(400, json!({ "error": e })),
         },
         "/api/activity/away" if get => answer(200, crate::activity::away_view(&a.dir, pgm_core_internal::now_ms())),
@@ -2328,6 +2356,102 @@ fn render_parts(segs: &[Segment]) -> [String; 3] {
 }
 /// Every volatile part (relative time, timestamp, random id, live counter) in the stable segments, by segment name.
 pub fn lint_segments(segs: &[Segment]) -> Vec<LintHit> { segs.iter().flat_map(|s| lint(&s.id, s.class, &s.text)).collect() }
+
+// ---------- T-528: the attention ladder (see where it is spawned in the start route) ----------
+/// One run's attention ladder: every 15 s, is its person still here? See the comment where this is spawned.
+#[allow(clippy::too_many_arguments)]
+async fn run_attention(h: Arc<dyn AiHub>, u: String, id: String, sid: String, a: Account, sx: Sx, wd: Wt, after: u64, wait: u64, stall: u64) {
+    let w = h.work();
+    let (mut stage, mut asked_at) = (0u8, 0u64); // 0 = working, 1 = asking, 2 = done with it
+    // 15 s in production (the page's own heartbeat); a quarter of the shorter window when both are small (the suite)
+    let tick = after.min(wait) / 4000;
+    loop {
+        tokio::time::sleep(Duration::from_secs(tick.clamp(1, 15))).await;
+        let found = w.runs.lock().unwrap_or_else(|e| e.into_inner()).get(&u).filter(|r| r.id == id).map(|r| (r.last, r.pid));
+        let Some((last, pid)) = found else { return };
+        let now = now_ms();
+        let seen = crate::activity::seen_at(&a.username);
+        let here = seen != 0 && now.saturating_sub(seen) <= after;
+        if stage == 0 {
+            // the safety net, unchanged: the person is here and the run has sent nothing for `stall` (it is stuck, not waiting)
+            if here && now.saturating_sub(last) > stall {
+                w.emit(&u, json!({ "type": "bridge_error", "text": format!("The run sent nothing for {} minutes, so it was ended (stalled). Send again to go on.", stall / 60_000) }));
+                sessions::touch(&a, &sid, |m| { m.insert("ended".into(), json!({ "why": "silent", "at": now })); });
+                w.stop(&*h, &u); return;
+            }
+            if now.saturating_sub(last.max(seen)) > after {
+                stage = 1; asked_at = now;
+                let paused = pid.map(|p| pause_pid(p, true)).unwrap_or(false);
+                w.emit(&u, json!({ "type": "attention", "kind": "check", "run": id, "waitMs": wait, "paused": paused }));
+                w.emit(&u, json!({ "type": "bridge_info", "text": format!("No sign of you for {} minutes, so I asked whether you are still there{}; the run goes on from where it is if you are.", after / 60_000, if paused { " and held it where it is" } else { "" }) }));
+            }
+        } else if stage == 1 {
+            let answer = w.attention_answer(&id);
+            if answer == Some(true) || seen > asked_at {
+                stage = 0;
+                if let Some(p) = pid { pause_pid(p, false); }
+                w.emit(&u, json!({ "type": "attention", "kind": "resume", "run": id }));
+                w.emit(&u, json!({ "type": "bridge_info", "text": "You are here, so the run goes on from where it stopped." }));
+            } else if answer == Some(false) || now.saturating_sub(asked_at) > wait {
+                w.emit(&u, json!({ "type": "attention", "kind": "leave", "run": id }));
+                let span = if wait >= 60_000 { format!("{} minutes", wait / 60_000) } else { format!("{} seconds", wait / 1_000) };
+                let why = if answer == Some(false) { "you said you were leaving".to_string() } else { format!("nobody answered in {span}") };
+                let said = let_go(&h, &a, &sx, &wd, &id, &why).await;
+                if let Some(p) = pid { pause_pid(p, false); }
+                w.emit(&u, json!({ "type": "bridge_info", "text": said }));
+                sessions::touch(&a, &sid, |m| { m.insert("ended".into(), json!({ "why": "away", "at": now_ms() })); });
+                return;
+            }
+        } else { return }
+        w.emit(&u, json!({ "type": "ping" }));
+    }
+}
+
+/// T-528: what the hub leaves when a run lets go of its work: a note in the worktree saying where we left off, a commit
+/// and a push (on a WIP branch when the branch is the one everyone builds on), a private message, and the line the
+/// person reads in the session. Nothing is lost, and "continue" goes on from here.
+async fn let_go(h: &Arc<dyn AiHub>, a: &Account, sx: &Sx, wd: &Wt, run: &str, why: &str) -> String {
+    let w = h.work();
+    let st = sessions::scurrent(a, sx);
+    let mut turns: Vec<String> = st["transcript"].as_array().cloned().unwrap_or_default().iter()
+        .filter(|t| matches!(t["cls"].as_str().unwrap_or(""), "me" | "claude"))
+        .map(|t| (t["cls"].as_str().unwrap_or("") == "me", t["text"].as_str().unwrap_or("").trim().chars().take(1200).collect::<String>()))
+        .filter(|(_, x)| !x.is_empty())
+        .map(|(mine, x)| format!("- **{}**: {x}", if mine { "you" } else { "the AI" }))
+        .collect();
+    turns = turns.split_off(turns.len().saturating_sub(12));
+    let queued: Vec<String> = st["queue"].as_array().cloned().unwrap_or_default().iter()
+        .map(|q| match q { Value::String(x) => x.clone(), v => s(v, "text") })
+        .filter(|x| !x.trim().is_empty()).take(20).map(|x| format!("- {}", x.chars().take(300).collect::<String>())).collect();
+    let actor = w.actor_label(&a.display, run);
+    let note = format!(
+        "# Where we left off\n\n**{actor}** was working on **{project}** (`{branch}`) and let go at {at}: {why}.\nNothing is lost: this note, the worktree as it was and the conversation are committed and pushed together.\n\n## The last turns\n{s}\n\n## Sent and not answered yet\n{q}\n\n## What to do\nOpen this session in VibeRoller and say **continue** (or send any message): the run picks up from here, and this\nfile can go.\n\n---\nWritten by VibeRoller, {version}. Nothing in it is a decision of the AI: it is the state it stopped in.\n",
+        project = wd.project, branch = wd.branch, at = iso(), why = why,
+        s = if turns.is_empty() { "- (nothing yet)".to_string() } else { turns.join("\n") },
+        q = if queued.is_empty() { "- (nothing)".to_string() } else { queued.join("\n") },
+        version = env!("CARGO_PKG_VERSION"));
+    let dir = wd.dir.clone();
+    std::fs::create_dir_all(dir.join(".viberoller")).ok();
+    let path = dir.join(".viberoller").join("left-off.md");
+    let wrote = std::fs::write(&path, &note).is_ok();
+    // the run stops here, its work saved: capture the note first, then let the run go
+    w.stop(&**h, &a.username);
+    let message = format!("Work saved: {} ({})", wd.branch, why);
+    let project = wd.project.clone();
+    let dirstr = dir.display().to_string();
+    let (username, env) = (a.username.clone(), w.work_env(&a.username));
+    let (ok, out, err) = tokio::task::block_in_place(|| {
+        w.wt.tool(&["save", &username, "--project", &project, "--dir", &dirstr, &message], &env)
+    });
+    let saved = out.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or(&err).trim().to_string();
+    // the person hears about it in the chat too, as a private message
+    let dm = format!("I let go of your Work session ({}): {why}. Its work is saved{}; say \"continue\" or send a message to go on.", wd.project, if saved.is_empty() { String::new() } else { format!(" ({saved})") });
+    let _ = h.team_tool("team_say", &json!({ "to": a.username, "text": dm, "_label": "VibeRoller" }), a);
+    format!("You were away ({why}), so the run stopped. {} Say \"continue\" or send a message to continue working.",
+        if !ok { format!("Its work could not be saved ({saved})") }
+        else if wrote { format!("Its work is saved: a note in {}.", path.display()) }
+        else { format!("Its work is saved ({saved}).") })
+}
 
 #[cfg(test)]
 mod tests {

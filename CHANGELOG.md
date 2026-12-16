@@ -7,6 +7,31 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.103.0 — 2026-12-16
+
+MINOR: **the 12-minute shutdown is gone: a run now asks "Are you still there?"** (T-528). A Work run used to be ended
+silently after 12 minutes without an event of its own, which killed perfectly good work whenever someone stepped away.
+
+- **The ladder.** No sign of the person (mouse, keys, touch, a video on the page: `/api/activity` already reports that,
+  and the hub now marks the person as here for it) and nothing from the run for **15 minutes** → the run is asked. The
+  page rings (Web Audio, made in the browser: a shimmer into a two-note bell), says so in the session, and shows **"Are
+  you still there?"** with the time left. The run is **held where it is** (SIGSTOP, so a paused minute spends nothing)
+  and **goes on from exactly that point** when the person presses Yes, or simply moves the mouse or types a key.
+- **Letting go.** No for **10 minutes**, or No: the run stops, the session says **Say "continue" or send a message to
+  continue working**, a private message arrives in the chat, and the work is saved: a note in the worktree
+  (`.viberoller/left-off.md`: where it stopped, the last turns, what was queued, what to do), then stage, commit and push.
+  Never on the branch everyone builds on: there the work goes to a **`wip/<user>-<stamp>` branch and is pushed there**,
+  and the shared branch stays exactly as it was (`bridge/worktree.js save`, new).
+- **The old silent-stall end stays** as a safety net, for a person who IS here and a run that really is stuck (nothing
+  for `workSessions.stallAfterMs`).
+- **Settings** (`config.local.json`, read fresh, so an admin or the suite changes them without a restart):
+  `workSessions.attentionAfterMs` (900000), `attentionWaitMs` (600000).
+- **Page:** `web/attention.js` (`W.ATTENTION`): the question, its three sounds, the answer, a "silence these sounds in
+  this browser" switch. `index.html` loads it and routes the hub's `attention` event to it; `sw.js` caches it.
+- **Checks:** R919 (block `save`, JavaScript mode) drives real git: commit and push, and the wip/ branch on develop.
+  R920 (block `attention`, `--rust-hub`) runs the ladder with 3 s and 6 s: asked, held, resumed by Yes and finished
+  normally; then nobody answering, the run let go with the note written and the work committed.
+
 ## 5.102.5 — 2026-12-15
 
 PATCH: **a run on the Jcode PGM Server records its changes under its own model too** (T-511, the last place that said

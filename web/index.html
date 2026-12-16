@@ -1975,6 +1975,7 @@
 <script src="identity.js"></script><!-- what an AI is: family · model · persona (T-489) -->
 <script src="sessions.js"></script>
 <script src="queue.js"></script>
+<script src="attention.js"></script><!-- T-528: "Are you still there?", its sounds (§ sounds.js of it) and the answer -->
 <script src="apisetup.js"></script>
 <script src="tools.js"></script>
 <script src="agents.js"></script>
@@ -3620,6 +3621,12 @@ async function restorePlans() {
 }
 function handleEvent(ev) {
   if (typeof MACHINES !== 'undefined') MACHINES.onEvent(ev); // the in-use bar (web/machines.js, T-314)
+  // T-528: no sign of the person for 15 minutes: the hub asks (a sound, the question, 10 minutes to answer). `yes` here
+  // is the same as any input to the hub: the run goes on from where it was held; a `no` (or nothing) saves the work.
+  if (ev.type === 'attention') { if (typeof ATTENTION !== 'undefined') ATTENTION.on(ev); return; }
+  // the question is over when the run is: nothing to answer, the panel goes (a run on a host or the PGM server can finish
+  // while it is being asked)
+  if ((ev.type === 'bridge_done' || ev.type === 'result') && typeof ATTENTION !== 'undefined') ATTENTION.hide();
   if (ev.type === 'agent' || ev.type === 'agents') { myAgentsPanel.apply(ev); return; } // the run's agents, one card each (T-490)
   // an interject the hub has already handed to the running run (T-492): it is in the run now, so this page drops it
   // from its own queue (the hub's copy is updated by the next save) instead of sending it again after the reply
