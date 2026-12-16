@@ -842,7 +842,7 @@ impl Work {
     /// PGM session is going already, it is joined: its stream goes to the new caller from now on (Some((id, rx, false))).
     /// None = the session runs something else (a run of its own here).
     /// Also the run's own secret (its MCP relays' credentials, T-308: the server's run gets the hub's MCP servers with it).
-    pub(crate) fn pgm_begin(&self, a: &Account, sx: &Sx, prov: &str, project: &str, branch: &str, dir: &str, pgm: &str, started_by: &str) -> Option<(String, mpsc::UnboundedReceiver<Result<Bytes, String>>, bool, String)> {
+    pub(crate) fn pgm_begin(&self, a: &Account, sx: &Sx, prov: &str, model: &str, project: &str, branch: &str, dir: &str, pgm: &str, started_by: &str) -> Option<(String, mpsc::UnboundedReceiver<Result<Bytes, String>>, bool, String)> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = runs.get_mut(&sx.key) {
@@ -851,7 +851,7 @@ impl Work {
             return Some((r.id.clone(), rx, false, r.secret.clone()));
         }
         let (id, secret) = (pgm_core_internal::crypto::random_hex(8), pgm_core_internal::crypto::random_hex(24));
-        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into(), actor: String::new(), stdin: None, interjected: Vec::new() });
+        runs.insert(sx.key.clone(), Run { journal: Some(sessions::journal_file(a, sx)), id: id.clone(), tx, pid: None, remote: String::new(), pending: HashMap::new(), ev: RunLog::default(), last: now_ms(), answered: false, prov: prov.into(), project: project.into(), branch: branch.into(), started: now_ms(), secret: secret.clone(), account: a.username.clone(), sid: sx.sid.clone(), sess_env: if sx.primary { String::new() } else { sx.sid.clone() }, started_by: started_by.into(), machines: Vec::new(), dir: dir.into(), tasks: Vec::new(), pgm: pgm.into(), actor: crate::identity::Identity::of(&serde_json::json!({ "id": prov }), model, if a.display.is_empty() { &a.username } else { &a.display }, "", "work").actor_label(), stdin: None, interjected: Vec::new() });
         drop(runs);
         self.busy_changed.notify_one();
         Some((id, rx, true, secret))
@@ -2489,6 +2489,20 @@ mod tests {
     }
     fn wt(hub: bool, dir: &std::path::Path) -> Wt {
         Wt { dir: dir.to_path_buf(), branch: "work/sponge".into(), project: if hub { HUB_PROJECT.into() } else { "demo".into() }, repo: dir.join("_repo"), root: dir.to_path_buf(), main: "main".into(), hub }
+    }
+
+    /// T-511 for a run that follows a PGM session on the server: the hub records its changes under the model that run
+    /// really runs (`Sponge · DeepSeek`), not under the fallback name every record used before.
+    #[test]
+    fn a_pgm_run_is_recorded_under_its_own_model() {
+        let (w, _) = work_here();
+        let tmp = std::env::temp_dir().join(format!("vr-pgm-actor-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let a = Account { username: "sponge".into(), dir: tmp.clone(), admin: true, display: "Sponge".into() };
+        let sx = Sx { sid: "s-abc123def456".into(), key: "sponge#s-abc123def456".into(), primary: false, own: true, tree: String::new(), gave: false };
+        let run = w.pgm_begin(&a, &sx, "viberoller", "deepseek/deepseek-v4.1-flash-1017", "VibeRoller", "work/sponge", &tmp.display().to_string(), "ps-1a2b", "sponge").map(|(r, _, _, _)| r);
+        assert_eq!(run.as_deref().map(|r| w.actor_label("Sponge", r)).as_deref(), Some("Sponge · DeepSeek"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// The prompt's stable segments carry nothing volatile (no "N min ago", no timestamp, no random id, no counter) and
