@@ -31,6 +31,21 @@ pub fn source_ok(s: &str) -> bool { !s.is_empty() && s.len() <= 16 && s.chars().
 /// The newest minute written per (person dir, source): a page that sends twice in a minute writes once.
 static LAST: LazyLock<Mutex<HashMap<(PathBuf, String), u64>>> = LazyLock::new(Default::default);
 
+/// When each person was last seen at their keyboard, in memory (T-528): the page sends `/api/activity` while there is
+/// input (a mouse move, a key, a touch, a wheel, a video playing), so this is "the person is here now" at minute
+/// granularity, and the attention ladder of a Work run is what reads it. Not kept on disk: a hub restart means nobody
+/// is known to be here, and every run then asks before it lets go of its work.
+static SEEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
+/// Notes that `user` was at their keyboard at `at` (ms since the epoch).
+pub fn mark_seen(user: &str, at: u64) {
+    if user.is_empty() || at == 0 { return; }
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_string(), at);
+}
+
+/// When `user` was last seen here, or 0 when this hub has not seen them since it started.
+pub fn seen_at(user: &str) -> u64 { SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(user).copied().unwrap_or(0) }
+
 /// Notes a body's events for the person whose account dir is `dir`, at `now_ms`. Returns how many minutes were written.
 pub fn note(dir: &Path, b: &Value, now_ms: u64) -> Result<usize, String> {
     let tz = b["tzMin"].as_i64().filter(|t| (-14 * 60..=14 * 60).contains(t)).unwrap_or(0) as i32;

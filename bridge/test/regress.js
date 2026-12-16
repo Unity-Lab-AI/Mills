@@ -7863,7 +7863,8 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && s312.notSetUp === 'host_status :: Set it up first: My AI hosts → "Run on this PC".' && s312.browser && s312.app,
       e311 || JSON.stringify(s312));
     check('R313', 'T-208 the shared provider stays the default: the local models show in the model list as a greyed group that cannot be picked, the choice stays on the default, finding them asks the hub nothing (no /api/model, /api/apikey or /api/providers); when one of the person\'s own AI hosts already lends a local model the group is left out and the line names that host',
-      !e311 && s313.group === 'local-ollama|unity-brain:latest (greyed) value "' + s313.own + '"' && s313.hubAsked === '/api/check' && s313.lent === 'group false :: Your AI host "Box" lends them',
+      !e311 && (() => { const v = (s313.group.match(/value "([^"]*)"/) || [])[1] || ''; return s313.group.startsWith('local-ollama|unity-brain:latest (greyed) value "') && (v === s313.own || v.endsWith('|' + s313.own)) && !/unity-brain/.test(v); })()
+      && s313.hubAsked === '/api/check' && s313.lent === 'group false :: Your AI host "Box" lends them',
       e311 || JSON.stringify(s313));
   }
   });
@@ -10907,15 +10908,18 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
   await block('restart', async () => {
   // Persistence & restart (scratch restart.js: graceful flag only)
   authBefore = sha(path.join(SB, 'profiles', 't-admin', 'auth.json'));
+  // R9: the model that must survive the restart is the one chosen before it, not a literal: a run of fewer blocks
+  // (--affected) may have had a check that picked another, and that says nothing about a restart
+  const modelBefore9 = (await call('/api/check', U)).data.model;
   pid1 = (await call('/api/status')).data.pid;
   spawnSync(process.execPath, [path.join(SB, 'restart.js')], { cwd: SB });
   pid2 = pid1;
   for (let i = 0; i < 60 && (pid2 === pid1 || !pid2); i++) { await sleep(250); pid2 = (await call('/api/status')).data.pid; }
   const after = await call('/api/check', U);
   const lockedOut = (await login('t-user', 'pw-t-user-0001', 'device-eeeeeeeeeeeeeeee')).status;
-  check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && after.data.model === 'claude-opus-5-5'
+  check('R9', 'graceful restart: new pid, token kept, lock + model kept, flag consumed', pid2 && pid2 !== pid1 && after.status === 200 && !!modelBefore9 && after.data.model === modelBefore9
     && lockedOut === 403 && !fs.existsSync(path.join(SB, '.restart')), // (devA joined t-user's devices in R168)
-    `pid ${pid1}→${pid2} check ${after.status} model ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
+    `pid ${pid1}→${pid2} check ${after.status} model ${modelBefore9} → ${after.data && after.data.model} new device ${lockedOut} flag ${fs.existsSync(path.join(SB, '.restart'))}`);
   });
   await block('bad-data-file', async () => {
   if (RUST_HUB) { // R175 (FR2): an unreadable data file never stops the hub starting: moved aside as .bad-<time> (kept), defaults, said in the team chat
@@ -15979,6 +15983,94 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
       && docs.remote === path.join(pv, 'vault-remote.git') && remoteHead === 'seed' && JSON.stringify(docs.projects) === '["proving-ground"]' && !cfg.vaultDir && cfg.port === 7795,
       `exit ${r.status} ${(r.stderr || '').slice(0, 200)} · placed ${JSON.stringify(out.placed)} same ${same} · docs ${JSON.stringify(docs)} head ${remoteHead || '(none)'}`);
   } finally { fs.rmSync(pv, { recursive: true, force: true }); }
+  });
+
+  await block('save', async () => {
+  // R919: worktree.js save (T-528, the attention ladder's last step): commit everything and push the branch; on the
+  // branch everyone builds on the work goes to a wip/<user>-<stamp> branch instead, pushed, and that branch stays as it
+  // was. Real git, a bare remote: nothing of the hub involved.
+  const W = require(path.join(MILLS, 'bridge', 'worktree.js'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vr-r919-'));
+  const g = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+  try {
+    const origin = path.join(tmp, 'origin.git');
+    g(tmp, 'init', '-q', '--bare', origin);
+    const dir = path.join(tmp, 'wt'); fs.mkdirSync(dir);
+    // develop first (the branch everyone builds on: this hub project's integration branch), then the person's branch
+    g(dir, 'init', '-q', '-b', 'develop');
+    g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'start');
+    g(dir, 'remote', 'add', 'origin', origin);
+    g(dir, 'push', '-q', 'origin', 'develop');
+    const devTip0 = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+    g(dir, 'checkout', '-q', '-b', 'work/t-user');
+    g(dir, 'push', '-q', 'origin', 'work/t-user');
+    fs.writeFileSync(path.join(dir, 'wip.txt'), 'the work\n');
+    const out1 = W.save('t-user', 'wip r919', { dir });
+    const head1 = g(dir, 'log', '-1', '--format=%s').stdout.trim(), dirty1 = g(dir, 'status', '--porcelain').stdout.trim();
+    const pushed1 = g(origin, 'log', '-1', '--format=%s', 'work/t-user').stdout.trim() === 'wip r919';
+    // the integration branch (develop): the work goes aside and develop does not move
+    const devBefore = g(dir, 'rev-parse', 'develop').stdout.trim();
+    g(dir, 'checkout', '-q', 'develop');
+    const devTip = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+    fs.writeFileSync(path.join(dir, 'more.txt'), 'more work\n');
+    const out2 = W.save('t-user', 'wip r919 branch', { dir });
+    const back = g(dir, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.trim();
+    const wips = g(dir, 'branch', '--list', 'wip/t-user-*', '--format=%(refname:short)').stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+    const devSame = g(dir, 'rev-parse', 'develop').stdout.trim() === devTip && g(origin, 'rev-parse', 'develop').stdout.trim() === devTip;
+    const wipPushed = wips.length === 1 && g(origin, 'rev-parse', '--verify', '-q', 'refs/heads/' + wips[0]).status === 0 && g(origin, 'log', '-1', '--format=%s', wips[0]).stdout.trim() === 'wip r919 branch';
+    const devNoFile = !g(origin, 'ls-tree', '--name-only', 'develop').stdout.split('\n').includes('wip.txt');
+    const clean = g(dir, 'status', '--porcelain').stdout.trim() === '';
+    check('R919', 'worktree.js save (the last step of the attention ladder) commits everything in a worktree and pushes its branch; on the branch everyone builds on (develop) it never commits: the work goes to a wip/<user>-<stamp> branch, which is pushed, and develop stays exactly where it was',
+      /Committed on work\/t-user/.test(out1) && head1 === 'wip r919' && dirty1 === '' && pushed1
+      && /wip\/t-user-/.test(out2) && back === 'develop' && wips.length === 1 && devSame && wipPushed && devNoFile && clean && devTip === devTip0,
+      `work/t-user: ${head1} "${dirty1}" pushed ${pushed1}; develop ${devTip.slice(0, 7)} -> ${back} wips ${JSON.stringify(wips)} same ${devSame} pushed ${wipPushed} nofile ${devNoFile} clean ${clean}`);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  await block('attention', async () => {
+  // R920: the attention ladder (T-528). With 3 s and 6 s (the suite's own config), a run that outlasts them: the hub asks
+  // (an `attention` event, the run held), "yes" resumes it and it finishes as usual; nobody answering lets go of the work:
+  // the run stops, the transcript says "Say \"continue\"…", the worktree has the note and the save is committed.
+  const cfgFile = path.join(SB, 'config.local.json'), had = fs.existsSync(cfgFile), before = had ? fs.readFileSync(cfgFile, 'utf8') : null;
+  const within = (p, ms) => Promise.race([p, sleep(ms).then(() => null)]);
+  // the run's own end: 0 when it finished its answer, 1 when it stopped short of one
+  const doneCode = (evs) => { const r = evs.filter((e) => e.type === 'result').pop(); return r && r.subtype === 'success' && !r.is_error ? 0 : 1; };
+  const ws = (v) => { const c = fs.existsSync(cfgFile) ? JSON.parse(fs.readFileSync(cfgFile, 'utf8')) : {}; if (v === undefined) delete c.workSessions; else c.workSessions = v; fs.writeFileSync(cfgFile, JSON.stringify(c, null, 2)); };
+  try {
+    ws({ attentionAfterMs: 3000, attentionWaitMs: 6000, stallAfterMs: 600000 });
+    // a project of its own, so the run works in a real git worktree: the save (commit, push) is part of what is checked
+    const proj = (await call('/api/projects', U, { name: 'r920-proj' })).data.project || 'r920-proj';
+    const sid = (await call('/api/work/sessions/new', U, { title: 'R920 attention' })).data.id;
+    await call('/api/workspace', U, { project: proj, session: sid });
+    const p1 = chat(U, 'SLOWER r920 stay', { session: sid });
+    await sleep(4200);
+    const at1 = (await call('/api/work/attach?session=' + sid + '&run=&after=0', U)).data || {};
+    const asked = (at1.events || []).some((e) => e.type === 'attention' && e.kind === 'check');
+    const ans = await call('/api/work/attention', U, { run: at1.run || '', yes: true });
+    const r1 = await within(p1, 60000) || { events: [] }, e1 = r1.events;
+    const resumed = e1.some((e) => e.type === 'attention' && e.kind === 'resume');
+    // nobody answers: the run lets go
+    const p2 = chat(U, 'SLOWER r920 leave', { session: sid });
+    await sleep(4200);
+    const at2 = (await call('/api/work/attach?session=' + sid + '&run=&after=0', U)).data || {};
+    const asked2 = (at2.events || []).some((e) => e.type === 'attention' && e.kind === 'check');
+    const r2 = await within(p2, 60000) || { events: [] }, e2 = r2.events;
+    const left = e2.some((e) => e.type === 'attention' && e.kind === 'leave');
+    const info2 = e2.filter((e) => e.type === 'bridge_info').map((e) => String(e.text || '')).join('\n');
+    const said = /Say "continue" or send a message/.test(info2);
+    const notePath = ((info2.match(/a note in (\S*left-off\.md)/) || [])[1] || '').replace(/\.$/, '');
+    const note = notePath && fs.existsSync(notePath) ? fs.readFileSync(notePath, 'utf8') : '';
+    const wtPath = notePath ? path.dirname(path.dirname(notePath)) : '';
+    const savedCommit = wtPath ? spawnSync('git', ['log', '-1', '--format=%s'], { cwd: wtPath, encoding: 'utf8' }).stdout.trim() : '';
+    const busyAfter = ((await call('/api/work/attach?session=' + sid + '&run=&after=0', U)).data || {}).busy;
+    check('R920', 'the attention ladder: a run with no sign of its person for a while is held and asked ("Are you still there?"), and "yes" resumes it right where it stopped; nobody answering lets go of the work: the run stops, the session says to say "continue", the worktree has its note, and the work is committed (on a wip/ branch when the branch is develop)',
+      asked && ans.status === 200 && ans.data.yes === true && resumed && doneCode(e1) === 0
+      && asked2 && left && said && !!note && /Where we left off/.test(note) && /continue/.test(note) && /Work saved/.test(savedCommit) && busyAfter === false,
+      `ask ${asked} yes ${ans.status}/${JSON.stringify(ans.data)} resumed ${resumed} done ${doneCode(e1)}; ask2 ${asked2} left ${left} said ${said} note "${notePath}" (${note.length}) commit "${savedCommit}" busy ${busyAfter}`);
+    await call('/api/work/sessions/delete', U, { id: sid }).catch(() => {});
+  } finally {
+    if (before === null) { try { fs.unlinkSync(cfgFile); } catch {} } else fs.writeFileSync(cfgFile, before);
+  }
   });
 
   await block('ship-hygiene', async () => {

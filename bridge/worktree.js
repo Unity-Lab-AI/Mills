@@ -229,6 +229,49 @@ function pushAll(dir, branch, skip = []) {
   return results;
 }
 
+// Saving what a run has (T-528): the attention ladder calls this when nobody answers "Are you still there?".
+// `save <user> [--session <hex>] [--project <name>] [--dir <path>] [-m <message>]`: commits everything in that worktree
+// and pushes the branch. Never commits onto the branch everyone builds on (the project's integration branch, or main):
+// there the work goes to a `wip/<user>-<stamp>` branch which is pushed, and the worktree is put back where it was, so
+// nothing on the shared branch moves while nobody is looking. A failed push is said, never fatal: the commit is local
+// and the note in the worktree says so.
+function save(username, message, { sid, projectName, dir: given } = {}) {
+  checkUser(username);
+  const p = project(projectName);
+  const dir = given ? path.resolve(given) : (sid ? sessionWt(username, sid, projectName).dir : ensure(username, projectName).dir);
+  if (!fs.existsSync(dir) || !tryGit(dir, 'rev-parse', '--git-dir').ok) throw new Error(`No git worktree at ${dir}, so there is nothing to save.`);
+  const branch = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const shared = [p.main, 'main', 'master', 'develop'].filter(Boolean);
+  const lines = [];
+  const msg = message || `Work saved (${username} was away)`;
+  const commitAll = () => {
+    if (!dirty(dir)) return false;
+    git(dir, 'add', '-A');
+    git(dir, ...identity(dir, username), 'commit', '-q', '-m', msg);
+    return true;
+  };
+  let pushBranch = branch;
+  if (shared.includes(branch)) {
+    // the integration branch: the work goes aside, the branch stays as everyone left it
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
+    const wip = `wip/${username}-${stamp}`;
+    git(dir, 'checkout', '-q', '-b', wip);
+    const committed = commitAll();
+    const pushed = pushAll(dir, wip, ['upstream']);
+    git(dir, 'checkout', '-q', branch);
+    if (dir !== path.join(p.root, username) && !fs.existsSync(dir)) lines.push(`(${dir} went with the branch)`);
+    lines.push(committed ? `Committed on ${wip} (${git(dir, 'rev-parse', '--short', wip)}).` : `Nothing to commit (${wip} carries what ${branch} had).`);
+    lines.push(`${wip} pushed: ${pushed.join('; ') || 'no remote'}.`);
+    lines.push(`${branch} is where everyone left it; the work is on ${wip}.`);
+  } else {
+    const committed = commitAll();
+    const pushed = pushAll(dir, branch, ['upstream']);
+    lines.push(committed ? `Committed on ${branch} (${git(dir, 'rev-parse', '--short', 'HEAD')}).` : `Nothing new to commit; ${branch} was as it is.`);
+    lines.push(`${branch} pushed: ${pushed.join('; ') || 'no remote'}.`);
+  }
+  return lines.join('\n');
+}
+
 // ---------- Forgejo as the source of truth ----------
 const lastLine = (s) => String(s || '').trim().split('\n').pop();
 const short = (sha) => String(sha || '').slice(0, 7);
@@ -761,13 +804,13 @@ async function visibility(full, which) {
   return `${r.full_name} is now ${r.private ? 'private' : 'public'}.`;
 }
 
-module.exports = { ensure, repair, project, listProjects, create, clone, freshness, describe, update, renew, sessionFreshness, sessionUpdate, sessionHome, fjRepos, fjCreate, publish, tag, deployKey, visibility, pushAll, WT_ROOT, REPO, PROJECTS_ROOT, HUB_PROJECT };
+module.exports = { save, ensure, repair, project, listProjects, create, clone, freshness, describe, update, renew, sessionFreshness, sessionUpdate, sessionHome, fjRepos, fjCreate, publish, tag, deployKey, visibility, pushAll, WT_ROOT, REPO, PROJECTS_ROOT, HUB_PROJECT };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const take = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv.splice(i, 2)[1] || '' : ''; };
   const skipDev = argv.includes('--skip-dev') ? take('--skip-dev') : null; // null = not given; '' = given without its reason
-  const repoArg = take('--repo'), pj = take('--project') || undefined, desc = take('--description'), sid = take('--session');
+  const repoArg = take('--repo'), pj = take('--project') || undefined, desc = take('--description'), sid = take('--session'), dirArg = take('--dir');
   const priv = argv.includes('--private'); if (priv) argv.splice(argv.indexOf('--private'), 1);
   const [cmd, user, ...rest] = argv;
   const fail = (e) => { console.error(e.message); process.exit(1); };
@@ -810,6 +853,7 @@ if (require.main === module) {
     else if (cmd === 'update') console.log(update(checkUser(user), pj).join('\n'));
     else if (cmd === 'renew') console.log(renew(user, pj).join('\n'));
     else if (cmd === 'commit') console.log(commit(user, rest.join(' '), pj));
+    else if (cmd === 'save') console.log(save(user, rest.join(' '), { sid, projectName: pj, dir: dirArg }));
     else if (cmd === 'sync') console.log(sync(user, pj));
     else if (cmd === 'merge') console.log(merge(user, pj));
     else if (cmd === 'live') {

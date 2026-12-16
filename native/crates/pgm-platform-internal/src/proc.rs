@@ -143,6 +143,14 @@ fn zombie(pid: u32) -> bool {
 /// Asks a process to stop (Unix: SIGTERM; Windows: taskkill of it and its children).
 #[cfg(unix)]
 pub fn kill_pid(pid: u32) { unsafe { libc::kill(pid as i32, libc::SIGTERM); } }
+
+/// Holds a program where it is (SIGSTOP) or lets it go on (SIGCONT): what the attention ladder does with a run while it
+/// waits to hear whether its person is still there (T-528). True when the signal went; Windows has no way to pause
+/// another program, so there it is always false and the run simply goes on.
+#[cfg(unix)]
+pub fn pause_pid(pid: u32, pause: bool) -> bool { unsafe { libc::kill(pid as i32, if pause { libc::SIGSTOP } else { libc::SIGCONT }) == 0 } }
+#[cfg(not(unix))]
+pub fn pause_pid(_pid: u32, _pause: bool) -> bool { false }
 #[cfg(not(unix))]
 pub fn kill_pid(pid: u32) { let _ = { #[allow(unused_mut)] let mut c = std::process::Command::new("taskkill"); #[cfg(windows)] { { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }; } /* CREATE_NO_WINDOW */ c }.args(["/pid", &pid.to_string(), "/T", "/F"]).spawn(); }
 
