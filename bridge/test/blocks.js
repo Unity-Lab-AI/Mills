@@ -218,6 +218,7 @@ module.exports = [
   { id: 'windows-console', title: 'background programs on Windows', ids: ['R643'], needs: [], modes: ['js'] },
   { id: 'proving-ground', title: 'the proving ground serves the native programs and has a vault of its own', ids: ['R805'], needs: [], modes: ['js'] },
   { id: 'composer', title: 'the message boxes: three lines to start, growing to a third of the conversation and scrolling there; the second send button says "Send next"', ids: ['R921'], needs: [], modes: ['js'] },
+  { id: 'host-starter-update', title: 'the native AI host updates its starter (vr-hostw.exe) with itself', ids: ['R922'], needs: [], modes: ['js'] },
   { id: 'save', title: 'saving a worktree (the attention ladder\'s last step): commit and push, a wip/ branch instead of develop', ids: ['R919'], needs: [], modes: ['js'] },
   { id: 'attention', title: 'the attention ladder: "Are you still there?", yes resumes, nobody answering saves and stops', ids: ['R920'], needs: [], modes: ['rust'] },
   { id: 'ship-hygiene', title: 'ship hygiene', ids: ['R31', 'R32'], needs: [], modes: ['js'] },

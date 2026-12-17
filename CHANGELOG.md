@@ -7,6 +7,21 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.103.3 — 2026-12-16
+
+PATCH: **the AI host updates its starter too.** An AI host on Windows updates itself from the hub, but only the program
+that was running (`vr-host.exe`) was replaced: `vr-hostw.exe`, the window-less starter that the sign-in and the boot task
+run, stayed on the build it was first installed with, so hosts ran a mix of versions.
+
+### Fixed
+
+- **The starter follows the release.** Every update check now also brings the release's other files that sit next to the
+  host (`vr-hostw.exe` on Windows) to the hub's build, each checked against the signed manifest before it is swapped in;
+  a file the install never had is not added, and a failure is logged and tried again at the next check
+  (`native/crates/pgm-ai-internal/src/host/runner.rs`: `refresh_companions`, `companions_to_refresh`, unit test
+  `the_starter_follows_the_release`). Hosts pick it up by themselves with this release's native build.
+- **Checks:** R922 (block `host-starter-update`) holds the update to it; `docs/ai-host-protocol.md` describes it.
+
 ## 5.103.2 — 2026-12-16
 
 PATCH: **the message boxes show what you type** (T-529). The Work box and the team chat's were a fixed two-line height in
