@@ -27,7 +27,8 @@ RestartSec=5
 SuccessExitStatus=0 2
 # group-writable, nothing for others: the team's accounts share the work area through its group
 UMask=0007
-NoNewPrivileges=yes
+# No NoNewPrivileges: Work runs may use sudo for the server's own administration (nginx, certbot, sites, services;
+# Sponge, 2026-11-24). What they may do as root is the sudoers file deploy/grant-work-root.sh writes.
 
 [Install]
 WantedBy=default.target

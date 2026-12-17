@@ -17,6 +17,14 @@
   const fmtDue = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const minsLeft = (until) => Math.max(0, Math.round((until - Date.now()) / 60000));
   const personName = (u) => { const m = B.members.find((x) => x.username === u); return m ? m.nick || m.display : u; };
+  // T-391: the priorities in words (P1 is the highest, 0 = none), and the board's one order: priority (P1 … P5, then none),
+  // then the task number, lowest first, so the most important and the oldest tasks are the first thing seen
+  const PRIORITY_NAME = ['', 'Highest', 'High', 'Medium', 'Low', 'Lowest'];
+  const priorityWords = (p) => (p >= 1 && p <= 5 ? 'P' + p + ' · ' + PRIORITY_NAME[p] + ' priority' : 'No priority');
+  const taskNum = (id) => { const m = /(\d+)\s*$/.exec(String(id || '')); return m ? Number(m[1]) : Infinity; };
+  const priRank = (p) => (p >= 1 && p <= 5 ? p : 6);
+  const boardOrder = (a, b) => priRank(a.priority) - priRank(b.priority) || taskNum(a.id) - taskNum(b.id) || String(a.id).localeCompare(String(b.id));
+  const priBadge = (t) => { const s = el('span', 'bdPri p' + t.priority, 'P' + t.priority); s.title = priorityWords(t.priority); return s; };
   const RECUR_LABEL = { daily: 'daily', weekly: 'weekly', biweekly: 'every 2 weeks', monthly: 'monthly', quarterly: 'quarterly', half_year: 'every 6 months', yearly: 'yearly' };
   function note(text, bad) { const f = $('bdActivity'); if (!f) return; f.textContent = ''; const s = el('span', bad ? 'bdErr' : '', text); f.append(s); setTimeout(() => { if (s.isConnected) renderFoot(); }, 5000); }
 
@@ -78,7 +86,7 @@
     sel.value = B.board;
     const tasks = visibleTasks(), cols = $('bdCols'); cols.textContent = '';
     for (const s of B.data.statuses) {
-      const list = tasks.filter((t) => t.status === s.id).sort((a, b) => a.order - b.order);
+      const list = tasks.filter((t) => t.status === s.id).sort(boardOrder);
       const col = el('section', 'bdCol'); col.dataset.status = s.id;
       const head = el('header'); head.append(el('span', 'bdColName', s.label), el('span', 'bdCount', String(list.length)));
       const add = el('button', 'ghost bdAdd'); add.type = 'button'; add.title = 'Add a task to ' + s.label; add.append(ic('plus'));
@@ -184,7 +192,7 @@
     c.draggable = !held;
     const top = el('div', 'bdTop');
     top.append(el('span', 'bdId', t.id));
-    if (t.priority) top.append(el('span', 'bdPri p' + t.priority, 'P' + t.priority));
+    if (t.priority) top.append(priBadge(t));
     if (t.recur) { const r = el('span', 'bdRecur'); r.title = 'Repeats ' + RECUR_LABEL[t.recur]; r.append(ic('repeat')); top.append(r); }
     if (t.dueAt) top.append(el('span', 'bdDue ' + dueClass(t), fmtDue(t.dueAt)));
     if (t.forgejo) { const f = el('a', 'bdExt', '#' + t.forgejo.number); f.href = t.forgejo.url; f.target = '_blank'; f.rel = 'noopener noreferrer'; f.title = 'Forgejo issue #' + t.forgejo.number + (t.forgejo.state === 'closed' ? ' (closed)' : ''); f.onclick = (e) => e.stopPropagation(); top.append(f); }
@@ -196,7 +204,7 @@
     c.onclick = () => openDetail(t.id);
     c.addEventListener('dragstart', (e) => { dragging = t; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', t.id); c.classList.add('drag'); });
     c.addEventListener('dragend', () => { dragging = null; c.classList.remove('drag'); document.querySelectorAll('.bdCard.insert').forEach((x) => x.classList.remove('insert')); });
-    c.addEventListener('dragover', (e) => { if (!dragging) return; e.preventDefault(); e.stopPropagation(); document.querySelectorAll('.bdCard.insert').forEach((x) => x.classList.remove('insert')); c.classList.add('insert'); });
+    c.addEventListener('dragover', (e) => { if (!dragging) return; e.preventDefault(); e.stopPropagation(); if (dragging.status === t.status) return; /* T-391: a column keeps its own order */ document.querySelectorAll('.bdCard.insert').forEach((x) => x.classList.remove('insert')); c.classList.add('insert'); });
     c.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); drop(t.status, index); });
     return c;
   }
@@ -207,7 +215,7 @@
   }
   async function drop(status, index) {
     const t = dragging; dragging = null;
-    if (!t) return;
+    if (!t || t.status === status) return; // T-391: the order in a column is priority, then the task number; a drag moves between columns
     await op('move', { id: t.id, status, index });
   }
   async function newTask(status, dueAt) {
@@ -256,7 +264,7 @@
     const assignee = el('select'); { const o = el('option', '', 'nobody'); o.value = ''; assignee.append(o); for (const m of B.members) { const pp = ((B.data && B.data.people) || []).find((x) => x.user === m.username); const q = el('option', '', (m.nick || m.display) + (pp ? (pp.available ? ' · available' : ' · ' + String(pp.label || '').toLowerCase()) : '')); q.value = m.username; assignee.append(q); } assignee.value = t.assignee || ''; }
     const fa = el('label', 'bdField'); fa.append(el('span', '', 'Assignee'), assignee); row2.append(fa);
     const pri = el('div', 'bdPriRow'); let priority = t.priority;
-    for (let i = 0; i <= 5; i++) { const b = el('button', 'ghost' + (i === priority ? ' on' : ''), i ? 'P' + i : '–'); b.type = 'button'; b.onclick = () => { priority = i; pri.querySelectorAll('button').forEach((y, k) => y.classList.toggle('on', k === i)); dirty(); }; pri.append(b); }
+    for (let i = 0; i <= 5; i++) { const b = el('button', 'ghost' + (i === priority ? ' on' : ''), i ? 'P' + i : '–'); b.type = 'button'; b.title = priorityWords(i); b.setAttribute('aria-label', priorityWords(i)); b.onclick = () => { priority = i; pri.querySelectorAll('button').forEach((y, k) => y.classList.toggle('on', k === i)); dirty(); }; pri.append(b); }
     const fp = el('div', 'bdField'); fp.append(el('span', '', 'Priority'), pri); row2.append(fp);
     // B.editing = unsaved changes: while set, a board update never re-renders this panel under your cursor
     for (const n of [title, body, labels, status, due, recur, assignee]) { n.disabled = held; n.addEventListener('input', dirty); n.addEventListener('change', dirty); }
@@ -279,7 +287,7 @@
       if (t.archivedAt) btn('reply', 'Restore', () => op('restore', { id: t.id }).then(() => openDetail(t.id)));
       else if (t.status === 'done' && B.data.archive) btn('archive', 'Archive', () => op('archive', { id: t.id }).then(() => openDetail(t.id)));
     }
-    if (OPT.ai) btn('bot', 'Give to Claude', () => giveToClaude(t));
+    if (OPT.ai) btn('bot', 'Give to the AI', () => giveToClaude(t));
     if (!held) btn('share', 'Delegate', () => delegate(t)); // hand it to a teammate with a signed note (assignee + note in one step)
     if (!held) {
       const del = btn('trash', 'Delete', async () => {
@@ -331,7 +339,7 @@
       const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), k = day.getTime();
       const cell = el('div', 'calDay' + (day.getMonth() !== m.getMonth() ? ' other' : '') + (k === today ? ' today' : ''));
       cell.append(el('div', 'calNum', String(day.getDate())));
-      for (const t of (byDay.get(k) || []).sort((a, b) => (b.priority || 0) - (a.priority || 0))) {
+      for (const t of (byDay.get(k) || []).sort(boardOrder)) {
         const c = el('div', 'calTask s-' + t.status + ' ' + dueClass(t)); c.title = `${t.id} · ${t.title}${t.assignee ? ' · ' + personName(t.assignee) : ''}`;
         if (t.recur) c.append(ic('repeat', 'lead'));
         c.append(t.title);
@@ -356,7 +364,7 @@
       any = true;
       const cell = el('div', 'agDay' + (k === today ? ' today' : ''));
       cell.append(el('div', 'calNum', day.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + (k === today ? ' · today' : '')));
-      for (const t of list.sort((a, b) => (b.priority || 0) - (a.priority || 0))) {
+      for (const t of list.sort(boardOrder)) {
         const c = el('div', 'calTask s-' + t.status + ' ' + dueClass(t));
         if (t.recur) c.append(ic('repeat', 'lead'));
         c.append(t.title + (t.assignee ? ' · ' + personName(t.assignee) : ''));
@@ -379,24 +387,24 @@
     const open = B.data.tasks.filter((t) => t.status !== 'done');
     const held = open.filter((t) => t.claim && (t.claim.key === myKey() || t.claim.key === myKey() + '#agent'));
     const soon = open.filter((t) => t.dueAt && t.dueAt < startOfDay(Date.now()) + 7 * DAY && (t.assignee === me.username || !t.assignee) && !held.includes(t)).sort((a, b) => a.dueAt - b.dueAt);
-    const mine = open.filter((t) => t.assignee === me.username && !held.includes(t) && !soon.includes(t)).sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    const mine = open.filter((t) => t.assignee === me.username && !held.includes(t) && !soon.includes(t)).sort(boardOrder);
     const section = (title, list, empty) => {
       host.append(el('div', 'tpHead', title + ' (' + list.length + ')'));
       if (!list.length) host.append(el('div', 'tpNone', empty));
       for (const t of list) {
         const r = el('div', 'tpItem');
         const top = el('div', 'bdTop'); top.append(el('span', 'bdId', t.id));
-        if (t.priority) top.append(el('span', 'bdPri p' + t.priority, 'P' + t.priority));
+        if (t.priority) top.append(priBadge(t));
         if (t.dueAt) top.append(el('span', 'bdDue ' + dueClass(t), fmtDue(t.dueAt)));
-        if (t.claim) top.append(el('span', 'bdMuted', (t.claim.agent ? 'Claude · ' : '') + minsLeft(t.claim.until) + ' min'));
+        if (t.claim) top.append(el('span', 'bdMuted', (t.claim.agent ? 'AI · ' : '') + minsLeft(t.claim.until) + ' min'));
         r.append(top, el('div', 'bdTitle', t.title));
         const acts = el('div', 'tpActs');
-        const give = label(el('button', 'ghost'), 'bot', 'Claude'); give.type = 'button'; give.title = 'Put this task in the box for Claude'; give.onclick = () => giveToClaude(t);
+        const give = label(el('button', 'ghost'), 'bot', 'AI'); give.type = 'button'; give.title = 'Put this task in the box for the AI'; give.onclick = () => giveToClaude(t);
         const openB = label(el('button', 'ghost'), 'board', 'Open'); openB.type = 'button'; openB.onclick = () => { B.board = t.board; showScreen('board'); openDetail(t.id); };
         if (OPT.ai) acts.append(give); acts.append(openB); r.append(acts); host.append(r);
       }
     };
-    section('Held by you or your Claude', held, 'Nothing claimed.');
+    section('Held by you or your AI', held, 'Nothing claimed.');
     section('Due within a week', soon, 'Nothing due.');
     section('Assigned to you', mine, 'Nothing else assigned.');
   }
@@ -426,20 +434,20 @@
     const section = (title, items, cls) => {
       const h = el('div', 'mdSect' + (cls ? ' ' + cls : '')); h.append(el('span', '', title), el('span', '', String(items.length))); body.append(h);
       if (!items.length) { body.append(el('div', 'tpNone', 'nothing')); return; }
-      for (const t of items.sort((a, b) => (a.dueAt || Infinity) - (b.dueAt || Infinity) || (b.priority || 0) - (a.priority || 0))) {
+      for (const t of items.sort((a, b) => (a.dueAt || Infinity) - (b.dueAt || Infinity) || boardOrder(a, b))) {
         const r = el('div', 'mdItem');
         r.append(el('span', 'bdId', t.id));
-        if (t.priority) r.append(el('span', 'bdPri p' + t.priority, 'P' + t.priority));
+        if (t.priority) r.append(priBadge(t));
         r.append(el('span', 'bdTitle', t.title));
         if (t.dueAt) r.append(el('span', 'bdDue ' + dueClass(t), fmtDue(t.dueAt)));
-        if (t.claim) r.append(el('span', 'bdMuted', (t.claim.agent ? 'Claude · ' : 'held · ') + minsLeft(t.claim.until) + ' min'));
+        if (t.claim) r.append(el('span', 'bdMuted', (t.claim.agent ? 'AI · ' : 'held · ') + minsLeft(t.claim.until) + ' min'));
         const acts = el('div', 'mdActs');
         const b = (icon, text, fn, title) => { const x = label(el('button', 'ghost'), icon, text); x.type = 'button'; x.title = title || text; x.onclick = fn; acts.append(x); };
         b('check', 'Done', () => op('complete', { id: t.id }).then(renderMyDay));
         b('calendar', 'Tomorrow', () => shift(t, 1), 'Move the due date to tomorrow');
         b('repeat', 'Next week', () => shift(t, 7), 'Move the due date a week on');
         b('board', 'Open', () => { $('myDay').hidden = true; B.board = t.board; showScreen('board'); openDetail(t.id); });
-        if (OPT.ai) b('bot', 'Claude', () => { $('myDay').hidden = true; giveToClaude(t); });
+        if (OPT.ai) b('bot', 'AI', () => { $('myDay').hidden = true; giveToClaude(t); });
         r.append(acts); body.append(r);
       }
     };
@@ -504,6 +512,8 @@
     // co-view (T-244): which task is open, and open one (true when this person may read it)
     openId: () => B.open,
     async openTask(id) { wire(); await openDetail(id, true); return B.open === id; },
+    // T-391: the board's order and a priority in words (pure: the suite's R659 checks them)
+    order: boardOrder, priorityWords,
     show(name) { wire(); if (name === 'board') { loadMembers().then(() => B.data && renderBoard()); } if (B.data) (name === 'board' ? renderBoard : renderCal)(); },
   };
 })();

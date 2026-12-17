@@ -19,6 +19,64 @@ const AIADMIN = (() => {
     $id('agHosts').hidden = !see;
     if (see) loadGlobal(manage);
     renderSource(); renderProviders(); renderOrBudget(); renderHosts(); // yours: the page's own (index.html)
+    renderCache(manage);
+  }
+
+  // ── Prompt cache over time (T-400): GET /api/cache-stats?by=&days=&team=1 (team: admins; an older hub: a 404 → hidden) ──
+  const CACHE = { by: 'engine', days: 7, team: false, claude: false };
+  async function renderCache(canTeam) {
+    const box = $id('cacheBox'), sg = $id('sgCache'); if (!box) return;
+    let d; try { d = await json('/api/cache-stats?by=' + CACHE.by + '&days=' + CACHE.days + (CACHE.team ? '&team=1' : '') + (CACHE.claude ? '&claude=1' : '')); } catch { if (sg) sg.hidden = true; return; }
+    if (sg) sg.hidden = false;
+    box.textContent = '';
+    const bar = mk('div', 'row');
+    const pick = (label, opts, key) => { const s = mk('select'); s.setAttribute('aria-label', label); for (const [v, t] of opts) { const o = mk('option', '', t); o.value = String(v); s.append(o); } s.value = String(CACHE[key]); s.onchange = () => { CACHE[key] = key === 'days' ? Number(s.value) : s.value; renderCache(canTeam); }; return s; };
+    bar.append(pick('Group by', [['engine', 'By engine'], ['model', 'By model'], ['session', 'By session'], ['day', 'By day'], ['person', 'By person']], 'by'), pick('Days', [[1, 'Last day'], [7, 'Last 7 days'], [30, 'Last 30 days']], 'days'));
+    // the hub shows the team's only to an admin (d.team says what came back). Since 5.98.0 the view is Jcode PGM / OpenRouter
+    // only: Claude Code's cache rows are left out; an admin can add them back for the one-off analysis (never live pings).
+    if (canTeam) { const l = mk('label'), cb = mk('input'); cb.type = 'checkbox'; cb.checked = CACHE.team; cb.onchange = () => { CACHE.team = cb.checked; renderCache(canTeam); }; l.append(cb, ' The whole team'); bar.append(l); }
+    if (canTeam) { const l = mk('label'), cb = mk('input'); cb.type = 'checkbox'; cb.checked = CACHE.claude; cb.onchange = () => { CACHE.claude = cb.checked; renderCache(canTeam); }; l.append(cb, ' Claude Code rows (analysis only)'); bar.append(l); }
+    box.append(bar);
+    const pct = (x) => (100 * (x || 0)).toFixed(1) + ' %', n = (x) => Math.round(x || 0).toLocaleString();
+    const kw = (k) => (k.net >= 0 ? '+' : '') + n(k.net) + (k.pings ? ' (' + k.pings + ' pings)' : '');
+    const a = d.all || {};
+    box.append(mk('div', 'status', (a.turns ? `${n(a.turns)} requests in ${n(a.sessions)} sessions: ${pct(a.hit_ratio)} read from the cache, ${pct(a.write_share)} written to it, output ${pct(a.output_share)} of the cost; ${n(a.cost_per_turn)} per request (without a cache: ${n(a.turns ? a.uncached / a.turns : 0)}); ${n(a.expiries)} expiries.` : 'No requests in these days yet.') + (d.team ? ' (the whole team)' : '') + (CACHE.claude ? ' (Claude Code rows included: analysis only)' : '')));
+    if (!CACHE.claude) box.append(mk('div', 'status', 'Jcode PGM / OpenRouter only: a Claude Code run (the Claude subscription) is not recorded in the cache ledger, and no keep-warm ever pings it.'));
+    if (a.turns) {
+      const t = mk('table', 'apiTable'), head = mk('tr');
+      for (const h of [d.by, 'requests', 'from cache', 'written', 'per request', 'pauses <1m / 1-5 / 5-15 / 15-60 / >1h', 'expiries', 'keep-warm always', 'keep-warm rule']) head.append(mk('th', '', h));
+      t.append(head);
+      for (const g of d.groups || []) {
+        const s = g.stats, tr = mk('tr');
+        for (const v of [g.key, n(s.turns), pct(s.hit_ratio), pct(s.write_share), n(s.cost_per_turn), (s.gaps || []).join(' / '), n(s.expiries), kw(s.keep_warm_always), kw(s.keep_warm_rule)]) tr.append(mk('td', '', v));
+        t.append(tr);
+      }
+      box.append(t);
+    }
+    renderClient(box, d.client, d.team);
+  }
+  // T-446: Jcode PGM's own record of its turns through the VibeRoller provider (POST /api/cache-ledger/client): the cache
+  // and what its context optimizer saved, per sub-provider and per model. Numbers only; an older hub has no `client`.
+  function clientView(c, team) {
+    const a = c && c.all; if (!a || !a.turns) return null;
+    const pct = (x) => (100 * (x || 0)).toFixed(1) + ' %', n = (x) => Math.round(x || 0).toLocaleString('en-US');
+    const line = `${n(a.turns)} turns${team ? ' (the whole team)' : ''}: ${pct(a.hitRatio)} of the input read from the cache; the context optimizer shaped ${n(a.shapedTools)} tool outputs from ${n(a.shapedOriginal)} to ${n(a.shapedTokens)} tokens (${pct(a.savedShare)} saved, ${n(a.stashed)} stashed and fetchable).`;
+    const tables = [['sub-provider', c.bySub], ['model', c.byModel]].filter(([, rows]) => Array.isArray(rows) && rows.length).map(([title, rows]) => ({
+      head: [title, 'turns', 'from cache', 'input', 'output', 'tool output saved'],
+      rows: rows.map((g) => { const s = g.stats || {}; return [g.key, n(s.turns), pct(s.hitRatio), n((s.input || 0) + (s.cacheRead || 0) + (s.cacheWrite || 0)), n(s.output), s.shapedOriginal ? `${n(s.savedTokens)} (${pct(s.savedShare)})` : '–']; }),
+    }));
+    return { title: 'Jcode PGM through VibeRoller', line, tables };
+  }
+  function renderClient(box, c, team) {
+    const v = clientView(c, team); if (!v) return;
+    box.append(mk('h4', '', v.title), mk('div', 'status', v.line));
+    for (const tb of v.tables) {
+      const t = mk('table', 'apiTable'), head = mk('tr');
+      for (const h of tb.head) head.append(mk('th', '', h));
+      t.append(head);
+      for (const r of tb.rows) { const tr = mk('tr'); for (const x of r) tr.append(mk('td', '', x)); t.append(tr); }
+      box.append(t);
+    }
   }
   async function loadGlobal(manage) {
     let d; try { d = await json('/api/admin/ai'); } catch (e) { d = { error: e.message }; }
@@ -90,9 +148,11 @@ const AIADMIN = (() => {
   }
   /** The keys the person sees, each its status (GET /api/openrouter/keys) with its provider record (entries) beside it. */
   async function loadKeys() {
-    const [k, p] = await Promise.all([json('/api/openrouter/keys'), json('/api/providers')]);
+    // T-460: who each key of yours is shared with, and the keys shared with you (an older hub has no /shares: null, nothing shown)
+    const [k, p, sh] = await Promise.all([json('/api/openrouter/keys'), json('/api/providers'), json('/api/openrouter/shares').catch(() => null)]);
     const provs = (p.providers || []).filter((x) => x.kind === 'openrouter');
-    return { manage: !!k.manage, keys: (k.keys || []).map((st) => ({ st, prov: provs.find((x) => x.id === st.id) || { id: st.id, label: st.label, pairs: [] } })) };
+    const out = (sh && sh.out) || [];
+    return { manage: !!k.manage, shares: sh, keys: (k.keys || []).map((st) => ({ st, prov: provs.find((x) => x.id === st.id) || { id: st.id, label: st.label, pairs: [] }, share: sh ? out.find((x) => x.id === st.id) || { id: st.id, users: [] } : null })) };
   }
   async function renderTeamOr() {
     const box = $id('agOrBox'); if (!box) return;
@@ -114,7 +174,76 @@ const AIADMIN = (() => {
     for (const x of mine) f.append(keyCard(x, again));
     f.append(addKeyForm(false, again));
     box.append(f);
+    const given = (d.shares && d.shares.in) || [];
+    if (given.length) { const g = mk('div', 'orMyKeys'); g.append(mk('h4', '', 'Shared with you')); for (const k of given) g.append(sharedCard(k)); box.append(g); }
     return true;
+  }
+  // ── T-460: sharing a key with chosen people. The key's owner picks who, which of its models and their own caps (5 h, 7 d,
+  // month; empty = no cap) on top of the key's limits; they see it read-only under "Shared with you", never the key. ──
+  const CAP_WORDS = [['fiveHourUsd', 'fiveHour', 'per 5 hours'], ['weekUsd', 'week', 'per 7 days'], ['monthUsd', 'month', 'a month']];
+  /** A share's caps in words: "$1.00 per 5 hours, $5.00 a month" (or "no caps of their own"). */
+  function capsLine(caps) {
+    const c = caps || {}; const w = CAP_WORDS.filter(([k]) => c[k] != null).map(([k, , t]) => money(c[k]) + ' ' + t);
+    return w.length ? w.join(', ') : 'no caps of their own';
+  }
+  /** Spend against each cap: "spent $0.30 in 5 hours, $1.20 this month (cap reached)". */
+  function spendLine(windows) {
+    const w = windows || {}; const names = { fiveHour: 'the last 5 hours', week: 'the last 7 days', month: 'this month' };
+    const parts = ['fiveHour', 'week', 'month'].filter((k) => w[k] && (w[k].capUsd != null || k === 'month')).map((k) => money(w[k].spentUsd) + ' ' + (k === 'month' ? 'this month' : 'in ' + names[k]) + (w[k].over ? ' (cap reached' + (w[k].freesAt ? ', frees up ' + (k === 'month' ? 'on ' : 'at ') + w[k].freesAt : '') + ')' : ''));
+    return 'spent ' + parts.join(', ');
+  }
+  /** One person a key is shared with, in words, as its owner sees it. */
+  function shareWords(p) {
+    const what = p.pairs == null ? 'every model on the key' : (p.entries || []).join(', ');
+    return (p.name || p.user) + (p.inTeam === false ? ' (outside the team)' : '') + ': ' + what + ' · ' + capsLine(p.caps) + ' · ' + spendLine(p.windows);
+  }
+  /** The key's "Shared with" part (its owner only): the people, Remove, and "Share with…" (who, models, caps). */
+  function sharesBox(st, prov, share, again) {
+    const f = mk('div', 'orShares'); f.append(mk('h4', '', 'Shared with'));
+    f.append(mk('p', 'setHint', 'People you let use this key, a teammate or someone outside the team: only the models you tick, within their own caps on top of the key\'s limits. You pay OpenRouter; they never see the key and cannot change it.'));
+    const note = mk('span', 'status');
+    const send = (path, body, said) => json(path, { method: 'POST', body: JSON.stringify({ id: st.id, ...body }) }).then(() => { note.textContent = said; again(); }).catch((e) => { note.textContent = e.message; });
+    const people = share.users || [];
+    if (!people.length) f.append(mk('div', 'status', 'Nobody yet.'));
+    for (const p of people) {
+      const row = mk('div', 'row orShare'); row.append(mk('span', '', shareWords(p)));
+      row.append(confirmButton('Remove', () => send('/api/openrouter/unshare', { user: p.user }, (p.name || p.user) + ' cannot use this key any more.')));
+      f.append(row);
+    }
+    const det = mk('details', 'orAdd'); det.append(mk('summary', '', 'Share with…'));
+    const who = mk('input'); who.placeholder = 'Their username'; who.maxLength = 40; who.setAttribute('aria-label', 'Who to share the key with');
+    const dl = mk('datalist'); dl.id = 'orShareWho-' + String(st.id).replace(/[^A-Za-z0-9_-]/g, '_');
+    const known = (typeof roomMembers !== 'undefined' ? roomMembers : []).filter((m) => !m.agent && m.username !== me.username).map((m) => m.username);
+    for (const u of known) { const o = mk('option'); o.value = u; o.label = typeof nickOf === 'function' ? nickOf(u) : u; dl.append(o); }
+    who.setAttribute('list', dl.id);
+    const picks = mk('div', 'orSharePicks'); const boxes = [];
+    for (const e of prov.pairs || []) { const l = mk('label', 'chk'), cb = mk('input'); cb.type = 'checkbox'; cb.checked = true; cb.value = e.id; boxes.push(cb); l.append(cb, ' ' + (e.label || e.id)); picks.append(l); }
+    if (!boxes.length) picks.append(mk('div', 'status', 'The key has no models yet: add some below first.'));
+    const lims = mk('div', 'orLimits'); const inp = (label) => { const l = mk('label', 'orLim'), i = mk('input'); i.type = 'number'; i.min = '0'; i.step = '0.5'; i.placeholder = 'no cap'; i.setAttribute('aria-label', label); l.append(mk('span', '', label), i); lims.append(l); return i; };
+    const a = inp('Their cap per 5 hours ($)'), b = inp('Per 7 days ($)'), c = inp('Per month ($)');
+    const val = (i) => (i.value.trim() === '' ? null : Number(i.value));
+    const go = mk('button', '', 'Share'); go.type = 'button';
+    go.onclick = () => {
+      const user = who.value.trim().toLowerCase(); if (!user) { note.textContent = 'Name who to share it with first.'; return; }
+      const ticked = boxes.filter((x) => x.checked).map((x) => x.value);
+      if (boxes.length && !ticked.length) { note.textContent = 'Tick at least one model.'; return; }
+      send('/api/openrouter/share', { user, pairs: ticked.length === boxes.length ? null : ticked, limits: { fiveHourUsd: val(a), weekUsd: val(b), monthUsd: val(c) } }, 'Shared with ' + user + '.');
+    };
+    const r = mk('div', 'row'); r.append(go);
+    det.append(who, dl, mk('p', 'setHint', 'Which models (all ticked = every model, also ones you add later):'), picks, mk('p', 'setHint', 'Their own caps (optional; sharing again with the same person changes theirs):'), lims, r);
+    f.append(det, note);
+    return f;
+  }
+  /** A key shared with you (read-only): whose, which models (with their providers), your caps and what you spent. */
+  function sharedCard(k) {
+    const card = mk('div', 'orKey');
+    card.append(mk('div', '', (k.label || k.id) + ' · shared with you by ' + (k.ownerName || k.owner || 'its owner')));
+    const ul = mk('ul', 'orShared');
+    for (const e of k.entries || []) ul.append(mk('li', '', entryLine(e) + ' (pick it as ' + e.id + ')'));
+    card.append(ul);
+    card.append(mk('div', 'status', 'Your caps: ' + capsLine(k.caps) + ' · ' + spendLine(k.windows) + '. To change them, ask ' + (k.ownerName || k.owner || 'its owner') + '.'));
+    if (k.keyOver) card.append(mk('div', 'status', k.keyOver));
+    return card;
   }
   /** One key: its name, who added it, what is left, its limits, its management key, its models (only who added it changes them). */
   function keyCard(x, again) {
@@ -135,6 +264,7 @@ const AIADMIN = (() => {
     card.append(head, statusCard(st));
     if (edit) card.append(limitsForm(st, again), mgmtForm(st, again));
     card.append(modelsBox(prov, again, edit, adder));
+    if (edit && x.share) card.append(sharesBox(st, prov, x.share, again)); // T-460
     card.append(note);
     return card;
   }
@@ -206,24 +336,46 @@ const AIADMIN = (() => {
   // its name. It is saved as the hub's entry (id = the model's id, its providers the steps of one chain), so the hub, the API
   // and the Jcode PGM Server route it as before. An older entry made of several models is still shown, and may be removed.
   const stepsOf = (e) => (Array.isArray(e.steps) && e.steps.length ? e.steps : [{ model: e.model, provider: (e.providers || [])[0] || '', label: '' }]);
+  // T-390: vr-auto-cheap, the hub's own choice: the model's cheapest green (no retention, no training) provider, checked every ~15 min
+  const AUTO_CHEAP = 'vr-auto-cheap';
+  const AUTO_WORDS = 'VR auto-cheap: the green provider (no retention, no training) where a turn of this model\'s own workload costs least, cache reads included; only healthy ones, checked every 15 minutes; within 5% of the cheapest, the fastest';
   /** An entry as the key's models show it: its model, its providers in order (empty = any), whether it is an older chain. */
   function entryView(e) {
     const steps = stepsOf(e).map((s) => ({ model: s.model || e.model, provider: s.provider || '', label: s.label || '' }));
-    const older = steps.some((s) => s.model !== steps[0].model);
-    const any = !older && steps.every((s) => !s.provider);
-    return { id: e.id, name: e.label || e.id, model: steps[0].model, providers: any ? [] : steps.filter((s) => s.provider).map((s) => ({ route: s.provider, label: s.label })), any, older, steps };
+    const auto = e.route === AUTO_CHEAP;
+    const older = !auto && steps.some((s) => s.model !== steps[0].model);
+    const any = !auto && !older && steps.every((s) => !s.provider);
+    return { id: e.id, name: e.label || e.id, model: auto ? e.model : steps[0].model, providers: any || auto ? [] : steps.filter((s) => s.provider).map((s) => ({ route: s.provider, label: s.label })), any, older, auto, steps };
   }
-  /** What the key saves for a model and the providers ticked for it, in their order (none: any provider). */
+  /** What the key saves for a model and the providers ticked for it, in their order (none: any provider; AUTO_CHEAP: vr-auto-cheap). */
   function entryFor(model, name, picks) {
-    const ps = (picks || []).filter((x) => x && x.route);
     const label = (name || '').trim() || model;
+    if (picks === AUTO_CHEAP) return { id: model, label, model, route: AUTO_CHEAP, providers: [], allowFallbacks: false };
+    const ps = (picks || []).filter((x) => x && x.route);
     return ps.length ? { id: model, label, model, steps: ps.map((x) => ({ model, provider: x.route, label: x.label || '' })) } : { id: model, label, model, providers: [], allowFallbacks: true };
   }
   /** One allowed model in words: "DeepSeek V4 Flash: Relace, then DeepInfra (fp8)" or "…: any provider (OpenRouter chooses)". */
   function entryLine(e) {
     const v = entryView(e);
+    if (v.auto) return v.name + ': ' + AUTO_WORDS;
     if (v.older) return v.name + ' (an older chain): ' + v.steps.map((s) => s.label || s.model + (s.provider ? ' via ' + s.provider : '')).join(', then ');
     return v.name + ': ' + (v.any ? 'any provider (OpenRouter chooses)' : v.providers.map((x) => x.label || x.route).join(', then '));
+  }
+  /** vr-auto-cheap's choice in words (T-449: priced by a turn of the model's own workload): "Now Tenstorrent (tenstorrent/fp8):
+   *  $0.00075 a turn ($0.0037/M blended for this workload: 200k in, 98% cached, 270 out), 50% off, 80 tok/s; then Pearl, DeepInfra
+   *  (3 green, 1 left out, 1 backing off, as of 2 min ago)." An older hub (no turnUsd): its blended price as before. */
+  function cheapLine(d) {
+    const c = d.chosen; if (!c) return 'No green provider for this model right now: nothing is sent.';
+    const sh = (d.rule || {}).shape, k = (n) => (n >= 1000 ? Math.round(n / 1000) + 'k' : String(Math.round(n || 0)));
+    const usd = (n) => '$' + (n >= 0.01 ? n.toFixed(4) : n.toPrecision(2));
+    const bits = c.turnUsd != null && sh ? [usd(c.turnUsd) + ' a turn (' + perM(c.blendedPerM) + '/M blended for this workload: ' + k(sh.input) + ' in, ' + Math.round(sh.hit * 100) + '% cached, ' + k(sh.output) + ' out)'] : [perM(c.blendedPerM) + '/M blended'];
+    if (c.discount) bits.push(Math.round(c.discount * 100) + '% off');
+    if (c.tpsP50) bits.push(Math.round(c.tpsP50) + ' tok/s');
+    const rest = (d.picks || []).slice(1).map((p) => p.provider || p.route);
+    const age = d.ageSec >= 60 ? Math.round(d.ageSec / 60) + ' min ago' : 'just now';
+    const out = (d.leftOut || []).length, cool = (d.cooling || []).length;
+    const counts = [(d.picks || []).length + ' green'].concat(out ? [out + ' left out'] : [], cool ? [cool + ' backing off'] : []);
+    return 'Now ' + (c.provider || c.route) + ' (' + c.route + '): ' + bits.join(', ') + (rest.length ? '; then ' + rest.join(', ') : '') + ' (' + counts.join(', ') + ', as of ' + age + ').';
   }
   function modelsBox(prov, again, edit, adder) {
     const f = mk('div', 'orEntries'); f.append(mk('h4', '', 'Models on this key'));
@@ -242,7 +394,12 @@ const AIADMIN = (() => {
       const rn = mk('button', 'ghost', 'Rename'); rn.type = 'button'; rn.onclick = () => { const n = name.value.trim(); if (!n) return; const list = entries.slice(); list[ei] = { ...e, label: n }; save(list, 'Renamed.'); };
       head.append(name, rn, confirmButton('Remove model', () => save(entries.filter((_, i) => i !== ei), 'Removed.')), mk('small', 'status', v.model));
       card.append(head);
-      if (v.older || v.any) card.append(mk('div', 'status', v.older ? entryLine(e) : 'Any provider (OpenRouter chooses).'));
+      if (v.auto) {
+        card.append(mk('div', 'status', AUTO_WORDS + '.'));
+        const now = mk('div', 'status'), look = mk('button', 'ghost', 'Show its choice now'); look.type = 'button';
+        look.onclick = async () => { now.textContent = 'Asking…'; try { now.textContent = cheapLine(await json('/api/openrouter/catalog/cheap?model=' + encodeURIComponent(v.model))); } catch (er) { now.textContent = er.message; } };
+        card.append(look, now);
+      } else if (v.older || v.any) card.append(mk('div', 'status', v.older ? entryLine(e) : 'Any provider (OpenRouter chooses).'));
       else {
         const ol = mk('ol', 'orSteps');
         v.providers.forEach((pv, pi) => {
@@ -353,10 +510,13 @@ const AIADMIN = (() => {
       const name = mk('input'); name.placeholder = 'Its name in the dropdown'; name.value = m.name; name.maxLength = 60; name.setAttribute('aria-label', 'The model\'s name in the dropdown');
       const allow = mk('button', '', ''); allow.type = 'button';
       const anyB = mk('button', 'ghost', 'Allow any provider'); anyB.type = 'button'; anyB.title = 'OpenRouter chooses among all of this model\'s providers';
+      const greens = (d.endpoints || []).filter((e) => e.data === 'zdr').length;
+      const autoB = mk('button', 'ghost', 'VR auto-cheap (green only)'); autoB.type = 'button'; autoB.title = AUTO_WORDS + '. ' + greens + ' of its providers are green now.'; autoB.disabled = !greens;
       const finish = (ps) => { done(d.model.id || m.id, name.value.trim() || m.name, ps); p.remove(); };
       allow.onclick = () => { if (picks.length) finish(picks); };
       anyB.onclick = () => finish([]);
-      const acts = mk('div', 'row'); acts.append(name, allow, anyB); prov.append(acts);
+      autoB.onclick = () => finish(AUTO_CHEAP);
+      const acts = mk('div', 'row'); acts.append(name, allow, anyB, autoB); prov.append(acts);
       const COLS = 12;
       const paint = () => {
         allow.textContent = picks.length ? 'Allow the ' + picks.length + ' ticked provider' + (picks.length === 1 ? '' : 's') : 'Tick providers to allow'; allow.disabled = !picks.length;
@@ -453,5 +613,5 @@ const AIADMIN = (() => {
     }
     box.append(t, note);
   }
-  return { open, myKeys, endpointFacts, modelLine, entryView, entryFor, entryLine, searchQuery };
+  return { open, myKeys, endpointFacts, modelLine, clientView, entryView, entryFor, entryLine, searchQuery, cheapLine, AUTO_CHEAP, capsLine, spendLine, shareWords };
 })();

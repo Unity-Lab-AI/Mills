@@ -1,0 +1,6 @@
+{
+  "about": "resize: below the kind's minimum size is refused",
+  "doc": { "items": { "c1": { "kind": "card", "x": 10, "y": 10, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "resize", "id": "c1", "w": 10 }],
+  "expect": { "error": "too small: at least 80 x 40", "index": 0 }
+}

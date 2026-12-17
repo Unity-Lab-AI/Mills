@@ -52,6 +52,7 @@ pub fn start(hub: &Arc<Hub>) {
     let kinds: Vec<Arc<dyn Kind>> = vec![
         Arc::new(Tasks(w.clone())), Arc::new(Activity(w.clone(), Mutex::default())), Arc::new(Boards(w.clone())), Arc::new(Notes(w.clone())),
         Arc::new(Messages(w.clone())), Arc::new(Keys(w.clone())), Arc::new(Seen(w.clone())), Arc::new(Accounts(w.clone())), Arc::new(Avatars(w.clone())), Arc::new(Archive(w.clone())), Arc::new(Locks(w.clone())), Arc::new(Site(w.clone())),
+        Arc::new(RulesKind(w.clone())),
     ];
     let engine = Arc::new(Engine::open(&hub.root.join("sync"), &name, kinds, tag));
     println!("{tag} on: this hub is \"{name}\" ({}), its peer {peer}", engine.id());
@@ -327,6 +328,21 @@ impl Kind for Site {
         if ok { Ok(()) } else { Err("site roles are { roles: [custom roles] }; site settings { motd, defaultTheme, newAccountRole }".into()) }
     }
     fn put(&self, id: &str, v: &Value) -> Result<Value, String> { let h = self.0.upgrade().ok_or("the hub is stopping")?; let f = Self::file(&h, id).ok_or("not a site record")?; pgm_core_internal::json::write_json(&f, v); Ok(v.clone()) }
+}
+
+// ---------- rules and knowledge (T-396) ----------
+/// "rule:<id>" (a rule with its history, a tombstone keeps it) and "proposal:<id>", one record each, the newer revision
+/// wins; the loser is kept aside (lost.jsonl). An older hub holds the kind and passes it on.
+struct RulesKind(Weak<Hub>);
+impl Kind for RulesKind {
+    fn name(&self) -> &str { "rules" }
+    fn version(&self) -> Option<u64> { self.0.upgrade().map(|h| h.mods.rules.version()) }
+    fn snapshot(&self) -> Vec<(String, Value)> { self.0.upgrade().map(|h| h.mods.rules.sync_snapshot()).unwrap_or_default() }
+    fn get(&self, id: &str) -> Option<Value> { self.0.upgrade()?.mods.rules.sync_get(id) }
+    fn check(&self, id: &str, v: &Value) -> Result<(), String> { super::rules::Rules::sync_check(id, v) }
+    fn stamp(&self, _id: &str, v: &Value) -> Option<(i64, i64)> { Some(super::rules::Rules::sync_stamp(v)) }
+    fn put(&self, id: &str, v: &Value) -> Result<Value, String> { let h = self.0.upgrade().ok_or("the hub is stopping")?; h.mods.rules.sync_put(id, v)?; Ok(v.clone()) }
+    fn keep_loser(&self, id: &str, c: &Conflict) { keep_aside(&self.0, "rules", id, c); }
 }
 
 // ---------- accounts ----------

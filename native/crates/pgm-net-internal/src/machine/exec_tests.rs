@@ -182,6 +182,21 @@ async fn own_children_can_be_killed_and_unrelated_processes_cannot() {
     let _ = other.wait();
 }
 
+/// T-413: on a busy machine (more processes than the list holds) the list keeps what a tool started and the newest
+/// others, and says how many there were; never an arbitrary 1000 of them
+#[test]
+fn a_long_process_list_keeps_own_children_and_the_newest_and_says_it_was_cut() {
+    // /proc hands them out in no useful order: newest first here, so the old "take 1000, then sort" loses the oldest own child
+    let all: Vec<(u32, String)> = (1..=1500u32).rev().map(|p| (p, format!("p{p}"))).collect();
+    let own = vec![3u32, 7];
+    let (kept, total) = pick_processes(all, &own, 1000);
+    assert_eq!((kept.len(), total), (1000, 1500));
+    assert!(kept.iter().any(|(p, _, o)| *p == 3 && *o) && kept.iter().any(|(p, _, o)| *p == 7 && *o), "own children are always listed");
+    assert!(kept.iter().any(|(p, ..)| *p == 1500) && kept.iter().any(|(p, ..)| *p == 503), "the newest others fill the rest");
+    assert!(!kept.iter().any(|(p, ..)| *p == 502), "the oldest others are the ones left out");
+    assert!(kept.windows(2).all(|w| w[0].0 < w[1].0), "sorted by pid");
+}
+
 #[tokio::test]
 async fn a_request_goes_through_the_signature_the_kill_switch_and_the_audit_log() {
     let t = setup("sig", FOLDER);
@@ -219,4 +234,12 @@ async fn the_state_folder_is_never_reachable_even_unrestricted() {
         let r = call(&t, tool, a).await;
         assert!(!ok(&r), "{tool}: {r}");
     }
+}
+
+/// VR_MACHINE_ALLOW_ROOT (the suite's linked machines as root) works only in a `test-hooks` build: without the feature (a
+/// release build) root is always refused.
+#[test]
+fn a_release_build_never_lets_the_shell_run_as_root() {
+    assert!(root_refused(true, None) && !root_refused(false, Some("1")) && !root_refused(false, None));
+    assert_eq!(root_refused(true, Some("1")), !cfg!(feature = "test-hooks"));
 }

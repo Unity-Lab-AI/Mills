@@ -166,4 +166,5 @@ match report.status.as_str() {
 
 `cargo test -p pgm-workflow-engine-internal`. `tests/spec.rs` holds the engine's checks R407 to R417 (`r407_...` ...
 `r417_...`) and more (sub-graphs, for-each, preflight, set / emit); `tests/kinds.rs` the built-in kinds' R418 to R423.
-bridge/test/regress.js runs them once and maps the test names to the checks.
+They run in this crate's `cargo test` only (the merge gate and the nightly; bridge/test/regress.js no longer re-runs them,
+5.90).

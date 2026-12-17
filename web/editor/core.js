@@ -9,8 +9,12 @@
 // The document (plain JSON, every unknown field is kept):
 //   { schema: 1, seq: <id counter>, items: { id: Item }, links: { id: Link }, meta: {} }
 //   Item  { id, kind, x, y, w, h, parent: null | <group id>, props: {...} }  (x, y are in the coordinates of its parent)
-//   Link  { id, from: { item, port }, to: { item, port } }                  (an output port to an input port)
+//   Link  { id, from: { item, port }, to: { item, port }, props?: {...} }    (an output port to an input port)
 //   A group is an item of kind "group": its members have `parent` = the group; entering it shows them (view state only).
+//   A kind with `container: true` (a storyboard frame, a thread) is an inline container: its members also have `parent` =
+//   the container and keep coordinates relative to it, but they are drawn inside it on the same canvas (ed.shown, ed.abs).
+//   Items and links may carry `by` (who made the last change), `at` (ms) and `ghost: { by, at }` (a proposal not yet
+//   accepted); an editor made with `by` stamps `by` / `at` on everything a command changes.
 // A command is plain JSON ({ type: 'move', ids: [...], dx, dy }), so a patch from an AI is just a list of them.
 (function (root, factory) {
   const api = factory();
@@ -71,13 +75,21 @@
   }
 
   // ---- the plugin registry: a tool registers its item kinds; the core only knows the built-in "group"
-  // plugin = { id, title, kinds: [Kind], canConnect?(fromPort, toPort, fromItem, toItem) }
-  // Kind   = { id, title, category?, size: [w, h], minSize?, ports: { in: [Port], out: [Port] } | (item, doc) => ports,
+  // plugin = { id, title, kinds: [Kind], canConnect?(fromPort, toPort, fromItem, toItem), linkSchema?: object schema for a
+  //            link's props, linkDefaults?: { props a new link gets }, groupKind?: the kind `group` makes (default "group"),
+  //            linkStyle?(link, fromItem, toItem) -> { dash, color, arrowStart, arrowEnd, width } (a view hint) }
+  // Kind   = { id, title, category?, size: [w, h], minSize?, ports: { in: [Port], out: [Port] } | (item, doc) => ports | 'edge',
   //            schema?: { type: 'object', properties: {...}, required: [...] }, defaults?: { props }, render?: {...hints},
-  //            boundary?: 'in' | 'out' (the kind is a port of the group that holds it), palette?: false, canConnect? }
+  //            boundary?: 'in' | 'out' (the kind is a port of the group that holds it), palette?: false, canConnect?,
+  //            idPrefix?: 'c' (new ids are <prefix><seq>; default the editor's), container?: true (an inline container:
+  //            members are drawn inside it on the same canvas), holds?: ['reply'] (the only kinds it may hold),
+  //            parentKind?: 'thread' (the item must sit in one of those), closed?(item) -> bool (the container's members
+  //            are not drawn as items of their own right now: it is collapsed, or it draws them itself) }
+  //   ports: 'edge' = one in-port "in" and one out-port "out" (type any, many); a view draws such links edge to edge
   // Port   = { name, type?, many?, label? }
   const GROUP_KIND = { id: 'group', title: 'Group', category: 'core', size: [200, 120], minSize: [60, 40], palette: false, ports: { in: [], out: [] },
     schema: { type: 'object', properties: { label: { type: 'string', title: 'Label', maxLength: 80 } } }, defaults: { props: { label: 'Group' } }, render: { shape: 'group' } };
+  const EDGE_PORTS = { in: [{ name: 'in', type: 'any', many: true }], out: [{ name: 'out', type: 'any', many: true }] };
   function createRegistry() {
     const kinds = new Map(), plugins = new Map();
     const reg = {
@@ -101,6 +113,17 @@
         if (f) return f(from, to, fi, ti) !== false;
         const a = from.type || 'any', b = to.type || 'any';
         return a === b || a === 'any' || b === 'any';
+      },
+      // the schema a link's props are checked against, the props a new link gets, the kind `group` makes: the first plugin that says
+      linkSchema: () => { for (const p of plugins.values()) if (p.linkSchema) return p.linkSchema; return null; },
+      linkDefaults: () => { for (const p of plugins.values()) if (p.linkDefaults) return p.linkDefaults; return null; },
+      groupKind: () => { for (const p of plugins.values()) if (p.groupKind && kinds.has(p.groupKind)) return kinds.get(p.groupKind); return kinds.get('group'); },
+      containerNames: () => { const c = [...kinds.values()].filter((k) => k.container).map((k) => k.id); return c.length ? c.join(' or ') : 'group'; },
+      // how a view draws a link: the from item's kind's hint, else its plugin's, else nothing (the view's default)
+      linkStyle(link, fi, ti) {
+        const fk = fi && kinds.get(fi.kind), p = fk && plugins.get(fk.plugin);
+        const f = (fk && fk.linkStyle) || (p && p.linkStyle);
+        return f ? f(link, fi, ti) || null : null;
       },
     };
     reg.register({ id: 'core', title: 'Editor core', kinds: [GROUP_KIND] });
@@ -127,8 +150,11 @@
   function createEditor(opts) {
     opts = opts || {};
     const registry = opts.registry || createRegistry();
-    let doc = normalizeDoc(opts.doc);
-    const ed = { registry, grid: opts.grid === undefined ? 20 : opts.grid, snapDist: opts.snapDist || 6, idPrefix: opts.idPrefix || 'i', linkPrefix: opts.linkPrefix || 'l', rootLabel: opts.rootLabel || 'Top' };
+    // a document as this editor's plugins read it: a link without the plugin's default props gets them (a storyboard link is a flow)
+    const normalize = (d) => { const out = normalizeDoc(d), defs = registry.linkDefaults && registry.linkDefaults(); if (defs) for (const l of Object.values(out.links)) l.props = Object.assign({}, clone(defs), l.props || {}); return out; };
+    let doc = normalize(opts.doc);
+    // by: who edits here ("sponge", "claude:opus"): stamped as `by` / `at` on what a command changes; now() gives the time
+    const ed = { registry, grid: opts.grid === undefined ? 20 : opts.grid, snapDist: opts.snapDist || 6, idPrefix: opts.idPrefix || 'i', linkPrefix: opts.linkPrefix || 'l', rootLabel: opts.rootLabel || 'Top', by: opts.by || null, now: opts.now || (() => Date.now()) };
     const undoStack = [], redoStack = [];
     let selection = [], path = [], openKey = null, dragN = 0;
     const handlers = {};
@@ -141,12 +167,24 @@
     ed.meta = (key) => clone(doc.meta[key]);
     ed.setMeta = (key, value) => { if (canon(doc.meta[key]) === canon(value)) return false; doc.meta[key] = clone(value); emit('change', { kind: 'meta', key }); return true; };
     ed.item = (id) => doc.items[id] || null;
+    ed.link = (id) => doc.links[id] || null;
     ed.kindOf = (it) => registry.kind(it.kind);
     ed.level = () => (path.length ? path[path.length - 1] : null);
     ed.itemsAt = (parent) => Object.values(doc.items).filter((i) => (i.parent || null) === (parent === undefined ? ed.level() : parent));
     ed.children = (id) => Object.values(doc.items).filter((i) => i.parent === id);
     ed.descendants = (id) => { const out = []; const walk = (p) => { for (const c of ed.children(p)) { out.push(c.id); walk(c.id); } }; walk(id); return out; };
-    const expand = (ids) => { const s = new Set(); for (const id of ids) if (doc.items[id]) { s.add(id); for (const d of ed.descendants(id)) s.add(d); } return s; };
+    // containers: a group (a sub-graph you enter) or an inline container (a kind with `container: true`, drawn with its members)
+    const isInline = (it) => { const k = registry.kind(it.kind); return !!(k && k.container); };
+    const isContainer = (it) => it.kind === 'group' || isInline(it);
+    const isClosed = (it) => { const k = registry.kind(it.kind); return !!(k && typeof k.closed === 'function' && k.closed(it)); };
+    ed.isContainer = isContainer; ed.isInline = isInline; ed.isClosed = isClosed;
+    // the level an item is seen at: up through inline containers to the nearest group (or the top, null)
+    ed.levelOf = (it) => { let p = it.parent || null; while (p && doc.items[p] && isInline(doc.items[p])) p = doc.items[p].parent || null; return p; };
+    // an item's absolute position within its level (its own, plus every inline container it sits in)
+    ed.abs = (it) => { let x = it.x, y = it.y, p = it.parent ? doc.items[it.parent] : null; while (p && isInline(p)) { x += p.x; y += p.y; p = p.parent ? doc.items[p.parent] : null; } return { x, y }; };
+    // the items drawn at a level: its own, and inside every open inline container its members (the container first)
+    ed.shown = (parent) => { parent = parent === undefined ? ed.level() : parent; const out = []; const walk = (p) => { for (const it of ed.itemsAt(p)) { out.push(it); if (isInline(it) && !isClosed(it)) walk(it.id); } }; walk(parent); return out; };
+    const expand = (ids) => { const s = new Set(); for (const id of ids) if (doc.items[id]) { s.add(id); for (const d of ed.descendants(id)) s.add(d); } return s; }; // ids with their descendants
     // drop ids whose ancestor is also listed (they travel with it)
     const topOnly = (ids) => { const set = new Set(ids); return ids.filter((id) => { let p = doc.items[id] && doc.items[id].parent; while (p) { if (set.has(p)) return false; p = doc.items[p] && doc.items[p].parent; } return true; }); };
 
@@ -154,7 +192,7 @@
     ed.portsOf = (it) => {
       const k = registry.kind(it.kind);
       if (!k) return { in: [], out: [] };
-      let p = typeof k.ports === 'function' ? k.ports(it, doc) : k.ports || {};
+      let p = k.ports === 'edge' ? EDGE_PORTS : typeof k.ports === 'function' ? k.ports(it, doc) : k.ports || {};
       p = { in: (p.in || []).slice(), out: (p.out || []).slice() };
       if (it.kind === 'group') for (const c of ed.children(it.id)) { const ck = registry.kind(c.kind); if (ck && ck.boundary && c.props && c.props.name) (ck.boundary === 'in' ? p.in : p.out).push({ name: c.props.name, type: c.props.type || 'any' }); }
       return p;
@@ -163,28 +201,30 @@
     // the height an item is drawn at: its own, or more when its ports would not fit (a kind with many ports, or ports that depend on its settings)
     ed.effH = (it) => { const p = ed.portsOf(it); return Math.max(it.h, 22 * (Math.max(p.in.length, p.out.length) + 1)); };
     ed.portPos = (it, dir, name) => { const l = ed.portsOf(it)[dir]; const i = l.findIndex((p) => p.name === name); if (i < 0) return null; return { x: dir === 'in' ? it.x : it.x + it.w, y: it.y + ((i + 1) * ed.effH(it)) / (l.length + 1) }; };
-    ed.portAt = (x, y, radius, dir) => { // nearest port within radius among the current level's items
+    ed.portAt = (x, y, radius, dir) => { // nearest port within radius among the items drawn at the current level
       let best = null;
-      for (const it of ed.itemsAt()) for (const d of dir ? [dir] : ['in', 'out']) for (const p of ed.portsOf(it)[d]) { const pp = ed.portPos(it, d, p.name), dist = Math.hypot(pp.x - x, pp.y - y); if (dist <= radius && (!best || dist < best.dist)) best = { item: it.id, port: p.name, dir: d, dist, x: pp.x, y: pp.y }; }
+      for (const it of ed.shown()) { const a = ed.abs(it), ox = a.x - it.x, oy = a.y - it.y; for (const d of dir ? [dir] : ['in', 'out']) for (const p of ed.portsOf(it)[d]) { const pp = ed.portPos(it, d, p.name), dist = Math.hypot(pp.x + ox - x, pp.y + oy - y); if (dist <= radius && (!best || dist < best.dist)) best = { item: it.id, port: p.name, dir: d, dist, x: pp.x + ox, y: pp.y + oy }; } }
       return best;
     };
-    const isFrame = (it) => { const k = registry.kind(it.kind); return it.kind === 'group' || !!(k && k.render && k.render.shape === 'frame'); };
-    // the topmost item at a point; a frame (group, section) only when nothing else is there, so what sits inside a frame stays reachable
+    const isFrame = (it) => { const k = registry.kind(it.kind); return it.kind === 'group' || isInline(it) || !!(k && k.render && k.render.shape === 'frame'); };
+    // the topmost item at a point (inline containers' members included, at their absolute place); a frame (group, section,
+    // container) only when nothing else is there, so what sits inside a frame stays reachable
     ed.hitTest = (x, y, parent) => {
-      const l = ed.itemsAt(parent); let frame = null;
-      for (let i = l.length - 1; i >= 0; i--) { const r = rectOf(l[i]); r.h = ed.effH(l[i]); if (!hit(r, x, y)) continue; if (isFrame(l[i])) frame = frame || l[i].id; else return l[i].id; }
+      const l = ed.shown(parent); let frame = null;
+      for (let i = l.length - 1; i >= 0; i--) { const a = ed.abs(l[i]), r = { x: a.x, y: a.y, w: l[i].w, h: ed.effH(l[i]) }; if (!hit(r, x, y)) continue; if (isFrame(l[i])) frame = frame || l[i].id; else return l[i].id; }
       return frame;
     };
     ed.boxSelect = (rect, o) => { // rect {x,y,w,h} (any corner order); mode 'contain' (default) or 'touch'
       o = o || {}; const r = { x: Math.min(rect.x, rect.x + rect.w), y: Math.min(rect.y, rect.y + rect.h), w: Math.abs(rect.w), h: Math.abs(rect.h) };
-      return ed.itemsAt(o.parent).filter((i) => (o.mode === 'touch'
+      return ed.shown(o.parent).map((i) => Object.assign({ id: i.id, w: i.w, h: i.h }, ed.abs(i))).filter((i) => (o.mode === 'touch'
         ? i.x <= r.x + r.w && i.x + i.w >= r.x && i.y <= r.y + r.h && i.y + i.h >= r.y
         : i.x >= r.x && i.y >= r.y && i.x + i.w <= r.x + r.w && i.y + i.h <= r.y + r.h)).map((i) => i.id);
     };
-    // the links to draw at a level: an end inside a closed group is drawn at the group's box; links inside one group are hidden
+    // the links to draw at a level: an end inside a closed group is drawn at the group's box; links inside one group are
+    // hidden; an end inside an inline container is drawn at the item itself (it is on this canvas)
     ed.linksAt = (parent) => {
       parent = parent === undefined ? ed.level() : parent; const out = [];
-      const up = (id) => { let it = doc.items[id], inside = false; while (it && (it.parent || null) !== parent) { it = it.parent ? doc.items[it.parent] : null; inside = true; } return it ? { item: it.id, inside } : null; };
+      const up = (id) => { let it = doc.items[id], inside = false; while (it && ed.levelOf(it) !== parent) { it = it.parent ? doc.items[it.parent] : null; inside = true; } return it ? { item: it.id, inside } : null; };
       for (const l of Object.values(doc.links)) { const a = up(l.from.item), b = up(l.to.item); if (a && b && !(a.item === b.item)) out.push({ link: l, from: { item: a.item, port: l.from.port, inside: a.inside }, to: { item: b.item, port: l.to.port, inside: b.inside } }); }
       return out;
     };
@@ -202,7 +242,7 @@
     ed.clearSelection = () => ed.select([]);
     const pruneState = () => {
       selection = selection.filter((id) => doc.items[id]);
-      let ok = 0; while (ok < path.length && doc.items[path[ok]] && doc.items[path[ok]].kind === 'group' && (doc.items[path[ok]].parent || null) === (ok ? path[ok - 1] : null)) ok++;
+      let ok = 0; while (ok < path.length && doc.items[path[ok]] && isContainer(doc.items[path[ok]]) && (doc.items[path[ok]].parent || null) === (ok ? path[ok - 1] : null)) ok++;
       if (ok < path.length) { path = path.slice(0, ok); emit('view', ed.viewState()); }
     };
 
@@ -210,10 +250,10 @@
     const pan = { x: 0, y: 0 }; let zoom = 1;
     ed.viewState = () => ({ path: path.slice(), pan: { x: pan.x, y: pan.y }, zoom });
     ed.setView = (v) => { if (v.pan) { pan.x = v.pan.x; pan.y = v.pan.y; } if (v.zoom) zoom = Math.min(8, Math.max(0.1, v.zoom)); emit('view', ed.viewState()); };
-    ed.enter = (id) => { const it = doc.items[id]; if (!it || it.kind !== 'group' || (it.parent || null) !== ed.level()) return false; path.push(id); selection = []; emit('view', ed.viewState()); emit('select', []); return true; };
+    ed.enter = (id) => { const it = doc.items[id]; if (!it || !isContainer(it) || (it.parent || null) !== ed.level()) return false; path.push(id); selection = []; emit('view', ed.viewState()); emit('select', []); return true; };
     ed.leave = () => { if (!path.length) return false; const was = path.pop(); selection = [was]; emit('view', ed.viewState()); emit('select', selection.slice()); return true; };
     ed.goto = (depth) => { if (depth < 0 || depth > path.length) return false; path = path.slice(0, depth); selection = []; emit('view', ed.viewState()); emit('select', []); return true; };
-    ed.breadcrumb = () => [{ id: null, label: ed.rootLabel, depth: 0 }].concat(path.map((id, i) => ({ id, label: (doc.items[id].props && doc.items[id].props.label) || id, depth: i + 1 })));
+    ed.breadcrumb = () => [{ id: null, label: ed.rootLabel, depth: 0 }].concat(path.map((id, i) => ({ id, label: (doc.items[id].props && (doc.items[id].props.label || doc.items[id].props.title)) || id, depth: i + 1 })));
 
     // ---- transactions: every write goes through one, which remembers each touched item / link as it was
     const newTx = () => ({ items: new Map(), links: new Map(), seq: doc.seq });
@@ -224,6 +264,7 @@
     const putLink = (tx, l) => { touchL(tx, l.id); doc.links[l.id] = l; };
     const dropLink = (tx, id) => { touchL(tx, id); delete doc.links[id]; };
     const patchItem = (tx, id, f) => { touchI(tx, id); f(doc.items[id]); };
+    const patchLink = (tx, id, f) => { touchL(tx, id); f(doc.links[id]); };
     const rollback = (tx) => { for (const [id, b] of tx.items) { if (b === undefined) delete doc.items[id]; else doc.items[id] = clone(b); } for (const [id, b] of tx.links) { if (b === undefined) delete doc.links[id]; else doc.links[id] = clone(b); } doc.seq = tx.seq; };
     const finish = (tx) => { // the entry (before / after per touched thing), or null when nothing really changed
       const e = { items: {}, links: {}, seq: [tx.seq, doc.seq] }; let n = 0;
@@ -232,8 +273,26 @@
       return n ? e : null;
     };
     const nextId = (prefix) => { let id; do { doc.seq++; id = prefix + doc.seq; } while (doc.items[id] || doc.links[id]); return id; };
+    const idFor = (kind) => { const k = registry.kind(kind); return nextId((k && k.idPrefix) || ed.idPrefix); };
+    // may `kind` sit in `parent` (null = the top level)? the container's `holds`, the kind's `parentKind`
+    const checkPlace = (kind, parent) => {
+      const k = registry.kind(kind) || {};
+      if (parent) { const p = doc.items[parent]; if (!p) fail('no such item: ' + parent); if (!isContainer(p)) fail('parent is not a ' + registry.containerNames() + ': ' + parent); const pk = registry.kind(p.kind); if (pk && Array.isArray(pk.holds) && !pk.holds.includes(kind)) fail('a ' + p.kind + ' holds only ' + pk.holds.join(', ')); }
+      if (k.parentKind && !(parent && doc.items[parent] && doc.items[parent].kind === k.parentKind)) fail('a ' + kind + ' belongs in a ' + k.parentKind);
+    };
     const num = (v, what) => { if (typeof v !== 'number' || !isFinite(v)) fail(what + ' must be a number'); return v; };
     const needItems = (ids) => { if (!Array.isArray(ids) || !ids.length) fail('no items given'); for (const id of ids) if (!doc.items[id]) fail('no such item: ' + id); return ids; };
+    // the problems with setting these props under a schema (an item's, a link's): { key: message }
+    const propErrors = (schema, set) => {
+      const errs = {};
+      for (const key of Object.keys(set)) {
+        const ps = schema && schema.properties && schema.properties[key];
+        if (!ps && schema && schema.additionalProperties === false) { errs[key] = 'no such property: ' + key; continue; }
+        if (isEmpty(set[key])) { if (schema && ((schema.required || []).includes(key) || (ps && ps.required === true))) errs[key] = (ps && ps.requiredMessage) || ((ps && ps.title) || key) + ' is required'; continue; }
+        const r = validateValue(ps, set[key]); if (!r.ok) errs[key] = r.error;
+      }
+      return errs;
+    };
 
     // ---- snapping: to other items' edges / centres on the same level first, then the grid
     ed.snapShift = (ids, dx, dy, o) => {
@@ -254,14 +313,18 @@
     };
 
     // ---- commands. Each gets (tx, cmd), changes the document through the tx helpers, and throws CmdError to refuse.
-    const parseEnd = (e, what) => { if (typeof e === 'string') { const i = e.indexOf('.'); if (i < 0) fail(what + ' must be "item.port"'); return { item: e.slice(0, i), port: e.slice(i + 1) }; } if (!e || !e.item || !e.port) fail(what + ' needs an item and a port'); return { item: e.item, port: e.port }; };
+    // an end: "item.port", { item, port }, or an item id alone (the port defaults: out at the from end, in at the to end)
+    const parseEnd = (e, what, def) => {
+      if (typeof e === 'string') { const i = e.lastIndexOf('.'); if (i < 0) { if (def && doc.items[e]) return { item: e, port: def }; fail(what + ' must be "item.port"'); } return { item: e.slice(0, i), port: e.slice(i + 1) }; }
+      if (!e || !e.item) fail(what + ' needs an item and a port'); if (!e.port) { if (def) return { item: e.item, port: def }; fail(what + ' needs an item and a port'); } return { item: e.item, port: e.port };
+    };
     const cmds = {
       add(tx, c) {
         const k = registry.kind(c.kind); if (!k) fail('unknown item kind: ' + c.kind);
         if (c.id !== undefined && (doc.items[c.id] || doc.links[c.id])) fail('id already used: ' + c.id);
-        const parent = c.parent === undefined ? ed.level() : c.parent;
-        if (parent && !(doc.items[parent] && doc.items[parent].kind === 'group')) fail('parent is not a group: ' + parent);
-        const id = c.id || nextId(ed.idPrefix);
+        const parent = (c.parent === undefined ? ed.level() : c.parent) || null;
+        checkPlace(c.kind, parent);
+        const id = c.id || idFor(c.kind);
         const props = Object.assign({}, clone((k.defaults && k.defaults.props) || {}), clone(c.props || {}));
         const size = (typeof k.size === 'function' ? k.size(props) : k.size) || [120, 60];
         if (k.schema) { const v = validateProps(k.schema, props); const bad = Object.keys(v.errors).filter((x) => !isEmpty(props[x])); if (bad.length) fail(v.errors[bad[0]]); }
@@ -293,48 +356,54 @@
         for (const id of all) dropItem(tx, id);
       },
       connect(tx, c) {
-        const from = parseEnd(c.from, 'from'), to = parseEnd(c.to, 'to'), a = doc.items[from.item], b = doc.items[to.item];
+        const from = parseEnd(c.from, 'from', 'out'), to = parseEnd(c.to, 'to', 'in'), a = doc.items[from.item], b = doc.items[to.item];
         if (!a || !b) fail('no such item: ' + (a ? to.item : from.item));
         if (a.id === b.id) fail('an item cannot connect to itself');
         if (!registry.kind(a.kind) || !registry.kind(b.kind)) fail('unknown item kind');
-        if ((a.parent || null) !== (b.parent || null)) fail('items in different groups cannot be connected: enter the group');
+        if (ed.levelOf(a) !== ed.levelOf(b)) fail('items in different groups cannot be connected: enter the group');
         const fp = ed.portsOf(a).out.find((p) => p.name === from.port), tp = ed.portsOf(b).in.find((p) => p.name === to.port);
         if (!fp) fail(a.id + ' has no output "' + from.port + '"');
         if (!tp) fail(b.id + ' has no input "' + to.port + '"');
-        for (const l of Object.values(doc.links)) {
-          if (l.from.item === a.id && l.from.port === from.port && l.to.item === b.id && l.to.port === to.port) fail('already connected');
+        if (c.props !== undefined && (!c.props || typeof c.props !== 'object' || Array.isArray(c.props))) fail('link props must be an object');
+        const props = Object.assign({}, clone(registry.linkDefaults() || {}), clone(c.props || {})), kindOfLink = (p) => (p && p.kind) || null;
+        for (const l of Object.values(doc.links)) { // the same two ends twice is refused; another kind of link between them is fine
+          if (l.from.item === a.id && l.from.port === from.port && l.to.item === b.id && l.to.port === to.port && kindOfLink(l.props) === kindOfLink(props)) fail('already connected');
           if (!tp.many && l.to.item === b.id && l.to.port === to.port) fail('input "' + to.port + '" of ' + b.id + ' takes one link only');
         }
         if (!registry.compatible(fp, tp, a, b)) fail('"' + (fp.type || 'any') + '" does not fit "' + (tp.type || 'any') + '"');
         if (c.id !== undefined && (doc.items[c.id] || doc.links[c.id])) fail('id already used: ' + c.id);
-        const id = c.id || nextId(ed.linkPrefix);
-        putLink(tx, { id, from, to }); return { id };
+        const id = c.id || nextId(ed.linkPrefix), l = { id, from, to };
+        if (Object.keys(props).length) { const errs = propErrors(registry.linkSchema(), props); const bad = Object.keys(errs); if (bad.length) fail(errs[bad[0]]); l.props = props; }
+        putLink(tx, l); return { id };
       },
       disconnect(tx, c) {
         let found = 0;
         for (const l of Object.values(doc.links)) {
           const m = c.id ? l.id === c.id
             : c.item ? (l.from.item === c.item || l.to.item === c.item) && (!c.port || l.from.port === c.port || l.to.port === c.port)
-              : c.from && c.to ? (() => { const f = parseEnd(c.from, 'from'), t = parseEnd(c.to, 'to'); return l.from.item === f.item && l.from.port === f.port && l.to.item === t.item && l.to.port === t.port; })() : false;
+              : c.from && c.to ? (() => { const f = parseEnd(c.from, 'from', 'out'), t = parseEnd(c.to, 'to', 'in'); return l.from.item === f.item && l.from.port === f.port && l.to.item === t.item && l.to.port === t.port; })() : false;
           if (m) { dropLink(tx, l.id); found++; }
         }
         if (!found) fail('no such link');
       },
+      // group: a box around the items. The plugin's groupKind (a storyboard frame) or the built-in group (a sub-graph); the
+      // members of an inline container get coordinates relative to it, so nothing moves on the canvas
       group(tx, c) {
         needItems(c.ids); const ids = topOnly(c.ids), par = new Set(ids.map((id) => doc.items[id].parent || null));
         if (par.size > 1) fail('the items are in different groups');
         const parent = [...par][0], b = bboxOf(ids.map((id) => doc.items[id])), pad = c.pad === undefined ? 16 : c.pad;
         if (c.id !== undefined && (doc.items[c.id] || doc.links[c.id])) fail('id already used: ' + c.id);
-        const id = c.id || nextId(ed.idPrefix), k = GROUP_KIND;
-        putItem(tx, { id, kind: 'group', x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad, parent, props: Object.assign({}, clone(k.defaults.props), c.props || {}) });
-        for (const m of ids) patchItem(tx, m, (it) => { it.parent = id; });
+        const k = registry.groupKind() || GROUP_KIND, id = c.id || idFor(k.id), inline = !!k.container;
+        putItem(tx, { id, kind: k.id, x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad, parent, props: Object.assign({}, clone((k.defaults && k.defaults.props) || {}), c.props || {}) });
+        for (const m of ids) patchItem(tx, m, (it) => { it.parent = id; if (inline) { it.x -= b.x - pad; it.y -= b.y - pad; } });
         return { id };
       },
       ungroup(tx, c) {
         needItems(c.ids);
         for (const gid of c.ids) {
-          const g = doc.items[gid]; if (g.kind !== 'group') fail(gid + ' is not a group');
-          for (const m of ed.children(gid)) patchItem(tx, m.id, (it) => { it.parent = g.parent || null; });
+          const g = doc.items[gid]; if (!isContainer(g)) fail(gid + ' is not a group');
+          const inline = isInline(g);
+          for (const m of ed.children(gid)) patchItem(tx, m.id, (it) => { it.parent = g.parent || null; if (inline) { it.x += g.x; it.y += g.y; } });
           for (const l of Object.values(doc.links)) if (l.from.item === gid || l.to.item === gid) dropLink(tx, l.id); // links to the group's own ports go with it
           dropItem(tx, gid);
         }
@@ -343,17 +412,65 @@
         needItems(c.ids); const set = c.props || { [c.key]: c.value };
         if (!c.props && (typeof c.key !== 'string' || !c.key)) fail('no property given');
         const errs = {};
-        for (const id of c.ids) {
-          const it = doc.items[id], k = registry.kind(it.kind), schema = k && k.schema;
-          for (const key of Object.keys(set)) {
-            const ps = schema && schema.properties && schema.properties[key];
-            if (!ps && schema && schema.additionalProperties === false) { errs[key] = 'no such property: ' + key; continue; }
-            if (isEmpty(set[key])) { if (schema && ((schema.required || []).includes(key) || (ps && ps.required === true))) errs[key] = (ps && ps.requiredMessage) || ((ps && ps.title) || key) + ' is required'; continue; }
-            const r = validateValue(ps, set[key]); if (!r.ok) errs[key] = r.error;
-          }
-        }
+        for (const id of c.ids) { const k = registry.kind(doc.items[id].kind); Object.assign(errs, propErrors(k && k.schema, set)); }
         const bad = Object.keys(errs); if (bad.length) { const e = new CmdError(errs[bad[0]]); e.errors = errs; e.path = bad[0]; throw e; }
         for (const id of c.ids) patchItem(tx, id, (it) => { it.props = it.props || {}; for (const key of Object.keys(set)) { if (isEmpty(set[key])) delete it.props[key]; else it.props[key] = clone(set[key]); } });
+      },
+      // a link's props ({ ids, key, value } or { ids, props }), checked against the plugin's link schema
+      setLinkProp(tx, c) {
+        if (!Array.isArray(c.ids) || !c.ids.length) fail('no links given');
+        for (const id of c.ids) if (!doc.links[id]) fail('no such link: ' + id);
+        const set = c.props || { [c.key]: c.value };
+        if (!c.props && (typeof c.key !== 'string' || !c.key)) fail('no property given');
+        const defs = registry.linkDefaults() || {}; for (const key of Object.keys(set)) if (isEmpty(set[key]) && defs[key] !== undefined) fail(key + ' is required'); // a link always has its kind
+        const errs = propErrors(registry.linkSchema(), set), bad = Object.keys(errs); if (bad.length) { const e = new CmdError(errs[bad[0]]); e.errors = errs; e.path = bad[0]; throw e; }
+        for (const id of c.ids) patchLink(tx, id, (l) => { l.props = l.props || {}; for (const key of Object.keys(set)) { if (isEmpty(set[key])) delete l.props[key]; else l.props[key] = clone(set[key]); } if (!Object.keys(l.props).length) delete l.props; });
+      },
+      // the place of an item among its siblings (a reply in a thread, a child's order): props.order
+      reorder(tx, c) {
+        const it = doc.items[c.id]; if (!it) fail('no such item: ' + c.id);
+        num(c.order, 'order');
+        patchItem(tx, c.id, (i) => { i.props = i.props || {}; i.props.order = c.order; });
+      },
+      // mark items and links as a proposal ({ by, at }) or settle them (null)
+      setGhost(tx, c) {
+        if (!Array.isArray(c.ids) || !c.ids.length) fail('no items given');
+        for (const id of c.ids) if (!doc.items[id] && !doc.links[id]) fail('no such item or link: ' + id);
+        let g = c.ghost === undefined ? null : c.ghost;
+        if (g !== null && (typeof g !== 'object' || Array.isArray(g))) fail('ghost must be null or { by, at }');
+        if (g && g.at === undefined) g = Object.assign({}, g, { at: ed.now() });
+        const set = (o) => { if (g === null) delete o.ghost; else o.ghost = clone(g); };
+        for (const id of c.ids) { if (doc.items[id]) patchItem(tx, id, set); else patchLink(tx, id, set); }
+      },
+      // accept: the proposal marks go, everything else stays. reject: a proposed change goes back to what it was (ghost.was),
+      // a proposed addition is deleted with its links
+      accept(tx, c) {
+        if (!Array.isArray(c.ids) || !c.ids.length) fail('no items given');
+        for (const id of c.ids) { const o = doc.items[id] || doc.links[id]; if (!o) fail('no such item or link: ' + id); if (!o.ghost) fail(id + ' is not a proposal'); }
+        for (const id of c.ids) { if (doc.items[id]) patchItem(tx, id, (o) => { delete o.ghost; }); else patchLink(tx, id, (o) => { delete o.ghost; }); }
+      },
+      reject(tx, c) {
+        if (!Array.isArray(c.ids) || !c.ids.length) fail('no items given');
+        for (const id of c.ids) { const o = doc.items[id] || doc.links[id]; if (!o) fail('no such item or link: ' + id); if (!o.ghost) fail(id + ' is not a proposal'); }
+        const drop = [];
+        for (const id of c.ids) {
+          const o = doc.items[id] || doc.links[id]; if (!o) continue; const was = o.ghost && o.ghost.was;
+          if (was && typeof was === 'object') { const back = clone(was); back.id = id; if (doc.items[id]) { if (back.parent === undefined) back.parent = null; back.props = back.props || {}; delete back.ghost; putItem(tx, back); } else { delete back.ghost; putLink(tx, back); } }
+          else drop.push(id);
+        }
+        const items = drop.filter((id) => doc.items[id]), all = expand(items);
+        for (const l of Object.values(doc.links)) if (all.has(l.from.item) || all.has(l.to.item) || drop.includes(l.id)) dropLink(tx, l.id);
+        for (const id of all) dropItem(tx, id);
+      },
+      // move an item into a container (a frame, a thread, a group) or out to the top level (parent null), keeping its absolute place
+      attach(tx, c) {
+        const it = doc.items[c.id]; if (!it) fail('no such item: ' + c.id);
+        const parent = c.parent || null;
+        checkPlace(it.kind, parent);
+        if (parent && (parent === it.id || ed.descendants(it.id).includes(parent))) fail('an item cannot be put inside itself');
+        if ((it.parent || null) === parent) return;
+        const a = ed.abs(it), pa = parent ? ed.abs(doc.items[parent]) : { x: 0, y: 0 };
+        patchItem(tx, c.id, (i) => { i.parent = parent; i.x = a.x - pa.x; i.y = a.y - pa.y; });
       },
       align(tx, c) {
         needItems(c.ids); const its = topOnly(c.ids).map((id) => doc.items[id]), m = c.mode;
@@ -372,22 +489,29 @@
       },
       paste(tx, c) {
         const clip = c.clip; if (!clip || clip.format !== 'vr-editor-clip' || !Array.isArray(clip.items)) fail('nothing to paste');
-        const parent = c.parent === undefined ? ed.level() : c.parent;
-        if (parent && !(doc.items[parent] && doc.items[parent].kind === 'group')) fail('parent is not a group: ' + parent);
-        const map = {}, inClip = new Set(clip.items.map((i) => i.id)), dx = c.dx === undefined ? ed.grid : c.dx, dy = c.dy === undefined ? ed.grid : c.dy;
-        for (const it of clip.items) map[it.id] = nextId(ed.idPrefix);
+        const parent = (c.parent === undefined ? ed.level() : c.parent) || null;
+        if (parent && !(doc.items[parent] && isContainer(doc.items[parent]))) fail('parent is not a ' + registry.containerNames() + ': ' + parent);
+        const map = {}, inClip = new Set(clip.items.map((i) => i.id)), dx = c.dx === undefined ? 20 : c.dx, dy = c.dy === undefined ? 20 : c.dy; // 20: the same offset whatever the grid (the library has no grid)
+        for (const it of clip.items) map[it.id] = idFor(it.kind);
         const top = [];
-        for (const it of clip.items) {
-          const n = clone(it); n.id = map[it.id];
+        for (const it of clip.items) { // fresh ids; props, by and at travel with the copy, a proposal mark does not
+          const n = clone(it); n.id = map[it.id]; delete n.ghost;
           if (it.parent && inClip.has(it.parent)) n.parent = map[it.parent]; else { n.parent = parent || null; n.x += dx; n.y += dy; top.push(n.id); }
           putItem(tx, n);
         }
         const lm = {};
-        for (const l of clip.links || []) if (inClip.has(l.from.item) && inClip.has(l.to.item)) { const id = nextId(ed.linkPrefix); lm[l.id] = id; putLink(tx, { id, from: { item: map[l.from.item], port: l.from.port }, to: { item: map[l.to.item], port: l.to.port } }); }
+        for (const l of clip.links || []) if (inClip.has(l.from.item) && inClip.has(l.to.item)) { const id = nextId(ed.linkPrefix); lm[l.id] = id; const n = clone(l); n.id = id; n.from = { item: map[l.from.item], port: l.from.port }; n.to = { item: map[l.to.item], port: l.to.port }; delete n.ghost; putLink(tx, n); }
         return { ids: top, map, links: lm };
       },
     };
     ed.commandTypes = () => Object.keys(cmds);
+    // a command that settles or marks a proposal is not an edit by the one who runs it: the author stays
+    const NO_STAMP = new Set(['setGhost', 'accept', 'reject']);
+    const stamp = (tx, list) => {
+      if (!ed.by || list.every((c) => c && NO_STAMP.has(c.type))) return; const at = ed.now();
+      for (const [id, b] of tx.items) { const a = doc.items[id]; if (a && canon(a) !== canon(b)) { a.by = ed.by; a.at = at; } }
+      for (const [id, b] of tx.links) { const a = doc.links[id]; if (a && canon(a) !== canon(b)) { a.by = ed.by; a.at = at; } }
+    };
 
     const apply = (tx, c) => { if (!c || typeof c.type !== 'string' || !Object.prototype.hasOwnProperty.call(cmds, c.type)) fail('unknown command: ' + (c && c.type)); return cmds[c.type](tx, c) || {}; };
     const pushHistory = (e, mergeKey) => {
@@ -405,9 +529,10 @@
     ed.exec = (cmd, o) => {
       o = o || {}; const tx = newTx(); let r;
       try { r = apply(tx, cmd); } catch (e) { rollback(tx); if (e instanceof CmdError) return { ok: false, error: e.message, path: e.path, errors: e.errors }; throw e; }
+      stamp(tx, [cmd]);
       const e = finish(tx); if (!e) return Object.assign({ ok: true, changed: false }, r);
       pushHistory(e, o.mergeKey); pruneState();
-      emit('change', { cmds: [cmd], kind: 'do' }); emit('history', ed.history());
+      emit('change', { cmds: [cmd], kind: 'do', results: [r] }); emit('history', ed.history());
       return Object.assign({ ok: true, changed: true }, r);
     };
     // applyPatch: a list of commands as ONE undo step; if any fails, everything is rolled back and nothing is recorded
@@ -417,15 +542,16 @@
       for (let i = 0; i < list.length; i++) {
         try { results.push(apply(tx, list[i])); } catch (e) { rollback(tx); if (e instanceof CmdError) return { ok: false, error: e.message, index: i, path: e.path, errors: e.errors }; throw e; }
       }
+      stamp(tx, list);
       const e = finish(tx); if (!e) return { ok: true, changed: false, results };
       if (o.dryRun) { rollback(tx); return { ok: true, changed: true, results, dryRun: true }; }
       pushHistory(e, null); pruneState();
-      emit('change', { cmds: list.slice(), kind: 'patch' }); emit('history', ed.history());
+      emit('change', { cmds: list.slice(), kind: 'patch', results }); emit('history', ed.history());
       return { ok: true, changed: true, results };
     };
     // proposePatch: try a patch on a scratch copy; the real document and history are untouched until accept()
     ed.proposePatch = (list) => {
-      const scratch = createEditor({ registry, doc, grid: ed.grid, idPrefix: ed.idPrefix, linkPrefix: ed.linkPrefix }), r = scratch.applyPatch(list);
+      const scratch = createEditor({ registry, doc, grid: ed.grid, idPrefix: ed.idPrefix, linkPrefix: ed.linkPrefix, by: ed.by, now: ed.now }), r = scratch.applyPatch(list);
       let settled = false;
       return { ok: r.ok, error: r.error, index: r.index, preview: r.ok ? scratch.toJSON() : null, summary: r.ok ? written(list) : [],
         accept() { if (settled) return { ok: false, error: 'already settled' }; settled = true; return r.ok ? ed.applyPatch(list) : r; },
@@ -477,7 +603,7 @@
     ed.validateItem = (id) => { const it = doc.items[id], k = it && registry.kind(it.kind); return k && k.schema ? validateProps(k.schema, it.props) : { ok: true, errors: {} }; };
 
     // ---- persistence: the foundation saves nothing itself; a tool gives it a store { load(key) -> doc, save(key, doc) }
-    ed.load = (d) => { doc = normalizeDoc(d); undoStack.length = 0; redoStack.length = 0; selection = []; path = []; openKey = null; emit('load', {}); emit('change', { kind: 'load' }); emit('history', ed.history()); emit('view', ed.viewState()); emit('select', []); };
+    ed.load = (d) => { doc = normalize(d); undoStack.length = 0; redoStack.length = 0; selection = []; path = []; openKey = null; emit('load', {}); emit('change', { kind: 'load' }); emit('history', ed.history()); emit('view', ed.viewState()); emit('select', []); };
     ed.save = (store, key) => Promise.resolve(store.save(key, ed.toJSON()));
     ed.open = (store, key) => Promise.resolve(store.load(key)).then((d) => { ed.load(d); return d; });
     ed.autosave = (fn, o) => { // fn(doc) after a quiet delay when the document changed; returns a stop function
@@ -502,5 +628,5 @@
     return out;
   }
 
-  return { version: '1.0.0', diffDocs, createEditor, createRegistry, newDoc, normalizeDoc, validateValue, validateProps, canon, clone, sameDoc: (a, b) => canon(a) === canon(b), memoryStore, storageStore, bboxOf, snapTo, GROUP_KIND };
+  return { version: '1.1.0', diffDocs, createEditor, createRegistry, newDoc, normalizeDoc, validateValue, validateProps, canon, clone, sameDoc: (a, b) => canon(a) === canon(b), memoryStore, storageStore, bboxOf, snapTo, GROUP_KIND, EDGE_PORTS };
 });

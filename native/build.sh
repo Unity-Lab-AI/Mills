@@ -54,14 +54,24 @@ export OWNER_HOME
 . "$HERE/tauri-env.sh"
 LINUX_SKIP=""; [ "$HAVE_TAURI_LINUX" = 1 ] || { LINUX_SKIP="--exclude vr-desktop"; echo "no WebKitGTK sysroot (sh native/tauri-env.sh setup): the Linux desktop app is skipped" >&2; }
 cd "$HERE"
-# Clean build law (LAWS.md): every build goes into a temporary target folder that is deleted when this script ends, so no
-# build cache survives (only the staged builds under dist/ do). VR_BUILD_TMP names where the folder goes; the default is
-# native/target/tmp (ignored by git) on the disk, never TMPDIR: /tmp is often a RAM disk, and two clean builds at once
-# (live and dev after a go-live, or the suite beside a deploy) filled the server's 16 GB one (5.34.1).
-mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}"
-TGT=$(mktemp -d "$VR_BUILD_TMP/vr-build-XXXXXX")
-trap 'rm -rf "$TGT"' EXIT INT TERM
-export CARGO_TARGET_DIR="$TGT"
+# Build law (LAWS.md, 2026-11-25): on the team's server (the shared build environment is there) the shared compile cache
+# and one kept target folder per checkout, kept bounded by build-sweep.sh after the build: minutes instead of a full
+# rebuild. Elsewhere, or with VR_CLEAN_BUILD=1, a temporary target folder deleted when this script ends. VR_BUILD_TMP
+# names where that one goes; the default is native/target/tmp (ignored by git) on the disk, never TMPDIR: /tmp is often a
+# RAM disk, and two clean builds at once (live and dev after a go-live, or the suite beside a deploy) filled the
+# server's 16 GB one (5.34.1).
+BUILD_ENV=${VR_BUILD_ENV:-/srv/apps/sharedwork/_agents/build-env.sh}
+if [ -f "$BUILD_ENV" ] && [ "${VR_CLEAN_BUILD:-0}" != 1 ]; then
+  BUILD_PROJECT=viberoller-$(printf %s "$ROOT" | sha256sum | cut -c1-8)
+  . "$BUILD_ENV"
+  TGT=$CARGO_TARGET_DIR
+  trap 'sh "$(dirname "$BUILD_ENV")/build-sweep.sh" "$TGT" "${VR_VERSION:-}" || true' EXIT
+else
+  mkdir -p "${VR_BUILD_TMP:=$HERE/target/tmp}"
+  TGT=$(mktemp -d "$VR_BUILD_TMP/vr-build-XXXXXX")
+  trap 'rm -rf "$TGT"' EXIT INT TERM
+  export CARGO_TARGET_DIR="$TGT"
+fi
 case "${1:-all}" in
   test) cargo test --workspace $LINUX_SKIP ;;
   check) cargo check --workspace $LINUX_SKIP --target "$LINUX"; [ "$HAVE_WIN" = 1 ] && cargo check --workspace --target "$WIN" ;;
@@ -73,12 +83,13 @@ case "${1:-all}" in
     # (FR3): each build is staged under dist/<target>/<commit>/ and then put in service by native/use-build.sh (the files
     # at dist/<target>/ itself, where run.js, vr-run, the Downloads and the hosts' updates read them), which keeps the
     # current build + the 2 newest good ones. VR_STAGE_ONLY=1 stages without putting it in service: the auto-deploy
-    # tries the build first (deploy/trial.sh) and puts it in service itself.
+    # tries the build first (deploy/trial.sh) and puts it in service itself. pgm-setup (PGM Setup, crates/vr-setup,
+    # T-454) is served by the hub's install routes, stamped with a single-use install code (GET /install/<code>/setup).
     C=${VR_COMMIT:-nocommit-$(date -u +%Y%m%d%H%M%S)}
     for T in "$LINUX" "$WIN"; do
       [ -d "$TGT/$T/release" ] || continue
       S="dist/$T/.stage"; rm -rf "$S"; mkdir -p "$S"
-      for b in vr-host vr-hostw vr-desktop vr-hub vr-run; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
+      for b in vr-host vr-hostw vr-desktop vr-hub vr-run vr-data pgm-setup; do for f in "$TGT/$T/release/$b" "$TGT/$T/release/$b.exe"; do [ -f "$f" ] && cp "$f" "$S/"; done; done
       # Windows: the desktop app loads WebView2Loader.dll from its own folder (the windows-gnu build cannot link it in)
       [ -f "$TGT/$T/release/WebView2Loader.dll" ] && cp "$TGT/$T/release/WebView2Loader.dll" "$S/"
       printf '{"version":"%s","commit":"%s","target":"%s","builtAt":"%s"}\n' "${VR_VERSION:-}" "${VR_COMMIT:-}" "$T" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$S/BUILD.json"

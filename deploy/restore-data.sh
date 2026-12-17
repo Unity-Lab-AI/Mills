@@ -7,17 +7,20 @@
 # keys arrive as they were (hub laws 1, 2, 8).
 set -eu
 ARCHIVE=${1:-}; APP=$(cd "$(dirname "$0")/.." && pwd)
+# LEGACY SHIM (T-455): `vr-data restore` (native/crates/vr-data) does this now, the same rules (bridge/handoff.js still
+# runs this file over ssh); it is used when the checkout has it built, else the frozen script below runs, as before.
+[ -x "$APP/native/dist/x86_64-unknown-linux-gnu/vr-data" ] && exec "$APP/native/dist/x86_64-unknown-linux-gnu/vr-data" restore "$@" --root "$APP"
 [ "$(id -u)" != 0 ] || { echo "Run as the hub's account, not root."; exit 1; }
 [ -f "$ARCHIVE" ] || { echo "Usage: sh deploy/restore-data.sh <viberoller-data-*.tar.gz>"; exit 1; }
 [ -d "$APP/bridge" ] || { echo "$APP is not the live checkout: run deploy/setup-server.sh first."; exit 1; }
-tar -tzf "$ARCHIVE" | grep -qv '^\(bridge/\(auth\|state\|work\|work-current\|api-keys\|hub-state\|front-sessions\|device-locks\|release-key\|usage\|assistant\|providers\|forgejo\|forgejo-users\|server-owners\|ai-hosts\)\.json\|bridge/hub-signing\.key\|bridge/pgm-server\.secret\|bridge/gateway\|bridge/profiles\|bridge/profiles-deleted\|bridge/security\|Chat\|Archive\|Board\|Notes\|Avatars\|Images\|Api\)' && { echo "The archive holds more than hub data (code or unknown folders): refusing. Pack it with deploy/pack-data."; exit 1; }
+tar -tzf "$ARCHIVE" | grep -qv '^\(bridge/\(auth\|state\|work\|work-current\|api-keys\|hub-state\|front-sessions\|device-locks\|release-key\|usage\|assistant\|providers\|forgejo\|forgejo-users\|server-owners\|ai-hosts\)\.json\|bridge/hub-signing\.key\|bridge/pgm-server\.secret\|bridge/gateway\|bridge/profiles\|bridge/profiles-deleted\|bridge/security\|Chat\|Archive\|Board\|Notes\|Rules\|Avatars\|Images\|Api\)' && { echo "The archive holds more than hub data (code or unknown folders): refusing. Pack it with deploy/pack-data."; exit 1; }
 if [ -f "$APP/bridge/auth.json" ] || [ -d "$APP/bridge/profiles" ]; then
   echo "This server already has account data. Refusing to overwrite it. Move it away first if that is what you want:"; echo "  ls -la $APP/bridge/profiles $APP/bridge/auth.json"; exit 1
 fi
 systemctl --user stop viberoller-hub || true
 umask 0007
 tar -xzf "$ARCHIVE" -C "$APP"
-chmod -R u+rwX,g+rwX,o-rwx "$APP/bridge/profiles" "$APP/bridge/profiles-deleted" "$APP/Chat" "$APP/Archive" "$APP/Board" "$APP/Notes" "$APP/Avatars" "$APP/Images" "$APP/Api" 2>/dev/null || true
+chmod -R u+rwX,g+rwX,o-rwx "$APP/bridge/profiles" "$APP/bridge/profiles-deleted" "$APP/Chat" "$APP/Archive" "$APP/Board" "$APP/Notes" "$APP/Rules" "$APP/Avatars" "$APP/Images" "$APP/Api" 2>/dev/null || true
 find "$APP/bridge" -maxdepth 1 -name '*.json' -exec chmod 660 {} \; 2>/dev/null || true
 N=0; [ -f "$APP/bridge/auth.json" ] && N=1
 for d in "$APP"/bridge/profiles/*/; do [ -f "$d/auth.json" ] && N=$((N + 1)); done

@@ -1,0 +1,19 @@
+{
+  "about": "ungroup: the members go to the frame's level keeping their place on the board; links to the frame itself go with it",
+  "doc": { "items": {
+    "c1": { "kind": "card", "x": 16, "y": 16, "w": 240, "h": 160, "parent": "f3" },
+    "c2": { "kind": "card", "x": 316, "y": 16, "w": 240, "h": 160, "parent": "f3" },
+    "f3": { "kind": "frame", "x": 84, "y": 84, "w": 572, "h": 192, "props": { "title": "Pair" } },
+    "c4": { "kind": "card", "x": 900, "y": 0, "w": 240, "h": 160 } },
+    "links": {
+    "l5": { "from": { "item": "f3", "port": "out" }, "to": { "item": "c4", "port": "in" }, "props": { "kind": "flow" } },
+    "l6": { "from": { "item": "c1", "port": "out" }, "to": { "item": "c4", "port": "in" }, "props": { "kind": "flow" } } } },
+  "commands": [{ "type": "ungroup", "ids": ["f3"] }],
+  "expect": { "schema": 1, "seq": 6, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 100, "y": 100, "w": 240, "h": 160, "parent": null, "props": {} },
+    "c2": { "id": "c2", "kind": "card", "x": 400, "y": 100, "w": 240, "h": 160, "parent": null, "props": {} },
+    "c4": { "id": "c4", "kind": "card", "x": 900, "y": 0, "w": 240, "h": 160, "parent": null, "props": {} } },
+    "links": {
+    "l6": { "id": "l6", "from": { "item": "c1", "port": "out" }, "to": { "item": "c4", "port": "in" }, "props": { "kind": "flow" } } },
+    "meta": {} }
+}

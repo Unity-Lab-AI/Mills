@@ -39,6 +39,8 @@ pub trait ChatHost: Send + Sync {
     fn usage_status(&self, a: &Account) -> Value;
     /// The team notes' version (the room's answer names it, so pages notice a change).
     fn notes_version(&self) -> u64;
+    /// The docs wiki's version (T-423; the room's answer names it as `docsVer`, so an open Docs screen notices a change). 0 = none.
+    fn docs_version(&self) -> u64 { 0 }
     /// The AI hosts and whether each is up (the team tools' hub_status).
     fn ai_hosts_status(&self) -> Vec<Value>;
     /// The chat's AI member was called: answer `target` privately ('' = where she was called), with `caller`'s tools,
@@ -173,6 +175,8 @@ pub struct Chat {
     agent_on: bool,
     handle: String,
     mills: PathBuf,
+    /// The accounts outside the team (T-460), as the latest look at the accounts found them (every chat request looks again).
+    outside: Mutex<Vec<String>>,
 }
 use pgm_core_internal::json::{read_json, s, write_json};
 fn b64ok(v: &Value, max: usize) -> bool { v.as_str().map(|x| x.len() <= max && x.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=_-".contains(&c))).unwrap_or(false) }
@@ -180,16 +184,17 @@ fn dm_of(conv: &str) -> Option<(String, String)> { match guilds::parse(conv) { S
 fn iso() -> String { pgm_core_internal::time::iso_now() }
 
 /// What one reader may see, worked out once (servers and groups first, then the messages: never both locked at once).
-pub struct Reader { user: String, convs: HashMap<String, (bool, bool, i64)> } // conv → (member, reads history, joined at seq)
+pub struct Reader { user: String, convs: HashMap<String, (bool, bool, i64)>, /// outside the team (T-460): never # Everyone
+    outside: bool } // conv → (member, reads history, joined at seq)
 impl Reader {
-    fn sees_conv(&self, conv: &str) -> bool { conv == "room" || dm_of(conv).map(|(a, b)| a == self.user || b == self.user).unwrap_or(false) || self.convs.get(conv).map(|c| c.0).unwrap_or(false) }
+    fn sees_conv(&self, conv: &str) -> bool { (conv == "room" && !self.outside) || dm_of(conv).map(|(a, b)| a == self.user || b == self.user).unwrap_or(false) || self.convs.get(conv).map(|c| c.0).unwrap_or(false) }
     fn reads(&self, conv: &str, seq: i64) -> bool { match self.convs.get(conv) { Some((_, h, j)) => *h || seq > *j, None => true } }
     pub fn visible(&self, m: &Value) -> bool {
         if m["from"] == json!(self.user) { return true; }
         let seq = m["seq"].as_i64().unwrap_or(0);
         if let Some(c) = m["conv"].as_str().filter(|c| !c.is_empty()) { return self.convs.get(c).map(|x| x.0).unwrap_or(false) && self.reads(c, seq); }
         if let Some(t) = m["to"].as_str().filter(|t| !t.is_empty()) { return t == self.user; }
-        self.reads("room", seq)
+        !self.outside && self.reads("room", seq)
     }
 }
 fn conv_of(m: &Value) -> String { if let Some(c) = m["conv"].as_str().filter(|c| !c.is_empty()) { return c.into(); } if let Some(t) = m["to"].as_str().filter(|t| !t.is_empty()) { let (a, b) = { let f = s(m, "from"); if f.as_str() < t { (f, t.to_string()) } else { (t.to_string(), f) } }; return format!("dm:{a}|{b}"); } "room".into() }
@@ -219,9 +224,13 @@ impl Chat {
         let g = Guilds::new(&dir, root.join("server-owners.json"), &agent_name, home, users);
         let watches: Vec<Watch> = read_json(&dir.join("notify-watches.json")).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().map(|w| Watch { id: s(w, "id"), asker: s(w, "asker"), user: s(w, "user"), what: s(w, "what"), message: s(w, "message"), at: w["at"].as_u64().unwrap_or(0), until: w["until"].as_u64().unwrap_or(0) }).filter(|w| !w.id.is_empty() && !w.asker.is_empty()).collect();
         Chat { dir, store: Mutex::new(Store { messages, seq, rev }), keys: Mutex::new(keys), seen: Mutex::new(seen), seen_dirty: Notify::new(), guilds: g, room_ver: AtomicU64::new(1), keys_ver: AtomicU64::new(1), room_woke: Notify::new(),
-            presence: Mutex::default(), manual: Mutex::default(), labels: Mutex::default(), acct: Mutex::default(), status_tx: tokio::sync::broadcast::channel(64).0, last_status: Mutex::default(), watches: Mutex::new(watches), typing: Mutex::default(), agent_key, agent_pub, agent_seen: Mutex::new(agent_seen), agent_busy: Mutex::new(None), calls: Mutex::default(), call_woke: Mutex::default(), coview: Mutex::default(), coview_woke: Notify::new(), avatars: Mutex::default(), agent_name, agent_on, handle, mills: mills.to_path_buf() }
+            presence: Mutex::default(), manual: Mutex::default(), labels: Mutex::default(), acct: Mutex::default(), status_tx: tokio::sync::broadcast::channel(64).0, last_status: Mutex::default(), watches: Mutex::new(watches), typing: Mutex::default(), agent_key, agent_pub, agent_seen: Mutex::new(agent_seen), agent_busy: Mutex::new(None), calls: Mutex::default(), call_woke: Mutex::default(), coview: Mutex::default(), coview_woke: Notify::new(), avatars: Mutex::default(), agent_name, agent_on, handle, mills: mills.to_path_buf(), outside: Mutex::default() }
     }
     pub fn room_changed(&self) { self.room_ver.fetch_add(1, Ordering::SeqCst); self.room_woke.notify_waiters(); }
+    /// The accounts outside the team (T-460) as last seen: what a [`Ctx`] made outside the chat passes as `outside`.
+    pub fn outside_list(&self) -> Vec<String> { self.outside.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    /// Is this account outside the team (T-460)? (as the latest look at the accounts found it)
+    pub fn is_outside(&self, u: &str) -> bool { self.outside.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == u) }
     pub fn keys_changed(&self) { self.keys_ver.fetch_add(1, Ordering::SeqCst); self.avatars.lock().unwrap_or_else(|e| e.into_inner()).clear(); self.manual.lock().unwrap_or_else(|e| e.into_inner()).clear(); self.room_changed(); }
     pub fn has_key(&self, u: &str) -> bool { self.keys.lock().unwrap_or_else(|e| e.into_inner()).contains_key(u) }
     fn pub_of(&self, u: &str) -> Option<Value> { self.keys.lock().unwrap_or_else(|e| e.into_inner()).get(u).map(|k| k["pub"].clone()) }
@@ -352,9 +361,38 @@ fn tombstone(m: &mut Value, gone_files: &mut Vec<String>) {
 }
 
 // ---------- the hub around the chat ----------
-fn users(hub: &dyn ChatHost) -> Vec<(String, String, bool)> { hub.accounts().into_iter().map(|a| (a.username, a.display, a.admin)).collect() }
+/// Every account (username, display, admin); it also notes which of them are outside the team (T-460, [`Chat::outside_list`]).
+fn users(hub: &dyn ChatHost) -> Vec<(String, String, bool)> {
+    let accs = hub.accounts();
+    *hub.chat().outside.lock().unwrap_or_else(|e| e.into_inner()) = accs.iter().filter(|a| !a.in_team()).map(|a| a.username.clone()).collect();
+    accs.into_iter().map(|a| (a.username, a.display, a.admin)).collect()
+}
+/// The people `viewer` is shown (T-460: presence, the member list, the team tools' people). With nobody outside the team:
+/// everyone, as before. Otherwise a team member sees the team plus the outside accounts they share a private conversation,
+/// a group or a server (not an everyone-server) with; an outside account sees itself and the people it shares one of those with.
+fn people_for(hub: &dyn ChatHost, viewer: &str, us: &[(String, String, bool)]) -> Vec<(String, String, bool)> {
+    let out = hub.chat().outside_list();
+    if out.is_empty() { return us.to_vec(); }
+    let me_out = out.iter().any(|x| x == viewer);
+    let near = contacts_of(hub, viewer);
+    us.iter().filter(|x| x.0 == viewer || near.contains(&x.0) || (!me_out && !out.contains(&x.0))).cloned().collect()
+}
+/// Who shares a private conversation (a message either way), a group or a server that is not an everyone-server with `user` (T-460).
+fn contacts_of(hub: &dyn ChatHost, user: &str) -> std::collections::HashSet<String> {
+    let c = hub.chat(); let mut near = std::collections::HashSet::new();
+    c.guilds.with(|db| {
+        for g in db["groups"].as_array().into_iter().flatten() { let m: Vec<String> = g["members"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(); if m.iter().any(|x| x == user) { near.extend(m); } }
+        for sv in db["servers"].as_array().into_iter().flatten() { if sv["everyone"] == json!(true) { continue; } let m: Vec<String> = sv["members"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(); if m.iter().any(|x| x == user) || sv["owner"] == json!(user) { near.extend(m); if let Some(o) = sv["owner"].as_str() { near.insert(o.to_string()); } } }
+    });
+    for m in c.store.lock().unwrap_or_else(|e| e.into_inner()).messages.iter() {
+        let Some(to) = m["to"].as_str().filter(|t| !t.is_empty()) else { continue };
+        let from = m["from"].as_str().unwrap_or("");
+        if from == user { near.insert(to.to_string()); } else if to == user { near.insert(from.to_string()); }
+    }
+    near.remove(user); near
+}
 /// One call's Ctx for the guilds (the accounts now, the chat's seq, pins' conversations, a ban's deletes).
-macro_rules! ctx { ($hub:expr, $users:expr) => { Ctx { users: &$users, seq: $hub.chat().seq(), msg_conv: &|n| $hub.chat().msg_conv(n), delete_recent: &|u: &str, c: &[String], since: i64| $hub.chat().delete_recent(u, c, since, &$hub.files(), &|x| $hub.account(x)) } } }
+macro_rules! ctx { ($hub:expr, $users:expr) => { Ctx { users: &$users, seq: $hub.chat().seq(), msg_conv: &|n| $hub.chat().msg_conv(n), delete_recent: &|u: &str, c: &[String], since: i64| $hub.chat().delete_recent(u, c, since, &$hub.files(), &|x| $hub.account(x)), outside: &$hub.chat().outside_list() } } }
 fn reader(hub: &dyn ChatHost, user: &str, us: &[(String, String, bool)]) -> Reader {
     let c = &hub.chat(); let ctx = ctx!(hub, us.to_vec());
     let mut convs = HashMap::new();
@@ -364,13 +402,14 @@ fn reader(hub: &dyn ChatHost, user: &str, us: &[(String, String, bool)]) -> Read
         for g in db["groups"].as_array().cloned().unwrap_or_default() { v.push(format!("grp:{}", s(&g, "id"))); }
         v
     });
+    let outside = c.is_outside(user);
     for conv in all {
-        let member = conv == "room" || c.guilds.is_member(&conv, user, &ctx);
+        let member = (conv == "room" && !outside) || c.guilds.is_member(&conv, user, &ctx);
         let hist = c.guilds.can_read(&conv, user, i64::MAX, &ctx) && c.guilds.can_read(&conv, user, 0, &ctx);
         let joined = c.guilds.with(|db| Guilds::chan_of(db, &conv).map(|(sv, _)| sv["joined"][user]["seq"].as_i64().unwrap_or(if sv["joined"][user].is_object() { 0 } else { i64::MAX })).unwrap_or(0));
         convs.insert(conv, (member, hist, joined));
     }
-    Reader { user: user.to_string(), convs }
+    Reader { user: user.to_string(), convs, outside }
 }
 /// May this person read message `seq` (and so its files)?
 pub fn may_read(hub: &dyn ChatHost, user: &str, seq: i64) -> bool {
@@ -379,7 +418,7 @@ pub fn may_read(hub: &dyn ChatHost, user: &str, seq: i64) -> bool {
     st.messages.iter().find(|m| m["seq"].as_i64() == Some(seq)).map(|m| m["deleted"] != json!(true) && rd.visible(m) && !m["keys"][user].is_null()).unwrap_or(false)
 }
 fn conv_member(hub: &dyn ChatHost, conv: &str, user: &str, us: &[(String, String, bool)]) -> bool {
-    if conv == "room" { return true; }
+    if conv == "room" { return !hub.chat().is_outside(user); } // # Everyone: the team's (T-460)
     if let Some(r) = conv.strip_prefix("dm:") { return r.split('|').any(|x| x == user); }
     let ctx = ctx!(hub, us.to_vec()); hub.chat().guilds.is_member(conv, user, &ctx)
 }
@@ -633,7 +672,7 @@ fn payload_text(x: &str) -> String {
 pub fn agent_say(hub: &dyn ChatHost, text: &str, to: &str, as_: &str, via: &str, conv: &str) -> i64 {
     let c = &hub.chat(); let us = users(hub);
     let conv = if to.is_empty() && guilds::is_guild_conv(conv) { conv.to_string() } else { String::new() };
-    let allowed = if conv.is_empty() { None } else { let ctx = ctx!(hub, us.clone()); Some(c.guilds.members(&conv, &ctx).unwrap_or_default()) };
+    let allowed = if conv.is_empty() { room_readers(c, to, &us) } else { let ctx = ctx!(hub, us.clone()); Some(c.guilds.members(&conv, &ctx).unwrap_or_default()) };
     let mid = crate::e2e::new_mid();
     let aad = crate::e2e::body_aad(AGENT, to, &mid, 3);
     let raw: [u8; 32] = pgm_core_internal::crypto::random_bytes(32).try_into().expect("32");
@@ -664,6 +703,7 @@ async fn agent_hear(hub: &dyn ChatHost, msg: &Value) {
     let off = hub.root().join("ai-host.off").exists();
     let off_note = |to: &str, conv: &str| { agent_say(hub, "I can't answer right now: my host paused the AI. Ask me again once it is back.", to, "", "", conv); };
     let from = s(msg, "from");
+    if c.is_outside(&from) { return; } // T-460: Unity is the team's AI; an account outside the team never calls her
     let call = |target: String, caller: String, conv: String| hub.agent_called(target, caller, conv);
     if msg["to"] == json!(AGENT) { if c.agent_read(msg).is_some() { if off { return off_note(&from, ""); } call(from.clone(), from, String::new()); } return; }
     if !s(msg, "to").is_empty() { return; }
@@ -800,6 +840,15 @@ fn clean_slots(keys: &Value, from: &str, to: &str, allowed: Option<&[String]>, u
     }
     out
 }
+/// Who may get a key slot of a # Everyone message (T-460): the team only, once someone is outside it (None = everyone, as
+/// before; a private message (`to`) keeps its own rule).
+fn room_readers(c: &Chat, to: &str, us: &[(String, String, bool)]) -> Option<Vec<String>> {
+    if !to.is_empty() { return None; }
+    let out = c.outside_list(); if out.is_empty() { return None; }
+    Some(us.iter().map(|x| x.0.clone()).filter(|x| !out.contains(x)).collect())
+}
+/// What an account outside the team is told when it reaches for the team's chat (T-460; the hub says the same for its routes).
+pub const OUTSIDE_TEAM: &str = "That is the team's, and this account is not in the team.";
 fn valid_jwk(k: &Value) -> bool { k.is_object() && k["kty"] == json!("EC") && k["crv"] == json!("P-256") && b64ok(&k["x"], 64) && b64ok(&k["y"], 64) && k.get("d").is_none() }
 fn mid_ok(m: &Value) -> bool { m.as_str().map(|x| x.len() == 22 && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')).unwrap_or(false) }
 
@@ -814,8 +863,9 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
     Some(match p {
         "/api/room/members" if get => {
             let keys = c.keys.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let mut list: Vec<Value> = hub.accounts().iter().map(|acc| { let pp = public_prefs(hub, acc); json!({ "username": acc.username, "display": acc.display, "nick": pp["nick"], "color": pp["color"], "profile": pp["profile"], "pub": keys.get(&acc.username).map(|k| k["pub"].clone()).unwrap_or(Value::Null) }) }).collect();
-            if agent_on { list.push(json!({ "username": AGENT, "display": c.agent_name, "nick": "", "color": Value::Null, "pub": c.agent_pub, "agent": true })); }
+            let seen: Vec<String> = people_for(hub, u, &us).into_iter().map(|x| x.0).collect(); // T-460: only the people this person is shown
+            let mut list: Vec<Value> = hub.accounts().iter().filter(|acc| seen.contains(&acc.username)).map(|acc| { let pp = public_prefs(hub, acc); json!({ "username": acc.username, "display": acc.display, "nick": pp["nick"], "color": pp["color"], "profile": pp["profile"], "pub": keys.get(&acc.username).map(|k| k["pub"].clone()).unwrap_or(Value::Null) }) }).collect();
+            if agent_on && !c.is_outside(u) { list.push(json!({ "username": AGENT, "display": c.agent_name, "nick": "", "color": Value::Null, "pub": c.agent_pub, "agent": true })); }
             answer(200, json!({ "members": list }))
         }
         "/api/room/mykey" if get => answer(200, c.keys.lock().unwrap_or_else(|e| e.into_inner()).get(u).cloned().unwrap_or(json!({}))),
@@ -830,6 +880,12 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
             let to = s(&b, "to"); let conv_in = s(&b, "conv"); let conv = if !conv_in.is_empty() && conv_in != "room" { conv_in } else { String::new() };
             let ctx = ctx!(hub, us.clone());
             if !conv.is_empty() && (!to.is_empty() || !guilds::is_guild_conv(&conv) || !c.guilds.is_member(&conv, u, &ctx)) { return Some(answer(400, json!({ "error": "Unknown conversation." }))); }
+            // T-460: an account outside the team never posts in # Everyone, never calls Unity (the team's AI), and writes privately
+            // only to the people it is shown (those it shares a conversation, a group or a server with)
+            if c.is_outside(u) {
+                if to.is_empty() && conv.is_empty() { return Some(answer(403, json!({ "error": OUTSIDE_TEAM }))); }
+                if !to.is_empty() && (to == AGENT || !people_for(hub, u, &us).iter().any(|x| x.0 == to)) { return Some(answer(400, json!({ "error": "Unknown recipient." }))); }
+            }
             let why = if to.is_empty() { c.guilds.post_check(if conv.is_empty() { "room" } else { &conv }, u, b.get("blob").is_some(), false, &ctx) } else { String::new() };
             if !why.is_empty() { return Some(answer(403, json!({ "error": why }))); }
             let v = &b["v"];
@@ -839,7 +895,7 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
             if b["ct"].as_str().map(|x| x.len() > MAX_CT).unwrap_or(false) { return Some(answer(413, json!({ "error": "That message is too large (voice clips can be up to about 2 minutes)." }))); }
             if !b64ok(&b["iv"], 64) || !b64ok(&b["ct"], MAX_CT) || !b["keys"].is_object() { return Some(answer(400, json!({ "error": "Bad message." }))); }
             if b.get("to").is_some() && !to.is_empty() && (to == u || !(us.iter().any(|x| x.0 == to) || (to == AGENT && agent_on))) { return Some(answer(400, json!({ "error": "Unknown recipient." }))); }
-            let allowed = if conv.is_empty() { None } else { Some(c.guilds.members(&conv, &ctx).unwrap_or_default()) };
+            let allowed = if conv.is_empty() { room_readers(c, &to, &us) } else { Some(c.guilds.members(&conv, &ctx).unwrap_or_default()) };
             let slots = clean_slots(&b["keys"], u, &to, allowed.as_deref(), &us, agent_on);
             if !slots.contains_key(u) { return Some(answer(400, json!({ "error": "Bad message." }))); }
             // its files (uploaded encrypted just before by this sender) now belong to this message: its number is taken first
@@ -868,7 +924,7 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
             let v = &b["v"];
             if !v.is_null() && !(matches!(v.as_u64(), Some(3 | 4)) && mid_ok(&b["mid"]) && (if m["mid"].is_string() { m["mid"] == b["mid"] } else { !c.store.lock().unwrap_or_else(|e| e.into_inner()).messages.iter().any(|x| x["mid"] == b["mid"]) })) { return Some(answer(400, json!({ "error": "Bad message." }))); }
             if m["blob"].is_string() && v.as_u64() != Some(4) { return Some(answer(400, json!({ "error": "Bad message." }))); }
-            let conv = s(&m, "conv"); let allowed = if conv.is_empty() { None } else { c.guilds.members(&conv, &ctx) };
+            let conv = s(&m, "conv"); let allowed = if conv.is_empty() { room_readers(c, &s(&m, "to"), &us) } else { c.guilds.members(&conv, &ctx) };
             let slots = clean_slots(&b["keys"], u, &s(&m, "to"), allowed.as_deref(), &us, agent_on);
             if !slots.contains_key(u) { return Some(answer(400, json!({ "error": "Bad message." }))); }
             let rev = { let mut st = c.store.lock().unwrap_or_else(|e| e.into_inner()); st.rev += 1; let rev = st.rev;
@@ -899,6 +955,7 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
             let known = |n: &String| n == AGENT || us.iter().any(|q| q.0 == *n);
             let dm = dm_of(&conv).filter(|(x, y)| x < y && known(x) && known(y));
             if conv != "room" && !dm.as_ref().map(|(x, y)| x == u || y == u).unwrap_or(false) && !c.guilds.is_member(&conv, u, &ctx) { return Some(answer(400, json!({ "error": "Unknown conversation." }))); }
+            if conv == "room" && c.is_outside(u) { return Some(answer(403, json!({ "error": OUTSIDE_TEAM }))); } // T-460
             if p == "/api/room/typing" {
                 let on = !(b["on"].is_null() || b["on"] == json!(false) || b["on"] == json!(0) || b["on"] == json!(""));
                 let may = dm.is_some() || c.guilds.post_check(&conv, u, false, true, &ctx).is_empty();
@@ -954,11 +1011,12 @@ pub async fn route(hub: &dyn ChatHost, r: &Req, a: &Account) -> Option<Resp> {
         "/api/presence/time" if get => {
             let target = r.param("user").filter(|x| !x.is_empty()).unwrap_or_else(|| u.to_string());
             let Some(acc) = hub.account(&target) else { return Some(answer(404, json!({ "error": "No such person." }))); };
+            if target != u && !people_for(hub, u, &us).iter().any(|x| x.0 == target) { return Some(answer(404, json!({ "error": "No such person." }))); } // T-460
             let today = crate::activity::day_of(now_ms()); let (from, to) = (r.param("from").filter(|x| !x.is_empty()).unwrap_or_else(|| today.clone()), r.param("to").filter(|x| !x.is_empty()).unwrap_or(today));
             c.acct.lock().unwrap_or_else(|e| e.into_inner()).flush(now_ms());
             match crate::activity::days(&acc.dir, &from, &to, target == u) { Ok(days) => answer(200, json!({ "user": target, "from": from, "to": to, "workGapMs": gap_ms(hub), "days": days })), Err(e) => answer(400, json!({ "error": e })) }
         }
-        "/api/presence" if get => answer(200, json!({ "people": status_list(hub, u, &us) })),
+        "/api/presence" if get => answer(200, json!({ "people": status_list(hub, u, &people_for(hub, u, &us)) })),
         "/api/presence/me" if get => answer(200, status_of(hub, u, u, now_ms())),
         "/api/presence/me" if post => match set_manual(hub, a, &b) {
             Ok(text_changed) => { if text_changed { c.keys_changed(); } else { c.room_changed(); } answer(200, status_of(hub, u, u, now_ms())) }
@@ -1036,10 +1094,11 @@ fn room_answer(hub: &dyn ChatHost, r: &Req, u: &str, us: &[(String, String, bool
         } else { let since: i64 = r.param("since").and_then(|x| x.parse::<f64>().ok()).map(|f| f as i64).unwrap_or(0); let l: Vec<&Value> = mine.into_iter().filter(|m| m["seq"].as_i64().unwrap_or(0) > since).collect(); let k = l.len().saturating_sub(300); l[k..].to_vec() };
         (pick.into_iter().map(strip).collect(), st.seq, st.rev)
     };
+    let ppl = people_for(hub, u, us); // T-460: the people this reader is shown
     let mut seen_out = Map::new();
     for (who, convs) in c.seen.lock().unwrap_or_else(|e| e.into_inner()).iter() { for (cv, v) in convs.as_object().cloned().unwrap_or_default() { if rd.sees_conv(&cv) { seen_out.entry(who.clone()).or_insert(json!({}))[&cv] = v; } } }
-    answer(200, json!({ "messages": out, "latest": latest, "latestRev": latest_rev, "seen": seen_out, "shares": hub.shares_for(u), "ver": c.room_ver.load(Ordering::SeqCst), "keysVer": c.keys_ver.load(Ordering::SeqCst), "guildsVer": c.guilds.version(), "notesVer": hub.notes_version(),
-        "status": status_list(hub, u, us), "online": c.online(us), "presence": c.presence_list(us), "typing": typing_for(hub, u, us), "older": older }))
+    answer(200, json!({ "messages": out, "latest": latest, "latestRev": latest_rev, "seen": seen_out, "shares": hub.shares_for(u), "ver": c.room_ver.load(Ordering::SeqCst), "keysVer": c.keys_ver.load(Ordering::SeqCst), "guildsVer": c.guilds.version(), "notesVer": hub.notes_version(), "docsVer": hub.docs_version(),
+        "status": status_list(hub, u, &ppl), "online": c.online(&ppl), "presence": c.presence_list(&ppl), "typing": typing_for(hub, u, us), "older": older }))
 }
 /// How much of a conversation a page gets at first, and per "Loading history…" (characters of text, cut at a message).
 pub const HISTORY_CHARS: usize = 10_000;
@@ -1265,12 +1324,18 @@ pub fn front(hub: &dyn ChatHost, what: &str, b: &Value) -> Value {
 /// The team tools of a Work run (bridge/team.js): post as "<person> · Claude", who is here, servers, the wider picture.
 pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> Value {
     let c = &hub.chat(); let us = users(hub); let u = a.username.as_str();
+    // T-460: the people this person is shown (an account outside the team: only those it shares a conversation, a group or a
+    // server with; a team member: the team and the outside accounts they share one with). Servers and groups still use `us`.
+    let vis = people_for(hub, u, &us); let outside = c.is_outside(u);
     let ok = |v: Value| json!({ "ok": true, "result": v }); let no = |e: String| json!({ "ok": false, "error": e });
     let disp = |x: &str| hub.name_of(x);
+    // T-511: a message a run posts says which AI it was, as the hub named its run ("Sponge · DeepSeek"), never "· Claude"
+    // for a model of another family; a caller with no label keeps the old name.
+    let label = args["_label"].as_str().filter(|l| !l.trim().is_empty()).map(String::from).unwrap_or_else(|| format!("{} · Claude", disp(u)));
     let now = now_ms() as i64;
     // (plans/presence.md: with the label, working / accepting work, do not disturb and the status text, so an AI can check
     // before it assigns or messages)
-    let people = || -> Vec<Value> { c.presence_list(&us).into_iter().map(|p| { let seen = p["seen"].as_i64().unwrap_or(0); let st = status_of(hub, &s(&p, "user"), u, now as u64); json!({ "user": p["user"], "name": disp(&s(&p, "user")), "state": if p["online"] == json!(true) { if p["idle"] == json!(true) { "away" } else { "online" } } else { "offline" }, "presence": st["presence"], "label": st["label"], "working": st["working"], "workingSessions": st["workingSessions"], "acceptingWork": st["acceptingWork"], "dnd": st["dnd"], "text": st["text"], "since": st["since"], "where": st["where"], "screen": s(&p, "screen"), "lastSeen": if seen > 0 { json!(guilds_iso(seen)) } else { Value::Null }, "agoMin": if seen > 0 { json!(((now - seen) as f64 / 60000.0).round() as i64) } else { Value::Null } }) }).collect() };
+    let people = || -> Vec<Value> { c.presence_list(&vis).into_iter().map(|p| { let seen = p["seen"].as_i64().unwrap_or(0); let st = status_of(hub, &s(&p, "user"), u, now as u64); json!({ "user": p["user"], "name": disp(&s(&p, "user")), "state": if p["online"] == json!(true) { if p["idle"] == json!(true) { "away" } else { "online" } } else { "offline" }, "presence": st["presence"], "label": st["label"], "working": st["working"], "workingSessions": st["workingSessions"], "acceptingWork": st["acceptingWork"], "dnd": st["dnd"], "text": st["text"], "since": st["since"], "where": st["where"], "screen": s(&p, "screen"), "lastSeen": if seen > 0 { json!(guilds_iso(seen)) } else { Value::Null }, "agoMin": if seen > 0 { json!(((now - seen) as f64 / 60000.0).round() as i64) } else { Value::Null } }) }).collect() };
     match name {
         "team_channel_create" | "team_group_create" => {
             let ctx = ctx!(hub, us.clone());
@@ -1290,7 +1355,8 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
             let usage = hub.usage_status(a);
             let fmt = |w: &Value| if !w.is_object() { Value::Null } else { json!({ "source": w["source"], "status": w["status"], "usedPercent": w["utilization"].as_f64().map(|x| json!((x * 100.0).round() as i64)).unwrap_or(Value::Null), "resetsInMin": w["resetsAt"].as_f64().map(|r| json!(((r - now as f64) / 60000.0).round().max(0.0) as i64)).unwrap_or(Value::Null) }) };
             let mins = |t: &Value| t.as_str().and_then(|x| chrono::DateTime::parse_from_rfc3339(x).ok()).map(|d| json!(((now - d.timestamp_millis()) as f64 / 60000.0).round() as i64)).unwrap_or(Value::Null);
-            let hosts: Vec<Value> = hub.ai_hosts_status().into_iter().map(|h| json!({ "nickname": h["nickname"], "owner": if s(&h, "user").is_empty() { String::new() } else { disp(&s(&h, "user")) }, "state": if h["online"] == json!(true) { "up" } else { "down" }, "sinceMin": mins(&h["since"]), "lastSeenMin": mins(&h["seen"]), "version": s(&h, "version"), "offers": h["providers"] })).collect();
+            // (an account outside the team never uses the AI hosts: it is not shown them, T-460)
+            let hosts: Vec<Value> = if outside { vec![] } else { hub.ai_hosts_status() }.into_iter().map(|h| json!({ "nickname": h["nickname"], "owner": if s(&h, "user").is_empty() { String::new() } else { disp(&s(&h, "user")) }, "state": if h["online"] == json!(true) { "up" } else { "down" }, "sinceMin": mins(&h["since"]), "lastSeenMin": mins(&h["seen"]), "version": s(&h, "version"), "offers": h["providers"] })).collect();
             let ppl: Vec<Value> = people().into_iter().map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("lastSeen"); } p }).collect();
             ok(json!({ "you": u, "people": ppl, "calls": in_calls, "sharedWorkSessions": shares, "aiHosts": hosts, "usage": { "fiveHour": fmt(&usage["five_hour"]), "sevenDay": fmt(&usage["seven_day"]), "context": usage["context"] } }))
         }
@@ -1299,8 +1365,9 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
             if text.is_empty() { return no("team_say needs \"text\".".into()); }
             let to = s(args, "to").trim().to_lowercase(); let conv = s(args, "conv").trim().to_string();
             if !to.is_empty() && !conv.is_empty() { return no("Give either \"to\" (a private message) or \"conv\" (a channel / group), not both.".into()); }
+            if outside && to.is_empty() && (conv.is_empty() || conv == "room") { return no(OUTSIDE_TEAM.into()); } // T-460: never # Everyone
             if !to.is_empty() {
-                if !us.iter().any(|x| x.0 == to) { return no(format!("No account called \"{to}\".")); }
+                if !vis.iter().any(|x| x.0 == to) { return no(format!("No account called \"{to}\".")); }
                 if !c.has_key(&to) { return no(format!("{} has no chat key yet (they have not signed in since chat was added), so nothing can be encrypted for them.", disp(&to))); }
             }
             if !conv.is_empty() && conv != "room" {
@@ -1311,7 +1378,6 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
             // the person's own rules where they post: timeouts, permissions, the new-member wait, slowmode
             let place = if conv.is_empty() || conv == "room" { "room".to_string() } else { conv.clone() };
             if to.is_empty() { let ctx = ctx!(hub, us.clone()); let why = c.guilds.post_check(&place, u, false, false, &ctx); if !why.is_empty() { return no(why); } }
-            let label = format!("{} · Claude", disp(u));
             let seq = agent_say(hub, &text, &to, &label, u, if conv != "room" { &conv } else { "" });
             if to.is_empty() { c.guilds.note_post_by(&place, u); }
             ok(json!({ "posted": true, "seq": seq, "as": label, "to": if !to.is_empty() { to } else if !conv.is_empty() && conv != "room" { conv } else { "everyone".into() } }))
@@ -1323,13 +1389,13 @@ pub fn team_tool(hub: &dyn ChatHost, name: &str, args: &Value, a: &Account) -> V
         }
         "team_presence" => {
             let mut list = people();
-            for (x, _, _) in &us { if !list.iter().any(|p| p["user"] == json!(x)) { let st = status_of(hub, x, u, now as u64); list.push(json!({ "user": x, "name": disp(x), "state": "offline", "presence": st["presence"], "label": st["label"], "working": st["working"], "workingSessions": st["workingSessions"], "acceptingWork": st["acceptingWork"], "dnd": st["dnd"], "text": st["text"], "since": st["since"], "where": st["where"], "screen": "", "lastSeen": Value::Null, "agoMin": Value::Null })); } }
+            for (x, _, _) in &vis { if !list.iter().any(|p| p["user"] == json!(x)) { let st = status_of(hub, x, u, now as u64); list.push(json!({ "user": x, "name": disp(x), "state": "offline", "presence": st["presence"], "label": st["label"], "working": st["working"], "workingSessions": st["workingSessions"], "acceptingWork": st["acceptingWork"], "dnd": st["dnd"], "text": st["text"], "since": st["since"], "where": st["where"], "screen": "", "lastSeen": Value::Null, "agoMin": Value::Null })); } }
             ok(json!({ "you": u, "people": list }))
         }
         // "tell me when X is available / back" (T-264): remembered per asker (5 at most, 24 h), answered by the status event
         "notify_when_available" => {
             let who = s(args, "user").trim().to_lowercase();
-            let target = us.iter().find(|x| x.0 == who).or_else(|| us.iter().find(|x| x.1.to_lowercase() == who || disp(&x.0).to_lowercase() == who)).map(|x| x.0.clone());
+            let target = vis.iter().find(|x| x.0 == who).or_else(|| vis.iter().find(|x| x.1.to_lowercase() == who || disp(&x.0).to_lowercase() == who)).map(|x| x.0.clone());
             let Some(target) = target else { return no(format!("No account called \"{who}\".")); };
             if target == u { return no("That is you: you know when you are available.".into()); }
             let what = { let w = s(args, "what").trim().to_lowercase(); if w.is_empty() { "available".to_string() } else { w } };

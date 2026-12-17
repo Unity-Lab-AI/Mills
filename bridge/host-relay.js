@@ -33,7 +33,8 @@ function refreshLogin(p, { sandbox, log = () => {}, claudeCommand = 'claude' } =
   if (refreshing.has(kind)) return refreshing.get(kind);
   fs.mkdirSync(sandbox, { recursive: true });
   const cmd = kind === 'claude-relay' ? String(p.command || claudeCommand) : String(p.command || 'codex');
-  const args = kind === 'claude-relay' ? ['-p', '--strict-mcp-config', '--max-turns', '1', '--model', 'claude-haiku-5-5'] : ['exec', '--skip-git-repo-check', '-s', 'read-only', 'Reply with OK.'];
+  // no --model for Claude: a pinned one is retired one day and the refresh then fails; Claude Code picks its own
+  const args = kind === 'claude-relay' ? ['-p', '--strict-mcp-config', '--max-turns', '1'] : ['exec', '--skip-git-repo-check', '-s', 'read-only', 'Reply with OK.'];
   const env = { ...process.env, ...(kind === 'claude-relay' ? { CLAUDE_CONFIG_DIR: RELAYS[kind].dir(p) } : { CODEX_HOME: RELAYS[kind].dir(p) }) };
   delete env.ANTHROPIC_BASE_URL; delete env.ANTHROPIC_AUTH_TOKEN; delete env.ANTHROPIC_API_KEY;
   const pr = new Promise((resolve) => {

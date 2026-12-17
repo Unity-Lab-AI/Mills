@@ -23,13 +23,21 @@ async fn manifest(hub: &str, session: &str) -> Result<(vr_core::update::Manifest
     let (s, base): (vr_core::update::Signed, &str) = match if session.is_empty() { Err(vr_core::Error::msg("not signed in")) } else { c.get(&format!("/api/native{q}")).await } {
         Ok(s) => (s, "/api/native"),
         // not signed in, or a hub before 4.0.0 (it has no /api/native): the old public route, which 4.0.0 hubs refuse
-        Err(e) => match c.get(&format!("/api/pub/native{q}")).await { Ok(s) => (s, "/api/pub/native"), Err(_) => return Err(if session.is_empty() { "Sign in on the hub's page first: updates need a VibeRoller account.".into() } else { e.to_string() }) },
+        // signed in and the hub answers 404: it has no release for the target this copy was built for (a copy built
+        // elsewhere). Said in full: "Nothing built for that app and target" told nobody what to do
+        Err(e) => match c.get(&format!("/api/pub/native{q}")).await { Ok(s) => (s, "/api/pub/native"), Err(_) => return Err(if session.is_empty() { "Sign in on the hub's page first: updates need a VibeRoller account.".into() } else { no_release_text(e.code(), &e.to_string()) }) },
     };
     let m = vr_core::update::verify(&s, None).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let f = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == "vr-desktop").cloned();
     Ok((m, f, base))
+}
+/// What the app says when the hub refused the release: 404 = no build for this app's target (it can never update
+/// itself here), anything else in the hub's own words.
+fn no_release_text(status: u16, said: &str) -> String {
+    let (blocked, why) = vr_core::update::no_release("vr-desktop", TARGET, status);
+    if blocked { let mut t = why; if let Some(c) = t.get_mut(0..1) { c.make_ascii_uppercase(); } t } else { said.to_string() }
 }
 /// Downloads, checks and swaps in the new version; true when the app should restart on it.
 pub async fn apply(hub: &str, session: &str) -> Result<bool, String> {

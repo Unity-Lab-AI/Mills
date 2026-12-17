@@ -314,9 +314,9 @@ impl Machine {
     fn proc_list(&self, sc: &Scope, _a: &Value) -> Done {
         if !sc.unrestricted && !sc.tools.proc_list { return Err(Fail::Denied("process listing is off in this scope".into())); }
         let own = self.jobs.children.all();
-        let mut v: Vec<Value> = list_processes().into_iter().take(1000).map(|(pid, name)| json!({ "pid": pid, "name": name, "ownChild": own.contains(&pid) })).collect();
-        v.sort_by_key(|x| x["pid"].as_u64().unwrap_or(0));
-        Ok((json!({ "processes": v, "kill": match sc.tools.proc_kill { KillMode::None => "off", KillMode::OwnChildren => "own-children (only what a tool here started)", KillMode::Any => if sc.kill_any_allowed() { "any" } else { "own-children (any needs a whole-system scope)" } } }), 0))
+        let (kept, total) = pick_processes(list_processes(), &own, 1000);
+        let v: Vec<Value> = kept.into_iter().map(|(pid, name, mine)| json!({ "pid": pid, "name": name, "ownChild": mine })).collect();
+        Ok((json!({ "processes": v, "total": total, "truncated": total > 1000, "kill": match sc.tools.proc_kill { KillMode::None => "off", KillMode::OwnChildren => "own-children (only what a tool here started)", KillMode::Any => if sc.kill_any_allowed() { "any" } else { "own-children (any needs a whole-system scope)" } } }), 0))
     }
     fn proc_kill(&self, sc: &Scope, a: &Value) -> Done {
         let Some(pid) = a["pid"].as_u64().map(|p| p as u32).filter(|p| *p > 1) else { return Err(Fail::Error("pid is the process number.".into())) };
@@ -349,13 +349,18 @@ impl Machine {
 #[path = "exec_tests.rs"]
 mod tests;
 
-/// Is this process running with administrator / root rights? (The shell is never run that way.)
+/// Is this process running with administrator / root rights? (The shell is never run that way.) VR_MACHINE_ALLOW_ROOT=1 lets
+/// the regression suite run its linked machines as root, and only in a `test-hooks` build: a release build has no way round it.
 fn is_elevated() -> bool {
     #[cfg(unix)]
-    { let root = unsafe { libc::geteuid() } == 0; root && std::env::var("VR_MACHINE_ALLOW_ROOT").ok().as_deref() != Some("1") }
+    { root_refused(unsafe { libc::geteuid() } == 0, if cfg!(feature = "test-hooks") { std::env::var("VR_MACHINE_ALLOW_ROOT").ok() } else { None }.as_deref()) }
     #[cfg(not(unix))]
     { false }
 }
+/// The pure rule of `is_elevated` (testable without being root): root is refused unless a `test-hooks` build has
+/// VR_MACHINE_ALLOW_ROOT=1.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn root_refused(root: bool, allow: Option<&str>) -> bool { root && !(cfg!(feature = "test-hooks") && allow == Some("1")) }
 
 fn kill_one(pid: u32) {
     #[cfg(unix)]
@@ -364,6 +369,16 @@ fn kill_one(pid: u32) {
     { let _ = { #[allow(unused_mut)] let mut c = std::process::Command::new("taskkill"); #[cfg(windows)] { { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }; } /* CREATE_NO_WINDOW */ c }.args(["/PID", &pid.to_string(), "/F"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
 }
 
+/// (pid, name, own child) for the list, at most `cap`, and how many there were. A busy machine has more processes than
+/// that: what a tool started is always kept, then the newest others (highest pid), never an arbitrary cut of /proc (T-413).
+fn pick_processes(all: Vec<(u32, String)>, own: &[u32], cap: usize) -> (Vec<(u32, String, bool)>, usize) {
+    let total = all.len();
+    let mut v: Vec<(u32, String, bool)> = all.into_iter().map(|(p, n)| (p, n, own.contains(&p))).collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2).then(b.0.cmp(&a.0)));
+    v.truncate(cap);
+    v.sort_by_key(|x| x.0);
+    (v, total)
+}
 fn list_processes() -> Vec<(u32, String)> {
     #[cfg(target_os = "linux")]
     {

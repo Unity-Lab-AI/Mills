@@ -121,7 +121,9 @@ async fn handle(hub: Arc<Hub>, req: Request<Incoming>, peer: SocketAddr) -> Resp
     let (r, parts) = match kit::read(req, peer, MAX_BODY).await { Ok(x) => x, Err(too_big) => return with_front(too_big) };
     // the page's own origins only (bridge/server.js does the same for what it answers): another site's page gets 403;
     // the APIs with their own keys (/v1, /node, /llm) and the internal ones are not for pages
-    let cors = if ["/internal/", "/node/", "/v1", "/llm/", "/llm-relay/", "/or-relay/", "/__front/"].iter().any(|x| r.path.starts_with(x)) { None } else { r.header("origin").map(String::from) };
+    // (MCP connectors, T-412: their endpoint, OAuth and metadata carry their own secrets, never a cookie, and answer any origin)
+    let mcp = ["/mcp/", "/mcp-oauth/", "/mcp-link/", "/.well-known/"].iter().any(|x| r.path.starts_with(x)) || modules::connectors::is_connector_host(&hub, &r);
+    let cors = if mcp || ["/internal/", "/node/", "/v1", "/llm/", "/llm-relay/", "/or-relay/", "/__front/"].iter().any(|x| r.path.starts_with(x)) { None } else { r.header("origin").map(String::from) };
     if let Some(o) = &cors {
         if !hub.allowed_origin(o) { return with_front(json(403, &serde_json::json!({ "error": "Origin not allowed" }))); }
         if r.method == hyper::Method::OPTIONS { return with_front(kit::preflight(o)); }
@@ -186,9 +188,10 @@ pub async fn internal(hub: &Hub, path: &str, body: String) -> Option<(u16, Bytes
 /// Every answer: who answered, and the hardening the JavaScript hub puts on its own (no sniffing, no referrer, never framed).
 fn with_front(r: Response<Body>) -> Response<Body> { kit::harden(r, ("x-vr-front", crate::VERSION)) }
 impl Hub {
-    /// config allowedOrigins, this machine's own addresses, and config publicUrl (bridge/server.js).
+    /// config allowedOrigins, this machine's own addresses, and config publicUrl (bridge/server.js). None configured:
+    /// only those (the GitHub Pages copy of the page is gone, 5.83.0: Forgejo only).
     pub fn allowed_origin(&self, o: &str) -> bool {
-        let list = self.cfg.get("allowedOrigins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_else(|| vec!["https://unity-lab-ai.github.io".into()]);
+        let list = self.cfg.get("allowedOrigins").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         kit::origin_allowed(o, &list, self.cfg.port, self.cfg.get("publicUrl").and_then(|v| v.as_str()).unwrap_or(""))
     }
 }

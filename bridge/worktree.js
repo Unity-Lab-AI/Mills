@@ -116,8 +116,10 @@ function checkProjectName(n) {
   return n;
 }
 // git needs an author for commits this tool makes (a server account may have no global identity); people's own
-// commits in Work runs use whatever identity the machine has
-const identity = (repo, who) => (tryGit(repo, 'config', 'user.name').out ? [] : ['-c', `user.name=${who}`, '-c', `user.email=${who}@viberoller.local`]);
+// commits in Work runs use whatever identity the machine has. Both halves are asked: git can take user.name from one
+// place and user.email from nowhere, and a commit that has a name but no email still fails "Author identity unknown"
+// (the truthiness of a failed probe's error text hid that, R140, 5.99.0).
+const identity = (repo, who) => (tryGit(repo, 'config', 'user.name').ok && tryGit(repo, 'config', 'user.email').ok ? [] : ['-c', `user.name=${who}`, '-c', `user.email=${who}@viberoller.local`]);
 const remoteUrl = (repo) => tryGit(repo, 'remote', 'get-url', 'origin').ok ? tryGit(repo, 'remote', 'get-url', 'origin').out : '';
 const integrationBranch = (repo) => (branchExists(repo, DEVELOP) ? DEVELOP : (tryGit(repo, 'symbolic-ref', '--short', 'HEAD').out || MAIN));
 const peopleOf = (root) => (fs.existsSync(root) ? fs.readdirSync(root).filter((d) => USERNAME_RE.test(d) && fs.existsSync(path.join(root, d, '.git'))).sort() : []);
@@ -225,6 +227,49 @@ function pushAll(dir, branch, skip = []) {
     results.push(`${remote}: ${r.ok ? 'pushed' : 'push failed (' + lastLine(r.out) + ')'}`);
   }
   return results;
+}
+
+// Saving what a run has (T-528): the attention ladder calls this when nobody answers "Are you still there?".
+// `save <user> [--session <hex>] [--project <name>] [--dir <path>] [-m <message>]`: commits everything in that worktree
+// and pushes the branch. Never commits onto the branch everyone builds on (the project's integration branch, or main):
+// there the work goes to a `wip/<user>-<stamp>` branch which is pushed, and the worktree is put back where it was, so
+// nothing on the shared branch moves while nobody is looking. A failed push is said, never fatal: the commit is local
+// and the note in the worktree says so.
+function save(username, message, { sid, projectName, dir: given } = {}) {
+  checkUser(username);
+  const p = project(projectName);
+  const dir = given ? path.resolve(given) : (sid ? sessionWt(username, sid, projectName).dir : ensure(username, projectName).dir);
+  if (!fs.existsSync(dir) || !tryGit(dir, 'rev-parse', '--git-dir').ok) throw new Error(`No git worktree at ${dir}, so there is nothing to save.`);
+  const branch = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const shared = [p.main, 'main', 'master', 'develop'].filter(Boolean);
+  const lines = [];
+  const msg = message || `Work saved (${username} was away)`;
+  const commitAll = () => {
+    if (!dirty(dir)) return false;
+    git(dir, 'add', '-A');
+    git(dir, ...identity(dir, username), 'commit', '-q', '-m', msg);
+    return true;
+  };
+  let pushBranch = branch;
+  if (shared.includes(branch)) {
+    // the integration branch: the work goes aside, the branch stays as everyone left it
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
+    const wip = `wip/${username}-${stamp}`;
+    git(dir, 'checkout', '-q', '-b', wip);
+    const committed = commitAll();
+    const pushed = pushAll(dir, wip, ['upstream']);
+    git(dir, 'checkout', '-q', branch);
+    if (dir !== path.join(p.root, username) && !fs.existsSync(dir)) lines.push(`(${dir} went with the branch)`);
+    lines.push(committed ? `Committed on ${wip} (${git(dir, 'rev-parse', '--short', wip)}).` : `Nothing to commit (${wip} carries what ${branch} had).`);
+    lines.push(`${wip} pushed: ${pushed.join('; ') || 'no remote'}.`);
+    lines.push(`${branch} is where everyone left it; the work is on ${wip}.`);
+  } else {
+    const committed = commitAll();
+    const pushed = pushAll(dir, branch, ['upstream']);
+    lines.push(committed ? `Committed on ${branch} (${git(dir, 'rev-parse', '--short', 'HEAD')}).` : `Nothing new to commit; ${branch} was as it is.`);
+    lines.push(`${branch} pushed: ${pushed.join('; ') || 'no remote'}.`);
+  }
+  return lines.join('\n');
 }
 
 // ---------- Forgejo as the source of truth ----------
@@ -466,6 +511,18 @@ function versionGate(repo, base, branch) {
     + `Set versions.json (and the CHANGELOG section) to ${a}.${b}.${c + 1} for fixes and small changes, ${a}.${b + 1}.0 for moderate to large features or anything that could break, or ${a + 1}.0.0 for a rework of half the codebase or more; commit, then merge again.`;
 }
 
+// T-424: tell the live hub's auto-documentation that a project's integration branch moved: a file per project in the
+// hub's data (<host folder>/Docs/merged/<project>, the merged commit in it), which the hub takes within seconds and
+// regenerates that project's Reference pages. Nothing here waits for it and nothing can fail the merge because of it
+// (the hub's pickup and its hourly catch-up find the move anyway). Only where git ignores it (the host folder's
+// .gitignore keeps its data out), so a nudge never makes a checkout look mid-work.
+function nudgeDocs(name, head) {
+  try {
+    if (!tryGit(REPO, 'check-ignore', '-q', `Docs/merged/${name}`).ok) return;
+    const d = path.join(REPO, 'Docs', 'merged'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), String(head || '') + '\n');
+  } catch { /* the docs follow at the next pickup */ }
+}
+
 // A throwaway detached checkout of one commit (so nobody's checkout is touched), removed again by done().
 function scratch(p, at) {
   const dir = path.join(p.root, `_merge-${process.pid}-${Date.now()}`);
@@ -503,6 +560,7 @@ function merge(username, projectName) {
       const pushed = tryGit(s.dir, 'push', 'origin', `HEAD:refs/heads/${main}`);
       if (!pushed.ok) throw new Error(`Pushing to Forgejo failed, so nothing was merged anywhere (${lastLine(pushed.out)}). ${/could not read|auth|denied|403|401/i.test(pushed.out) ? NO_TOKEN[0].toUpperCase() + NO_TOKEN.slice(1) + ', then merge again.' : 'If Forgejo moved meanwhile, merge again.'}`);
       lines.push(`Merged ${branch} into ${main} (${short(head)})${p.hub ? '' : ' of ' + p.name} and pushed it to Forgejo.`);
+      nudgeDocs(p.name, head);
       // T-326: develop is what the dev hub runs; it is tried there before it can go live
       if (p.hub && main === DEVELOP && devState().installed) lines.push(`${DEVELOP} (${short(head)}) now deploys to the dev hub within a minute (its auto-deploy health-checks it and marks it verified; "node bridge/worktree.js dev" shows where it is). Try it there: "live" goes ahead only once dev has verified this exact commit.`);
       fetchOrigin(repo);
@@ -512,6 +570,7 @@ function merge(username, projectName) {
       if (at) { if (dirty(at.dir)) throw new Error(`${main} has uncommitted changes in ${at.dir}; nothing was merged.`); git(at.dir, 'merge', '--ff-only', '-q', head); }
       else git(repo, 'update-ref', 'refs/heads/' + main, head, before); // fails if the branch moved meanwhile
       lines.push(`Merged ${branch} into ${main} (${short(head)})${p.hub ? '' : ' of ' + p.name}.`);
+      nudgeDocs(p.name, head);
     }
   } finally { s.done(); }
   const ff = tryGit(dir, 'merge', '--ff-only', '-q', upstreamOf(repo, main)); // keep the worker branch level with the integration branch
@@ -594,13 +653,8 @@ async function live(opts = {}) {
   const at = worktrees().find((w) => w.branch === MAIN);
   if (!at) throw new Error(`No checkout has ${MAIN} checked out; the host folder should.`);
   if (dirty(at.dir)) throw new Error(`${MAIN} has uncommitted changes in ${at.dir}. Somebody is mid-work there; sort that out first.`);
-  const deploy = () => { // the latest Pages deploy run for main (best effort: gh may be missing or logged out)
-    try {
-      const out = execFileSync('gh', ['run', 'list', '-R', 'Unity-Lab-AI/Mills', '-L', '1', '--json', 'status,conclusion,url,headSha'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-      const run = JSON.parse(out)[0];
-      return run ? `Pages deploy of ${String(run.headSha).slice(0, 7)}: ${run.status}${run.conclusion ? ' / ' + run.conclusion : ''} ${run.url}` : 'Pages deploy: no run found';
-    } catch { return 'Pages deploy: could not ask gh; check https://github.com/Unity-Lab-AI/Mills/actions'; }
-  };
+  // what ships main is the lab server's own auto-deploy (deploy/autodeploy.sh) from Forgejo; nothing on GitHub (5.82.2)
+  const deploy = () => 'The lab server\'s auto-deploy ships it from Forgejo; its log (autodeploy.log next to the hub) says when it is verified.';
   // The restart flag must land in the RUNNING hub's bridge folder: the main checkout's (at.dir), never this
   // script's own copy (a worktree's bridge/.restart restarts nothing — that mistake shipped once).
   const restart = () => {
@@ -750,13 +804,13 @@ async function visibility(full, which) {
   return `${r.full_name} is now ${r.private ? 'private' : 'public'}.`;
 }
 
-module.exports = { ensure, repair, project, listProjects, create, clone, freshness, describe, update, renew, sessionFreshness, sessionUpdate, sessionHome, fjRepos, fjCreate, publish, tag, deployKey, visibility, pushAll, WT_ROOT, REPO, PROJECTS_ROOT, HUB_PROJECT };
+module.exports = { save, ensure, repair, project, listProjects, create, clone, freshness, describe, update, renew, sessionFreshness, sessionUpdate, sessionHome, fjRepos, fjCreate, publish, tag, deployKey, visibility, pushAll, WT_ROOT, REPO, PROJECTS_ROOT, HUB_PROJECT };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const take = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv.splice(i, 2)[1] || '' : ''; };
   const skipDev = argv.includes('--skip-dev') ? take('--skip-dev') : null; // null = not given; '' = given without its reason
-  const repoArg = take('--repo'), pj = take('--project') || undefined, desc = take('--description'), sid = take('--session');
+  const repoArg = take('--repo'), pj = take('--project') || undefined, desc = take('--description'), sid = take('--session'), dirArg = take('--dir');
   const priv = argv.includes('--private'); if (priv) argv.splice(argv.indexOf('--private'), 1);
   const [cmd, user, ...rest] = argv;
   const fail = (e) => { console.error(e.message); process.exit(1); };
@@ -799,6 +853,7 @@ if (require.main === module) {
     else if (cmd === 'update') console.log(update(checkUser(user), pj).join('\n'));
     else if (cmd === 'renew') console.log(renew(user, pj).join('\n'));
     else if (cmd === 'commit') console.log(commit(user, rest.join(' '), pj));
+    else if (cmd === 'save') console.log(save(user, rest.join(' '), { sid, projectName: pj, dir: dirArg }));
     else if (cmd === 'sync') console.log(sync(user, pj));
     else if (cmd === 'merge') console.log(merge(user, pj));
     else if (cmd === 'live') {

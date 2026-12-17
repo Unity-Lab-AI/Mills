@@ -4,6 +4,12 @@
 // `queued`, T-284), each a click away. The queue itself stays the page's (web/index.html: `queue`, `sendNowMessage`,
 // saved whole to /api/work/queue): this panel only reads it and asks the page to change it, so nothing about how the hub
 // keeps it changed.
+//
+// Each queued entry carries a kind (T-522/T-523): 'after' (the default: it goes when the current reply ends) or
+// 'interject' (it reaches the run at its next pause, between two tool calls). They are shown apart: a label on the row
+// and a count in the summary. A run started with streamed input takes an interject at its next pause: the hub writes it
+// down the run's stdin and says so (interject_taken), and the page drops that entry from its own queue. Any other entry
+// waits for the end of the reply, as before.
 // Loaded before the main page script. The pure helpers at the top (no DOM) and mount() with a plain element API are what
 // the suite runs in node (R526).
 (function () {
@@ -20,12 +26,25 @@
     const text = m.slice(0, f.index);
     return names.length ? (text ? text + '\n' : '') + '[attached: ' + names.join(', ') + ']' : text;
   }
+  // a queue entry as stored: a string is a message that goes after this reply; an object carries text and its kind
+  // ('after' when absent, or 'interject', which waits for the run's next pause)
+  function qentry(t) {
+    if (typeof t === 'string') return { text: t, qkind: 'after' };
+    const text = String((t && (t.text !== undefined ? t.text : t.message)) || '');
+    return { text, qkind: t && t.kind === 'interject' ? 'interject' : 'after' };
+  }
   // what is still to go, in the order it goes: "Send now" first, then the queue
   function items(queue, sendNow) {
     const out = [];
     if (typeof sendNow === 'string' && sendNow) out.push({ kind: 'now', at: -1, text: sendNow });
-    (queue || []).forEach((t, i) => out.push({ kind: 'queued', at: i, text: String(t) }));
+    (queue || []).forEach((t, i) => { const e = qentry(t); out.push({ kind: 'queued', at: i, text: e.text, qkind: e.qkind }); });
     return out;
+  }
+  // how many of the open session's messages go at the next pause (the rest go after this reply)
+  function counts(list) {
+    const n = { here: 0, after: 0, interject: 0 };
+    for (const x of list) { n.here++; if (x.kind === 'queued' && x.qkind === 'interject') n.interject++; else n.after++; }
+    return n;
   }
   // copy all: every message as written, in order, a rule between them
   const copyText = (list) => list.map((x) => plain(x.text)).join('\n\n---\n\n');
@@ -33,19 +52,23 @@
   function others(sessions, current) {
     return (sessions || []).filter((s) => s && s.id !== current && !s.archived && s.queued > 0).map((s) => ({ id: s.id, s, queued: s.queued }));
   }
-  function totals(here, sessions, current) {
+  function totals(here, sessions, current, c) {
     const o = others(sessions, current), elsewhere = o.reduce((n, x) => n + x.queued, 0);
-    return { here, elsewhere, all: here + elsewhere, sessions: o.length };
+    const k = c || { after: here, interject: 0 };
+    return { here, elsewhere, all: here + elsewhere, sessions: o.length, after: k.after || 0, interject: k.interject || 0 };
   }
   function summary(t) {
     const here = t.here ? t.here + ' here' : 'nothing here';
-    return t.elsewhere ? here + ' · ' + t.all + ' in all your sessions' : here;
+    const parts = [here];
+    if (t.interject) parts.push(t.interject + ' at the next pause');
+    if (t.elsewhere) parts.push(t.all + ' in all your sessions');
+    return parts.join(' · ');
   }
   const badgeText = (t) => (t.all ? String(t.all) : '');
-  const place = (x, i) => (x.kind === 'now' ? 'Send now' : i === 0 ? 'Next' : '#' + (i + 1)); // i: its place in items()
+  const place = (x, i) => (x.kind === 'now' ? 'Send now' : x.qkind === 'interject' ? 'At next pause' : i === 0 ? 'Next' : '#' + (i + 1)); // i: its place in items()
 
   // ── the panel ──
-  // o: { box, button, badge, queue(): [string], sendNow(): string|null, cancel(item), cancelAll(), sessions(): [session],
+  // o: { box, button, badge, queue(): [string|{text,kind}], sendNow(): string|null, cancel(item), cancelAll(), sessions(): [session],
   //      current(): id, open(id), titleOf(session), copy(text): Promise, note(text, bad), store: { get, set } }
   function mount(o) {
     const doc = o.document || W.document;
@@ -59,7 +82,7 @@
     };
     let drawn = ''; // what the open panel shows: the session list refreshes every few seconds, and an unchanged panel is not redrawn (an opened message and the focus stay)
     function render(force) {
-      const list = items(o.queue(), o.sendNow()), t = totals(list.length, o.sessions(), o.current());
+      const list = items(o.queue(), o.sendNow()), t = totals(list.length, o.sessions(), o.current(), counts(list));
       if (o.badge) { o.badge.textContent = badgeText(t); o.badge.hidden = !t.all; }
       if (o.button) o.button.title = 'Queued messages: ' + summary(t);
       if (!P.open) { drawn = ''; return; }
@@ -84,18 +107,20 @@
       box.append(head, acts);
       const ul = el('ol', 'qpList');
       list.forEach((x, i) => {
-        const li = el('li', 'qpItem' + (x.kind === 'now' ? ' now' : '')), text = plain(x.text);
+        const li = el('li', 'qpItem' + (x.kind === 'now' ? ' now' : '') + (x.qkind === 'interject' ? ' interject' : '')), text = plain(x.text);
         li.dataset.kind = x.kind; li.dataset.at = String(x.at);
         const tx = el('div', 'qpText', text); tx.title = 'Click to show it all'; tx.onclick = () => li.classList.toggle('open');
         const row = el('div', 'qpRow');
         const c = btn('Copy', 'copy', 'Copy this message'), k = btn('Cancel', 'cancel', 'Remove it from the queue: it is not sent');
         c.onclick = () => copy(text, 'The message');
         k.onclick = () => { o.cancel(x); render(); };
-        row.append(el('span', 'qpPlace', place(x, i)), c, k);
+        row.append(el('span', 'qpPlace', place(x, i)));
+        if (x.qkind === 'interject') row.append(el('span', 'qpKind', 'at pause'));
+        row.append(c, k);
         li.append(row, tx); ul.append(li);
       });
       if (list.length) box.append(ul);
-      else box.append(el('div', 'qpNote', 'Nothing queued in this session. While Claude is busy, Send queues a message here; it goes when the reply ends.'));
+      else box.append(el('div', 'qpNote', 'Nothing queued in this session. While the AI is working, Send queues a message here to go when the reply ends, and Interject at the next pause queues one to reach the run while it still works.'));
       const ot = others(o.sessions(), o.current());
       if (ot.length) {
         box.append(el('div', 'qpSub', 'Waiting in your other sessions'));
@@ -113,5 +138,5 @@
     return { render, setOpen, isOpen: () => P.open };
   }
 
-  W.QUEUE = { plain, items, copyText, others, totals, summary, badgeText, mount };
+  W.QUEUE = { plain, qentry, items, counts, copyText, others, totals, summary, badgeText, mount };
 })();

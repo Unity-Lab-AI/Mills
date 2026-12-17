@@ -44,13 +44,79 @@ pub fn run(name: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
+/// The program file a live process runs (its file name, lower case), when it can be read: Linux /proc/<pid>/exe, Windows
+/// QueryFullProcessImageNameW. None when the process is gone or the name cannot be read (another user's on Linux, macOS).
+/// A pid in a lock file says nothing after a reboot: Windows hands the same pids out again at every boot, so "that pid is
+/// alive" has to be "that pid is still that program" (VibeRoller 5.87.0).
+pub fn pid_image(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let p = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let name = p.file_name()?.to_string_lossy().to_string();
+        // a program replaced on disk while it runs reads "vr-host (deleted)"
+        return Some(name.trim_end_matches(" (deleted)").to_ascii_lowercase());
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() { return None; }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(h);
+            if !ok { return None; }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            return full.rsplit(['\\', '/']).next().map(|n| n.to_ascii_lowercase());
+        }
+    }
+    #[allow(unreachable_code)]
+    { let _ = pid; None }
+}
+
+/// The parent of a process (Linux: /proc/<pid>/stat; Windows: a ToolHelp snapshot), None when it cannot be told.
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // "pid (name) S ppid …": the name may hold spaces and brackets, so read after the last ')'
+        return st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE { return None; }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = None;
+            if Process32FirstW(snap, &mut e) != 0 {
+                loop {
+                    if e.th32ProcessID == pid { found = Some(e.th32ParentProcessID); break; }
+                    if Process32NextW(snap, &mut e) == 0 { break; }
+                }
+            }
+            CloseHandle(snap);
+            return found;
+        }
+    }
+    #[allow(unreachable_code)]
+    { let _ = pid; None }
+}
+
 /// Is that process still there? (Unix: kill(pid, 0), also when it belongs to someone else; Windows: its exit code.)
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // kill(pid, 0): 0 = it exists; EPERM = it exists but belongs to someone else
         let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        let there = r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        // a process that has ended but whose parent has not collected it yet (a zombie, state Z) is not running
+        there && !zombie(pid)
     }
     #[cfg(windows)]
     {
@@ -66,9 +132,25 @@ pub fn pid_alive(pid: u32) -> bool {
         }
     }
 }
+/// Linux: has the process ended, waiting only to be collected by its parent (state Z in /proc/<pid>/stat)?
+#[cfg(unix)]
+fn zombie(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    { if let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) { return st.rsplit_once(')').map(|(_, rest)| rest.trim_start().starts_with('Z')).unwrap_or(false); } }
+    let _ = pid;
+    false
+}
 /// Asks a process to stop (Unix: SIGTERM; Windows: taskkill of it and its children).
 #[cfg(unix)]
 pub fn kill_pid(pid: u32) { unsafe { libc::kill(pid as i32, libc::SIGTERM); } }
+
+/// Holds a program where it is (SIGSTOP) or lets it go on (SIGCONT): what the attention ladder does with a run while it
+/// waits to hear whether its person is still there (T-528). True when the signal went; Windows has no way to pause
+/// another program, so there it is always false and the run simply goes on.
+#[cfg(unix)]
+pub fn pause_pid(pid: u32, pause: bool) -> bool { unsafe { libc::kill(pid as i32, if pause { libc::SIGSTOP } else { libc::SIGCONT }) == 0 } }
+#[cfg(not(unix))]
+pub fn pause_pid(_pid: u32, _pause: bool) -> bool { false }
 #[cfg(not(unix))]
 pub fn kill_pid(pid: u32) { let _ = { #[allow(unused_mut)] let mut c = std::process::Command::new("taskkill"); #[cfg(windows)] { { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }; } /* CREATE_NO_WINDOW */ c }.args(["/pid", &pid.to_string(), "/T", "/F"]).spawn(); }
 
@@ -104,6 +186,15 @@ mod tests {
     #[test]
     fn finds_and_runs() {
         assert!(super::pid_alive(std::process::id()));
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::parent_pid(std::process::id()), Some(std::os::unix::process::parent_id()));
         if cfg!(unix) { assert!(super::which("sh").is_some()); let (ok, out) = super::run("sh", &["-c", "echo hi"]); assert!(ok && out.trim() == "hi"); }
+        #[cfg(target_os = "linux")]
+        { // an ended child its parent has not collected yet (a zombie) is not alive
+          let mut c = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+          let pid = c.id();
+          for _ in 0..50 { if !super::pid_alive(pid) { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+          assert!(!super::pid_alive(pid), "a zombie counts as gone");
+          let _ = c.wait(); }
     }
 }

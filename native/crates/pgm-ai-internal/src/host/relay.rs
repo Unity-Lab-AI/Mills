@@ -57,8 +57,8 @@ pub fn usage_from(h: &reqwest::header::HeaderMap) -> Option<Value> {
     if let Some(s) = seven { o.insert("seven_day".into(), s); }
     Some(Value::Object(o))
 }
-struct Login { token: String, expires_at: u64, account: String, api_key: String }
-fn login_token(p: &Provider) -> Result<Login> {
+pub(crate) struct Login { pub(crate) token: String, pub(crate) expires_at: u64, account: String, api_key: String }
+pub(crate) fn login_token(p: &Provider) -> Result<Login> {
     let dir = dir_of(p);
     if p.relay_kind() == "claude-relay" {
         let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".credentials.json")).map_err(|_| Error::status(503, "This host has no Claude login (sign in to it on this machine once)."))?)?;
@@ -86,7 +86,11 @@ async fn refresh_login(h: &H, p: &Provider) {
     let sandbox = h.folder.sandbox(); let _ = std::fs::create_dir_all(&sandbox);
     let claude = p.relay_kind() == "claude-relay";
     let cmd = if !p.command.is_empty() { p.command.clone() } else if claude { h.cfg.work().get("claudeCommand").and_then(Value::as_str).unwrap_or("claude").to_string() } else { "codex".into() };
-    let args: Vec<&str> = if claude { vec!["-p", "--strict-mcp-config", "--max-turns", "1", "--model", "claude-haiku-5-5"] } else { vec!["exec", "--skip-git-repo-check", "-s", "read-only", "Reply with OK."] };
+    let mut args: Vec<String> = if claude { ["-p", "--strict-mcp-config", "--max-turns", "1"].map(String::from).to_vec() } else { ["exec", "--skip-git-repo-check", "-s", "read-only", "Reply with OK."].map(String::from).to_vec() };
+    if claude { // the cheapest model this login has (never a pinned one: a retired model fails the refresh); none known, Claude Code picks
+        let learned = h.claude_models.lock().unwrap_or_else(|e| e.into_inner()).get(&p.id).map(|k| k.models.clone()).unwrap_or_default();
+        if let Some(m) = crate::host::claude_models::refresh_model(&learned, &p.models) { args.push("--model".into()); args.push(m); }
+    }
     log(format!("refreshing the {} login", if claude { "Claude" } else { "Codex" }));
     let mut c = pgm_platform_internal::proc::command(&cmd);
     c.args(&args).current_dir(&sandbox).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
@@ -98,12 +102,18 @@ async fn refresh_login(h: &H, p: &Provider) {
         let _ = child.kill().await;
     }
 }
+/// A Claude / Codex relay provider's `baseUrl` (the regression suite's fake Anthropic / Codex), honoured only in a `test-hooks`
+/// build. A release build always sends the person's login to the real service, whatever the config file says.
+pub(crate) fn test_base(p: &Provider) -> Option<String> {
+    if !cfg!(feature = "test-hooks") || p.base_url.is_empty() { return None; }
+    Some(p.base_url.trim_end_matches('/').to_string())
+}
 /// One forwarded call.
 pub async fn forward(h: &H, p: &Provider, job: &Job) -> Result<reqwest::Response> {
     let kind = p.relay_kind();
     let r = relay_of(kind).ok_or_else(|| Error::status(404, "not a relay"))?;
     if !path_ok(kind, &job.path) { return Err(Error::status(403, "That address is not relayed.")); }
-    let base = if p.base_url.is_empty() { r.base.to_string() } else { p.base_url.trim_end_matches('/').to_string() }; // baseUrl: tests (a fake provider)
+    let base = test_base(p).unwrap_or_else(|| r.base.to_string());
     let body = job.body_bytes()?;
     let send = |t: Login| {
         let mut hm = reqwest::header::HeaderMap::new();
@@ -132,6 +142,14 @@ pub async fn forward(h: &H, p: &Provider, job: &Job) -> Result<reqwest::Response
 
 #[cfg(test)]
 mod tests {
+    /// A relay provider's `baseUrl` (the suite's fake Anthropic / Codex) is taken only by a `test-hooks` build: without the
+    /// feature (a release build) the person's login always goes to the real service.
+    #[test]
+    fn a_release_build_ignores_a_relays_fake_address() {
+        let p = crate::host::settings::Provider { kind: "claude-relay".into(), base_url: "http://127.0.0.1:9/anthropic/".into(), ..Default::default() };
+        assert_eq!(super::test_base(&p), cfg!(feature = "test-hooks").then(|| "http://127.0.0.1:9/anthropic".to_string()));
+        assert_eq!(super::test_base(&crate::host::settings::Provider::default()), None);
+    }
     #[test]
     fn only_the_fixed_paths() {
         assert!(super::path_ok("claude-relay", "/v1/messages"));

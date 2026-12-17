@@ -50,8 +50,9 @@ m.stop(&me, &s.id)?;                             // container and exchange folde
 of global engine arguments; both default to none). Needed where the account's default container storage cannot run
 containers: on the VibeRoller server /srv/apps/VibeRoller is group-only and rootless Podman answers "OCI permission
 denied", so the hub config there is
-`"engineArgs": ["--root", "/var/tmp/gee-podman/root", "--runroot", "/var/tmp/gee-podman/run"]` (the base image is stored
-there). Hub config in full: `re: { image, maxConcurrent: 3, idleWarnHours: 4, runtime, namePrefix, exchangeDir, env,
+`"engineArgs": ["--root", "/var/lib/viberoller-podman/root", "--runroot", "/run/user/1002/vr-podman"]` (the base image is stored
+there). Never keep a store under `/var/tmp`: systemd-tmpfiles deletes files there that nobody touched for 30 days,
+and an image whose layers are gone still lists as present (`Cli::image_starts` tells the difference; 5.83.2, T-445). Hub config in full: `re: { image, maxConcurrent: 3, idleWarnHours: 4, runtime, namePrefix, exchangeDir, env,
 engineArgs, cpus, memory, pidsLimit, capAdd, allowNetwork, maxFileMb, maxQueuedPerOwner, mcpCommand, skillDir,
 mcpResultCap }`.
 

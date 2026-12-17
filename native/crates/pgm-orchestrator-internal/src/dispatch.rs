@@ -2,7 +2,7 @@
 //! through the profile to a worker, and a failed or refused unit is re-submitted to the next worker, bounded by
 //! `Profile::max_attempts`, every attempt on the timeline. Pure: the caller runs the worker (a [`Runner`]) or hands the
 //! [`Plan`] to the model to run with the swarm tool, and reports the outcome with [`record`].
-use crate::attempts::{next_attempt, Attempt, AttemptOutcome, NextStep, Timeline, Unit};
+use crate::attempts::{next_attempt, Attempt, AttemptOrigin, AttemptOutcome, NextStep, Timeline, Unit};
 use crate::health::{classify_failure, Health, Outcome};
 use crate::profile::{Profile, TaskKind};
 use crate::select::{infer_task_kind, select};
@@ -174,6 +174,7 @@ pub fn record(
         outcome,
         started_ms,
         ended_ms: now_ms.max(started_ms),
+        origin: AttemptOrigin::Model,
     });
 }
 

@@ -115,6 +115,7 @@ header b { font-weight: 750; letter-spacing: .01em; }
 #menu .menuSec .choices { width: 100%; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); } /* a full section (4) fits one row */
 /* T-379: Productivity two to a row; Settings / Downloads under My status / Team now, the same small buttons; the site-wide message */
 #menu .menuSec[data-menusec="productivity"] .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#menu .menuSec[data-menusec="ai"] .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); } /* AI the same: two to a row, compact */
 #menu .menuQuick { margin-top: -.1rem; }
 #menu .menuQuick .ic { width: 1em; height: 1em; }
 .menuMotd { max-width: min(900px, 94vw); padding: .6rem .9rem; border-radius: var(--r-m); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); white-space: pre-wrap; text-align: center; font-size: .9rem; }

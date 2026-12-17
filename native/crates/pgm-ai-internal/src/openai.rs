@@ -145,7 +145,11 @@ pub fn put_provider(hub: &dyn AiHub, rec: Value) {
     match list.iter_mut().find(|x| x["id"] == rec["id"]) { Some(p) => *p = rec, None => list.push(rec) }
     save_providers(hub, list);
 }
-fn host_models(hub: &dyn AiHub) -> Vec<String> { hub.cfg().get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default() }
+/// The hub's Claude models: the configured ones and those an AI host discovered (ai_hosts::claude_models).
+fn host_models(hub: &dyn AiHub) -> Vec<String> { hub.ai().claude_model_ids() }
+/// Whether the request names no models of its own (then the provider takes the hub's list, and an Anthropic key keeps
+/// offering the hub's list as it grows: `defaultModels`, work.rs live_models).
+fn no_own_models(m: &Value) -> bool { clean_models(m, vec![]).is_empty() }
 fn clean_models(m: &Value, fallback: Vec<String>) -> Vec<String> {
     let list: Vec<String> = match m { Value::Array(a) => a.iter().map(|x| match x { Value::String(t) => t.trim().to_string(), Value::Null => String::new(), v => v.to_string() }).collect(), Value::String(t) => t.split(|c: char| c == ',' || c.is_whitespace()).map(|x| x.trim().to_string()).collect(), Value::Null => vec![], v => vec![v.to_string()] };
     let list: Vec<String> = list.into_iter().filter(|x| !x.is_empty()).take(20).collect();
@@ -167,6 +171,9 @@ pub fn or_view(p: &Value, v: &mut Value) {
     v["personal"] = json!(crate::openrouter::is_personal(p)); v["limits"] = if p["limits"].is_object() { p["limits"].clone() } else { json!({}) };
     let k = s(p, "apiKey"); if !k.is_empty() { v["last4"] = json!(crate::openrouter::last4(&k)); }
     v["hasManagementKey"] = json!(!s(p, "managementKey").is_empty());
+    // T-460: who it is shared with (the record is already narrowed to the viewer: the owner sees everyone, a person it is
+    // shared with only their own line; openrouter_share.rs). No key material is in these lines.
+    if p["users"].is_array() { v["users"] = p["users"].clone(); }
 }
 /// A custom endpoint (this hub calls whatever address it names), a Claude config folder or a Jcode PGM binary on this
 /// machine: admins only.
@@ -191,6 +198,7 @@ fn add_provider(hub: &dyn AiHub, user: &str, b: &Value) -> Result<Value, String>
             let ok = k.strip_prefix("sk-ant-").map(|r| r.len() >= 20 && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')).unwrap_or(false);
             if !ok { return Err("That does not look like an Anthropic API key (sk-ant-…).".into()); }
             p["apiKey"] = json!(k); p["models"] = json!(clean_models(&b["models"], host_models(hub)));
+            p["defaultModels"] = json!(no_own_models(&b["models"]));
         }
         "claude-cli" => {
             let d = s(b, "configDir").trim().to_string();
@@ -254,7 +262,8 @@ fn update_provider(hub: &dyn AiHub, user: &str, id: &str, b: &Value) -> Result<V
     if p["kind"] == json!(crate::openrouter::KIND) {
         // the pairs are the models: only they are offered and routed
         if b.get("pairs").is_some() { let ps = crate::openrouter::clean_pairs(&b["pairs"])?; p["models"] = json!(ps.iter().map(|x| x["id"].clone()).collect::<Vec<_>>()); p["pairs"] = json!(ps); }
-    } else if b.get("models").is_some() { let fb = if p["kind"] == json!("openai") || p["kind"] == json!("jcode") { p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() } else { host_models(hub) }; p["models"] = json!(clean_models(&b["models"], fb)); }
+    } else if b.get("models").is_some() { let fb = if p["kind"] == json!("openai") || p["kind"] == json!("jcode") { p["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() } else { host_models(hub) }; p["models"] = json!(clean_models(&b["models"], fb));
+        if p["kind"] == json!("anthropic") { p["defaultModels"] = json!(no_own_models(&b["models"])); } }
     if !s(b, "apiKey").is_empty() && p["kind"] != json!("claude-cli") && p["kind"] != json!("jcode") { p["apiKey"] = json!(s(b, "apiKey").trim()); }
     if p["kind"] == json!("openai") && b.get("responses").is_some() { if b["responses"] == json!(true) { p["responses"] = json!(true); } else if let Some(m) = p.as_object_mut() { m.remove("responses"); } }
     if p["kind"] == json!("jcode") {
@@ -307,8 +316,16 @@ impl Sse {
 type Tok = Option<mpsc::UnboundedSender<String>>;
 fn tok(t: &Tok, x: &str) { if let Some(t) = t { let _ = t.send(x.to_string()); } }
 /// A body as it comes, from the internet or from an AI host.
-enum Src { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>) }
-impl Src { async fn next(&mut self) -> Option<Vec<u8>> { match self { Src::Http(r) => r.chunk().await.ok().flatten().map(|b| b.to_vec()), Src::Host(rx) => match rx.recv().await { Some(Ok(b)) => Some(b.to_vec()), _ => None } } } async fn all(mut self) -> Vec<u8> { let mut v = vec![]; while let Some(c) = self.next().await { v.extend(c); } v } }
+/// `Watched`: an auto-cheap OpenRouter answer whose bytes also go through the watch that notes who served it (T-449).
+enum Src { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Pre(Option<Vec<u8>>, reqwest::Response), Watched(Option<Vec<u8>>, reqwest::Response, crate::openrouter_cheap::Served) }
+impl Src { async fn next(&mut self) -> Option<Vec<u8>> { match self { Src::Http(r) => r.chunk().await.ok().flatten().map(|b| b.to_vec()), Src::Host(rx) => match rx.recv().await { Some(Ok(b)) => Some(b.to_vec()), _ => None }, Src::Pre(h, r) => match h.take() { Some(b) => Some(b), None => r.chunk().await.ok().flatten().map(|b| b.to_vec()) },
+    Src::Watched(h, r, w) => { let x = match h.take() { Some(b) => Some(b), None => r.chunk().await.ok().flatten().map(|b| b.to_vec()) }; match &x { Some(b) => w.push(b), None => w.finish() } x } } } async fn all(mut self) -> Vec<u8> { let mut v = vec![]; while let Some(c) = self.next().await { v.extend(c); } v } }
+/// An OpenRouter answer the chain settled on, as a source: what was already read of it goes first (T-449: a failed
+/// auto-cheap answer is read to see which endpoint failed), and the watch on who served an auto-cheap one.
+fn chained_src(c: crate::openrouter::Chained) -> (reqwest::Response, Option<Vec<u8>>, Option<crate::openrouter_cheap::Served>) { let h = (!c.head.is_empty()).then(|| c.head.to_vec()); (c.resp, h, c.served) }
+fn src_of(r: reqwest::Response, head: Option<Vec<u8>>, watch: Option<crate::openrouter_cheap::Served>) -> Src {
+    match (head, watch) { (h, Some(w)) => Src::Watched(h, r, w), (Some(h), None) => Src::Pre(Some(h), r), (None, None) => Src::Http(r) }
+}
 
 /// The provider's own usage object, in whatever shape its kind gives, as the ledger's one shape (input paid, output,
 /// cache read, cache written). None when the answer carried no usage.
@@ -357,8 +374,9 @@ async fn complete_inner(hub: &Arc<dyn AiHub>, user: &str, provider: &str, model:
             let (status, ct, src) = if kind == "openai" || kind == "openrouter" {
                 let mut rb = if kind == "openrouter" { crate::openrouter::post(&**hub, &p, "/chat/completions", body.to_string().as_bytes()) } else { self_http(&**hub).post(format!("{}/chat/completions", s(&p, "baseUrl"))).header("content-type", "application/json").body(body.to_string()) };
                 if kind == "openai" && !s(&p, "apiKey").is_empty() { rb = rb.header("authorization", format!("Bearer {}", s(&p, "apiKey"))); }
-                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(|c| c.resp) } else { rb.send().await.map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
-                (r.status().as_u16(), r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(), Src::Http(r))
+                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
+                let (r, head, watch) = r;
+                (r.status().as_u16(), r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string(), src_of(r, head, watch))
             } else {
                 let r = ai.provider_fetch_for(user, "", &host, &pid, "/chat/completions", "POST", vec![("content-type".into(), "application/json".into())], body.to_string().into_bytes()).await.map_err(|e| err(e.status, e.msg))?;
                 (r.status, r.headers.iter().find(|(k, _)| k == "content-type").map(|x| x.1.clone()).unwrap_or_default(), Src::Host(r.body))
@@ -474,8 +492,9 @@ async fn complete_tools(hub: &Arc<dyn AiHub>, user: &str, provider: &str, model:
             let (status, src) = if kind == "openai" || kind == "openrouter" {
                 let mut rb = if kind == "openrouter" { crate::openrouter::post(&**hub, &p, "/chat/completions", body.to_string().as_bytes()) } else { self_http(&**hub).post(format!("{}/chat/completions", s(&p, "baseUrl"))).header("content-type", "application/json").body(body.to_string()) };
                 if kind == "openai" && !s(&p, "apiKey").is_empty() { rb = rb.header("authorization", format!("Bearer {}", s(&p, "apiKey"))); }
-                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(|c| c.resp) } else { rb.send().await.map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
-                (r.status().as_u16(), Src::Http(r))
+                let r = if kind == "openrouter" { let (x, lines) = crate::openrouter::send_chain(&**hub, &p, "/chat/completions", body.to_string().as_bytes(), &[], false).await; if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); } x.map(chained_src) } else { rb.send().await.map(|r| (r, None, None)).map_err(|e| e.to_string()) }.map_err(|e| err(502, e))?; // T-381: an entry's chain
+                let (r, head, watch) = r;
+                (r.status().as_u16(), src_of(r, head, watch))
             } else {
                 let r = ai.provider_fetch_for(user, "", &host, &pid, "/chat/completions", "POST", vec![("content-type".into(), "application/json".into())], body.to_string().into_bytes()).await.map_err(|e| err(e.status, e.msg))?;
                 (r.status, Src::Host(r.body))
@@ -788,7 +807,42 @@ fn route_model(offers: &[Value], asked: &str) -> Option<(Value, String)> {
     if let Some(m) = asked.strip_prefix("my/") { if let Some(p) = first(offers.iter().filter(|p| p["personal"] == json!(true) && has(p, m)).collect()) { return Some((p, m.to_string())); } }
     let (pre, m) = asked.split_once('/')?;
     let pre = slug(pre);
-    first(offers.iter().filter(|p| has(p, m) && (alias_of(p) == pre || slug(&s(p, "label")) == pre || slug(&s(p, "id")) == pre)).collect()).map(|p| (p, m.to_string()))
+    // T-446: a sub-provider as Jcode PGM names it (viberoller:<model>@<sub> is sent as <sub>/<model>): the slug the
+    // usable list gave it, the owner's name, the host's nickname, the label or the id
+    first(offers.iter().filter(|p| has(p, m) && (sub_slug(p, offers, m) == pre || alias_of(p) == pre || slug(&s(p, "label")) == pre || slug(&s(p, "id")) == pre || (!s(p, "owner").is_empty() && slug(&s(p, "owner")) == pre))).collect()).map(|p| (p, m.to_string()))
+}
+/// `<sub>/<model>` where the model is known but no sub-provider of it is called `<sub>`: refused, never guessed (T-446).
+fn unknown_sub_provider(offers: &[Value], asked: &str) -> Option<String> {
+    let (pre, m) = asked.split_once('/')?;
+    let has = |p: &Value| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(m))).unwrap_or(false);
+    if offers.iter().any(|p| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(asked))).unwrap_or(false)) || !offers.iter().any(has) { return None; }
+    let names: Vec<String> = offers.iter().filter(|p| has(p)).map(|p| sub_slug(p, offers, m)).collect();
+    Some(format!("No sub-provider \"{pre}\" serves \"{m}\" for you (it is served by: {}).", names.join(", ")))
+}
+/// What Jcode PGM calls the provider serving `model` (T-446, `viberoller:<model>@<slug>`): the hub's own Claude is
+/// "hub", a person's own OpenRouter key "my", a team OpenRouter key its name, a shared AI host's provider its owner's
+/// name (the owner and the host's nickname when that owner has several serving this model).
+fn sub_slug(p: &Value, offers: &[Value], model: &str) -> String {
+    if p["kind"] == json!("host") { return "hub".into(); }
+    if crate::openrouter::is_personal(p) && p["kind"] == json!(crate::openrouter::KIND) { return "my".into(); }
+    if p["kind"] == json!(crate::openrouter::KIND) { let l = slug(&s(p, "label")); return if l.is_empty() { slug(&s(p, "id")) } else { l }; }
+    let owner = s(p, "owner");
+    if owner.is_empty() { return alias_of(p); }
+    let serves = |x: &Value| x["models"].as_array().map(|a| a.iter().any(|y| y == &json!(model))).unwrap_or(false);
+    let same_owner = offers.iter().filter(|x| s(x, "owner") == owner && serves(x)).count();
+    if same_owner > 1 { format!("{}-{}", slug(&owner), alias_of(p)) } else { slug(&owner) }
+}
+/// Whether a listed sub-provider is the one a `<alias>/<model>` entry names (its host nickname or label).
+fn alias_of_slug_eq(offers: &[Value], x: &Value, pre: &str) -> bool {
+    offers.iter().find(|p| p["id"] == x["id"]).map(|p| alias_of(p) == slug(pre) || slug(&s(p, "label")) == slug(pre)).unwrap_or(false)
+}
+/// The sub-providers of every model in a usable list (T-446): who serves it, for Jcode PGM's picker.
+fn sub_providers(offers: &[Value], model: &str) -> Vec<Value> {
+    let route = |p: &Value| if p["kind"] == json!(crate::openrouter::KIND) { "openrouter" } else { "hub" };
+    offers.iter().filter(|p| p["models"].as_array().map(|a| a.iter().any(|x| x == &json!(model))).unwrap_or(false)).map(|p| json!({
+        "slug": sub_slug(p, offers, model), "label": s(p, "label"), "owner": s(p, "owner"), "kind": s(p, "kind"), "id": s(p, "id"), "route": route(p),
+        "nickname": s(p, "nickname"),
+    })).collect()
 }
 /// Every model once (plain id, the first provider that offers it) with the provider's label, and a `<provider>/<model>`
 /// entry for each provider when two offer the same id: (id, owned_by).
@@ -830,6 +884,9 @@ async fn v1_key(hub: &Arc<dyn AiHub>, r: &Req, user: String, key: KeyCtx) -> Res
         let m = pick_model(&prov, &Some(asked).filter(|m| models.iter().any(|x| x == m)).map(String::from).unwrap_or_else(|| s(&a, "model")));
         Ok((prov, m))
     };
+    if routed.is_none() && !asked.is_empty() {
+        if let Some(why) = unknown_sub_provider(&offers, asked) { return fail(404, &why, "not_found_error"); }
+    }
     let chosen: Result<(Value, String), Resp> = match routed {
         Some(x) => Ok(x),
         None if key.named => {
@@ -844,7 +901,17 @@ async fn v1_key(hub: &Arc<dyn AiHub>, r: &Req, user: String, key: KeyCtx) -> Res
         ("GET", "/v1/models") if r.param("usable").as_deref() == Some("1") && !anthropic => {
             let now: Vec<Value> = offers.iter().filter(|p| usable_now(p)).cloned().collect();
             let ctx = |m: &str| hub.cfg().get("models").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x["id"] == json!(m)).and_then(|x| x["contextWindow"].as_u64().or(x["context"].as_u64())));
-            jout(200, json!({ "object": "list", "data": list_routed(&now).iter().map(|(m, o, rt)| { let mut v = json!({ "id": m, "object": "model", "created": 0, "owned_by": o, "route": rt }); if let Some(c) = ctx(m) { v["context_window"] = json!(c); } v }).collect::<Vec<_>>() }))
+            // T-446: each plain model names its sub-providers (a `<sub>/<model>` or `my/<model>` entry is one already)
+            let base = |m: &str| -> String { m.strip_prefix("my/").map(String::from).unwrap_or_else(|| m.to_string()) };
+            jout(200, json!({ "object": "list", "data": list_routed(&now).iter().map(|(m, o, rt)| {
+                let mut v = json!({ "id": m, "object": "model", "created": 0, "owned_by": o, "route": rt });
+                if let Some(c) = ctx(m) { v["context_window"] = json!(c); }
+                let mut subs = sub_providers(&now, m);
+                if m.starts_with("my/") { subs = sub_providers(&now, &base(m)).into_iter().filter(|x| x["slug"] == json!("my")).collect(); }
+                if subs.is_empty() { if let Some((pre, rest)) = m.split_once('/') { subs = sub_providers(&now, rest).into_iter().filter(|x| x["slug"] == json!(slug(pre)) || alias_of_slug_eq(&now, x, pre)).collect(); } }
+                v["providers"] = json!(subs);
+                v
+            }).collect::<Vec<_>>() }))
         }
         ("GET", "/v1/models") => {
             let list = if !offers.is_empty() { list_models(&offers) } else if key.named { return fail(403, NO_KEY_USE, "permission_error") } else { match legacy() { Ok((prov, _)) => str_list(&prov["models"]).into_iter().map(|x| (x, if prov["kind"] == json!("host") { "mills".to_string() } else { s(&prov, "owner") })).collect(), Err(e) => return e } };

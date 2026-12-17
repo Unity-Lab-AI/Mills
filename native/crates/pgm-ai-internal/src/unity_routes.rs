@@ -27,7 +27,7 @@ fn client_ip(hub: &dyn AiHub, r: &Req) -> String {
     if hub.cfg().get("behindProxy") == Some(&json!(true)) { if let Some(x) = r.header("x-real-ip").map(String::from).or_else(|| r.header("x-forwarded-for").map(|v| v.split(',').next().unwrap_or("").to_string())) { return x.trim().into(); } }
     String::new()
 }
-fn brains(hub: &dyn AiHub) -> Vec<Value> { let mut v = vec![json!({ "id": "local", "label": "Unity (local)" })]; for m in hub.cfg().get("models").and_then(Value::as_array).cloned().unwrap_or_default() { v.push(json!({ "id": m["id"], "label": format!("{} (Claude)", s(&m, "label")) })); } v }
+fn brains(hub: &dyn AiHub) -> Vec<Value> { let mut v = vec![json!({ "id": "local", "label": "Unity (local)" })]; for m in hub.ai().claude_models().as_array().cloned().unwrap_or_default() { v.push(json!({ "id": m["id"], "label": format!("{} (Claude)", s(&m, "label")) })); } v }
 
 pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
     let p = r.path.as_str();

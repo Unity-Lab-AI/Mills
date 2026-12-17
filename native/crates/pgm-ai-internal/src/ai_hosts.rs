@@ -109,6 +109,16 @@ pub fn check_scope(scope: &Scope, owner: &str, label: &str, use_: &str, model: &
     Ok(())
 }
 fn job_id() -> String { use base64::Engine; base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pgm_core_internal::crypto::random_bytes(9)) }
+/// The configured model list (config `models`: [{id, label, ...}]) followed by the discovered models it lacks, as
+/// {id, label} with Claude's display name (the id when it has none).
+pub fn merge_claude_models(configured: &Value, discovered: &[(String, String)]) -> Value {
+    let mut out: Vec<Value> = configured.as_array().cloned().unwrap_or_default().into_iter().filter(|m| m["id"].as_str().map(|i| !i.is_empty()).unwrap_or(false)).collect();
+    for (id, name) in discovered {
+        if out.iter().any(|m| m["id"] == json!(id)) { continue; }
+        out.push(json!({ "id": id, "label": if name.is_empty() { id } else { name } }));
+    }
+    Value::Array(out)
+}
 /// Does a host's hello list this model among any of its providers' models? ("unity-brain" = "unity-brain:latest".)
 pub fn hello_has_model(hello: &Value, model: &str) -> bool {
     let want = model.trim_end_matches(":latest");
@@ -209,7 +219,16 @@ impl AiHosts {
                 let prev = h.was_up.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
                 match prev {
                     None => { if h.live.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id) { h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms())); } }
-                    Some((p, since)) if p != up => { println!("[ai-host] {} is {} ({} for {} s)", r["nickname"].as_str().unwrap_or(&id), if up { "back" } else { "OFFLINE" }, if up { "away" } else { "up" }, (now_ms() - since) / 1000); h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms())); }
+                    Some((p, since)) if p != up => {
+                        let secs = now_ms().saturating_sub(since) / 1000;
+                        println!("[ai-host] {} is {} ({} for {} s)", r["nickname"].as_str().unwrap_or(&id), if up { "back" } else { "OFFLINE" }, if up { "away" } else { "up" }, secs);
+                        // the record of up and down (bridge/logs/hub-*.jsonl): how long a host was gone, and how it starts at boot
+                        let boot = h.live.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|n| n.status["boot"].clone()).unwrap_or(Value::Null);
+                        let owner = h.owner_of(&r);
+                        if up { pgm_core_internal::obs::info("ai-host", "host back", json!({ "host": id, "nickname": r["nickname"], "owner": owner, "event": "back", "downS": secs, "boot": boot })); }
+                        else { pgm_core_internal::obs::warn("ai-host", "host offline", json!({ "host": id, "nickname": r["nickname"], "owner": owner, "event": "offline", "upS": secs, "boot": boot })); }
+                        h.was_up.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (up, now_ms()));
+                    }
                     _ => {}
                 }
             }
@@ -247,13 +266,14 @@ impl AiHosts {
     /// A provider as people see it (the live map is held by the caller).
     fn prov_view_locked(&self, r: &Value, id: &str, n: &Live, p: &Value) -> Value {
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
-        json!({ "id": format!("h:{id}/{}", p["id"].as_str().unwrap_or("")), "kind": Self::hub_kind(p["kind"].as_str().unwrap_or("")), "remoteKind": Self::remote_kind(n, p), "label": p["label"], "owner": owner, "shared": true, "models": p["models"],
+        json!({ "id": format!("h:{id}/{}", p["id"].as_str().unwrap_or("")), "kind": Self::hub_kind(p["kind"].as_str().unwrap_or("")), "remoteKind": Self::remote_kind(n, p), "label": p["label"], "owner": owner, "shared": true, "models": p["models"], "modelNames": p["modelNames"],
             "hostId": id, "providerId": p["id"], "nickname": r["nickname"], "online": (n.waiters > 0 || now_ms().saturating_sub(n.seen) < self.offline_ms) && !Self::paused_by_hub(n), "max5h": p["max5h"], "max7d": p["max7d"], "usage": self.usage_of(id, n, p), "capped": self.over_cap(id, n, p), "cappedUntil": self.cap_of(id, n, p).1 })
     }
     /// The providers a person may pick from the hosts: "h:<hostId>/<providerId>". On the dev hub (T-335): this hub's own
     /// connected hosts first, then what live lends this person (marked `viaPeer`, the same ids); a host connected to both
     /// counts once, as the one that is online (here first).
     pub fn providers_for(&self, user: &str) -> Vec<Value> {
+        if self.outside(user) { return vec![]; } // T-460: an account outside the team is offered no AI host (neither here nor lent)
         let mut out = self.providers_for_here(user);
         let Some(peer) = self.peer.get() else { return out };
         for v in peer.list(user) {
@@ -323,9 +343,13 @@ impl AiHosts {
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
         check_scope(&self.scope_locked(&r, &p, user, n), &owner, p["label"].as_str().unwrap_or(prov), use_, model)
     }
+    /// Is this account outside the team (T-460: its config.json says `"team": false`)? It is never offered nor lent an AI host,
+    /// even one that names it or the "@group" (an empty name or one that is no account never is: see `outside_team`).
+    fn outside(&self, user: &str) -> bool { pgm_identity_internal::outside_team(&self.root, self.cfg.get("defaultUsername").and_then(Value::as_str).unwrap_or("mills"), user) }
     /// May this person use that provider (the owner always; who the owner shares it with; "@group" = config hostGroup).
     fn may_use_locked(&self, r: &Value, p: &Value, user: &str, n: &Live) -> bool {
-        if user.is_empty() { return false; }
+        if user.is_empty() || self.outside(user) { return false; } // T-460: never an account outside the team
+
         let owner = { let u = r["user"].as_str().unwrap_or(""); if !u.is_empty() { u.to_string() } else { n.hello.as_ref().and_then(|h| h["user"].as_str().map(String::from)).unwrap_or_default() } };
         if user == owner { return true; }
         let a = Self::allowed(r, p); let list: Vec<String> = a.as_array().map(|x| x.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -334,6 +358,7 @@ impl AiHosts {
     /// One provider by id "h:<hostId>/<providerId>" (user "" = whoever may use it).
     pub fn provider(&self, pid: &str, user: &str) -> Option<Value> {
         let rest = pid.strip_prefix("h:")?; let (hid, prov) = rest.split_once('/')?;
+        if self.outside(user) { return None; } // T-460: an account outside the team never uses an AI host
         // a host live lends (T-335): live's view of it for this person
         if self.borrowed(hid) { return self.peer.get()?.list(user).into_iter().find(|x| x["id"] == json!(pid)); }
         let r = self.record(hid)?; let live = self.live.lock().unwrap_or_else(|e| e.into_inner()); let n = live.get(hid)?; let hello = n.hello.as_ref()?;
@@ -676,7 +701,12 @@ impl AiHosts {
             let mut users: Vec<Value> = clean_users(&p["allowedUsers"]).into_iter().map(Value::String).collect();
             if p["allowedUsers"].as_array().map(|a| a.iter().any(|x| x == "@group")).unwrap_or(false) { users.push(json!("@group")); }
             let label: String = p["label"].as_str().unwrap_or(&id).trim().chars().take(60).collect();
-            out.push(json!({ "id": id, "kind": kind, "label": if label.is_empty() { id.clone() } else { label }, "models": models, "allowedUsers": users, "max5h": pct(&p["max5h"], 90), "max7d": pct(&p["max7d"], 90) }));
+            // 5.87.0 (add-only): the display names of the models Claude itself listed ("Claude Fable 5.2"), for those offered
+            let names: serde_json::Map<String, Value> = p["modelNames"].as_object().map(|o| o.iter().filter(|(k, _)| models.contains(k))
+                .filter_map(|(k, v)| v.as_str().map(|n| n.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|n| !n.is_empty()).map(|n| (k.clone(), json!(n)))).collect()).unwrap_or_default();
+            let mut e = json!({ "id": id, "kind": kind, "label": if label.is_empty() { id.clone() } else { label }, "models": models, "allowedUsers": users, "max5h": pct(&p["max5h"], 90), "max7d": pct(&p["max7d"], 90) });
+            if !names.is_empty() { e["modelNames"] = Value::Object(names); }
+            out.push(e);
         }
         out
     }
@@ -713,6 +743,7 @@ impl AiHosts {
                 { let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner()); let n = live.entry(id.clone()).or_default(); n.key = Some(key); n.kid = kid.clone(); n.limits = None; n.hello = Some(hello.clone()); n.relay_ok = Map::new(); }
                 self.save_sessions();
                 println!("[ai-host] {} ({}) connected: {} provider(s), engines {}, key {kid}{}", r["nickname"].as_str().unwrap_or(""), if hello["user"].as_str().unwrap_or("").is_empty() { "no owner" } else { hello["user"].as_str().unwrap_or("") }, hello["providers"].as_array().map(|a| a.len()).unwrap_or(0), if hello["engines"].as_array().map(|a| a.is_empty()).unwrap_or(true) { "none".to_string() } else { hello["engines"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join(", ") }, if caps.is_empty() { ", an older host".to_string() } else { format!(", can {}", caps.join(" ")) });
+                pgm_core_internal::obs::info("ai-host", "host connected", json!({ "host": id, "nickname": r["nickname"], "owner": hello["user"], "event": "connected", "version": hello["version"], "os": hello["os"], "kid": kid }));
                 if !caps.iter().any(|c| c == "relay") { self.probe_relays(id.clone()); }
                 (200, Ok(json!({ "id": id, "nickname": r["nickname"], "user": r["user"], "serverNonce": server_nonce, "kid": kid, "pollMs": POLL_MS, "offlineMs": self.offline_ms, "hubKey": self.sign.as_ref().map(|k| k.public_hex()).unwrap_or_default(), "hubKid": self.sign.as_ref().map(|k| k.kid()).unwrap_or_default(), "machine": { "v": pgm_net_internal::compat::MACHINE_V }, "group": clean_users(self.cfg.get("hostGroup").unwrap_or(&Value::Null)), "update": { "version": self.release().0, "commit": self.release().1 } })))
             }
@@ -821,7 +852,9 @@ impl AiHosts {
         json!({ "id": id, "nickname": r["nickname"], "user": r["user"], "paused": paused, "connected": connected, "legacy": r["legacy"].as_bool().unwrap_or(false), "createdAt": r["createdAt"], "online": online,
             "seen": n.filter(|n| n.seen > 0).map(|n| json!(pgm_core_internal::time::iso_at(n.seen as i64))).unwrap_or(Value::Null), "kid": n.map(|n| n.kid.clone()).unwrap_or_default(),
             "version": n.and_then(|n| n.hello.as_ref().map(|h| h["version"].clone())).unwrap_or(json!("")), "os": n.and_then(|n| n.hello.as_ref().map(|h| h["os"].clone())).unwrap_or(json!("")),
-            "engines": n.and_then(|n| n.hello.as_ref().map(|h| h["engines"].clone())).unwrap_or(json!([])), "providers": providers })
+            "engines": n.and_then(|n| n.hello.as_ref().map(|h| h["engines"].clone())).unwrap_or(json!([])), "providers": providers,
+            // how it starts at boot, as it last reported (Null: an older host, or no report yet)
+            "boot": n.map(|n| n.status["boot"].clone()).filter(Value::is_object).unwrap_or(Value::Null) })
     }
     pub fn mine(&self, user: &str) -> Vec<Value> { let recs: Vec<Value> = self.db.lock().unwrap_or_else(|e| e.into_inner())["hosts"].as_object().map(|m| m.values().filter(|r| r["user"] == json!(user)).cloned().collect()).unwrap_or_default(); recs.iter().map(|r| self.pub_host(r)).collect() }
     pub fn all(&self) -> Vec<Value> { self.all_records().iter().map(|r| self.pub_host(r)).collect() }
@@ -933,7 +966,7 @@ impl AiHosts {
             let id = r["id"].as_str().unwrap_or(""); let base = self.pub_host(r);
             let mut users: Vec<String> = base["providers"].as_array().into_iter().flatten().flat_map(|p| p["allowedUsers"].as_array().cloned().unwrap_or_default()).filter_map(|u| u.as_str().map(String::from)).collect();
             users.sort(); users.dedup();
-            json!({ "id": id, "nickname": r["nickname"], "owner": self.owner_of(r), "online": base["online"], "paused": base["paused"], "version": base["version"], "seen": base["seen"],
+            json!({ "id": id, "nickname": r["nickname"], "owner": self.owner_of(r), "online": base["online"], "paused": base["paused"], "version": base["version"], "seen": base["seen"], "boot": base["boot"],
                 "inUse": pend.iter().filter(|(h, _)| h == id).map(|(_, v)| v.clone()).collect::<Vec<_>>(), "users": users })
         }).collect()
     }
@@ -947,6 +980,30 @@ impl AiHosts {
         }
         out.sort(); out
     }
+    /// The Claude models the AI hosts that said hello learned of Claude itself (5.87.0: a Claude login's provider whose
+    /// models came with display names, `modelNames`), each once with its name, the hosts in a steady order. Only the
+    /// models with a name count: those are the ones Anthropic listed, not a host's own settings.
+    pub fn discovered_claude(&self) -> Vec<(String, String)> {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<&String> = live.iter().filter(|(_, n)| n.hello.is_some()).map(|(id, _)| id).collect();
+        ids.sort();
+        let mut out: Vec<(String, String)> = vec![];
+        for id in ids {
+            let Some(hello) = live.get(id).and_then(|n| n.hello.as_ref()) else { continue };
+            for p in hello["providers"].as_array().into_iter().flatten().filter(|p| matches!(p["kind"].as_str(), Some("claude-relay") | Some("claude-cli"))) {
+                for m in p["models"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Some(name) = p["modelNames"][m].as_str().filter(|n| !n.is_empty()) { if !out.iter().any(|(x, _)| x == m) { out.push((m.to_string(), name.to_string())); } }
+                }
+            }
+        }
+        out
+    }
+    /// The hub's Claude models ({id, label, ...}): the configured list (config `models`), then every model an AI host
+    /// discovered that it lacks, under Claude's own name. What /api/check's `models`, the hub's own Claude and an
+    /// Anthropic key without a list of its own offer.
+    pub fn claude_models(&self) -> Value { merge_claude_models(self.cfg.get("models").unwrap_or(&Value::Null), &self.discovered_claude()) }
+    /// The ids of [`AiHosts::claude_models`].
+    pub fn claude_model_ids(&self) -> Vec<String> { self.claude_models().as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect() }
     pub fn status_for(&self, user: &str) -> Vec<Value> {
         let recs: Vec<Value> = self.db.lock().unwrap_or_else(|e| e.into_inner())["hosts"].as_object().map(|m| m.values().filter(|r| r["user"] == json!(user) && !user.is_empty()).cloned().collect()).unwrap_or_default();
         let pend = self.in_use();
@@ -958,7 +1015,7 @@ impl AiHosts {
             let caps: Vec<Value> = n.and_then(|n| n.hello.as_ref().and_then(|h| h["caps"].as_array().cloned())).unwrap_or_default();
             let fresh = n.map(|n| now_ms().saturating_sub(n.status_at) < 60_000).unwrap_or(false);
             json!({ "id": id, "nickname": r["nickname"], "online": base["online"], "paused": base["paused"], "since": was.get(id).map(|(_, s)| json!(pgm_core_internal::time::iso_at(*s as i64))).unwrap_or(Value::Null),
-                "seen": base["seen"], "version": base["version"], "os": base["os"], "caps": caps, "control": can_control(&caps), "sessionLimits": n.and_then(limits_of), // (from the entry held here: session_limits() would take the same lock again)
+                "seen": base["seen"], "version": base["version"], "os": base["os"], "boot": base["boot"], "caps": caps, "control": can_control(&caps), "sessionLimits": n.and_then(limits_of), // (from the entry held here: session_limits() would take the same lock again)
                 "status": n.map(|n| n.status.clone()).filter(|s| s.is_object()).unwrap_or(Value::Null), "statusAgeMs": n.filter(|n| n.status_at > 0).map(|n| now_ms().saturating_sub(n.status_at)).unwrap_or(0), "statusFresh": fresh,
                 "queued": n.map(|n| n.queue.len()).unwrap_or(0), "inUse": pend.iter().filter(|(h, _)| h == id).map(|(_, v)| v.clone()).collect::<Vec<_>>(),
                 "providers": base["providers"].as_array().map(|a| a.iter().map(|p| json!({ "id": p["id"], "label": p["label"], "kind": p["kind"], "usage": p["usage"], "max5h": p["max5h"], "max7d": p["max7d"], "capped": p["capped"] })).collect::<Vec<_>>()).unwrap_or_default() })
@@ -1032,7 +1089,14 @@ pub fn clean_status(b: &Value) -> Value {
     let logins: Map<String, Value> = b["logins"].as_object().map(|m| m.iter().take(20).map(|(k, v)| (k.chars().take(32).collect::<String>(), match v.as_str() { Some(s) => json!(s.chars().filter(|c| !c.is_control()).take(200).collect::<String>()), None => Value::Null })).collect()).unwrap_or_default();
     json!({ "version": text("version", 20), "target": text("target", 40), "startedAt": num("startedAt"), "paused": b["paused"] == json!(true), "pausedBy": text("pausedBy", 10),
         "active": num("active"), "runs": num("runs"), "lastJobAt": num("lastJobAt"), "lastUpdate": text("lastUpdate", 200), "lastUpdateAt": num("lastUpdateAt"), "pending": text("pending", 100),
-        "usage": usage, "logins": logins })
+        "usage": usage, "logins": logins, "boot": clean_boot(&b["boot"]) })
+}
+/// How a host is started at boot, as it reported it (`{ mode, ok, atBoot, why }`), cleaned; Null when it said nothing
+/// (an older host).
+pub fn clean_boot(v: &Value) -> Value {
+    if !v.is_object() { return Value::Null; }
+    let text = |k: &str, n: usize| json!(v[k].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(n).collect::<String>());
+    json!({ "mode": text("mode", 12), "ok": v["ok"] == json!(true), "atBoot": v["atBoot"] == json!(true), "why": text("why", 300) })
 }
 /// What the checkout above `root` runs: (version, commit) (pgm-dist-internal's version stamp).
 pub fn release_now(root: &std::path::Path) -> (String, String) { pgm_dist_internal::version::release_of(&root.join("..")) }
@@ -1052,6 +1116,18 @@ mod tests {
         assert!(!super::hello_has_model(&serde_json::json!({ "engines": ["ollama"] }), "unity-brain"), "an older host's hello: no models known");
     }
     use super::*;
+    #[test]
+    fn the_hub_offers_its_configured_models_and_then_what_hosts_discovered() {
+        let cfg = json!([{ "id": "claude-opus-5-5", "label": "Opus 5.5 (team)" }, { "id": "claude-haiku-5-5", "label": "Haiku 5.5" }]);
+        let found = vec![("claude-fable-5-2".to_string(), "Claude Fable 5.2".to_string()), ("claude-opus-5-5".to_string(), "Claude Opus 5.5".to_string()), ("claude-x".to_string(), String::new())];
+        let v = merge_claude_models(&cfg, &found);
+        let ids: Vec<&str> = v.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-x"]);
+        assert_eq!(v[0]["label"], "Opus 5.5 (team)", "a configured label stays");
+        assert_eq!(v[2]["label"], "Claude Fable 5.2", "a discovered model under Claude's own name");
+        assert_eq!(v[3]["label"], "claude-x");
+        assert_eq!(merge_claude_models(&Value::Null, &[]), json!([]));
+    }
     #[test]
     fn a_scope_limits_models_and_uses_and_defaults_to_everything() {
         let scopes = json!({ "t-user": { "models": ["m1"], "uses": ["api"] }, "@group": { "models": ["m1", "m2"], "uses": "*" }, "partial": { "uses": ["work"] } });
@@ -1115,6 +1191,10 @@ mod tests {
         assert_eq!(st["usage"]["claude"]["five_hour"]["utilization"], json!(1.0)); // clamped to a fraction
         assert_eq!(st["usage"]["claude"]["seven_day"]["utilization"], json!(0.25)); assert!(st["logins"]["claude"].is_null() && st["logins"]["codex"] == json!("no login"));
         assert!(clean_status(&json!(null))["usage"].as_object().unwrap().is_empty());
+        assert!(st["boot"].is_null(), "an older host says nothing about its start at boot");
+        let b = clean_status(&json!({ "boot": { "mode": "task", "ok": true, "atBoot": false, "why": "a scheduled task,\n only at sign-in", "extra": 1 } }))["boot"].clone();
+        assert_eq!(b, json!({ "mode": "task", "ok": true, "atBoot": false, "why": "a scheduled task, only at sign-in" }));
+        assert_eq!(clean_boot(&json!({ "ok": "yes" })), json!({ "mode": "", "ok": false, "atBoot": false, "why": "" }));
         let u = use_of("work", "gee", "Gee", "demo-app", 5, true);
         assert_eq!(u["person"], json!("Gee")); assert_eq!(u["project"], json!("demo-app")); assert_eq!(u["kind"], json!("work"));
         assert_eq!(use_of("provider", "someone", "Someone", "", 5, true)["person"], json!(""));

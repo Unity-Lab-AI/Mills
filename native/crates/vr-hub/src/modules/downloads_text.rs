@@ -44,7 +44,7 @@ Pre-built: one program, nothing else to install (no Node.js).
   - It updates itself from the hub (signed with VibeRoller's release key and your host's token), between answers.
 ",
         if win { "%LOCALAPPDATA%\\VibeRoller\\AIHost" } else { "~/.local/share/viberoller/ai-host" },
-        if win { "service" } else { "user" },
-        if win { "the VibeRollerAIHost service; or sign-in" } else { "a user service; or service (sudo) for the system" },
+        if win { "task --at-boot" } else { "user" },
+        if win { "a scheduled task: at boot before anyone signs in and at sign-in, restarted when it stops; Windows asks for administrator once. Without --at-boot only at sign-in; or service / sign-in" } else { "a user service; or service (sudo) for the system" },
         match nickname { Some(n) => format!("ai-node.json here is your host \"{n}\" (keep it private: the token is its key to the hub)."), None => "Make your host in VibeRoller → AI Admin → My AI hosts, then download its own package (its ai-node.json inside).".into() })
 }

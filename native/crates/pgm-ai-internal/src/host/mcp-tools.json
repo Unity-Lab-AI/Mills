@@ -1337,6 +1337,345 @@
    }
   },
   {
+   "name": "rules_list",
+   "description": "The team's rules and knowledge (VibeRoller's Rules page, the same for every AI the team uses): ids, titles, kind (rule / knowledge), scope (team / project / person), project, revision; and the proposals still waiting for a decision. Filter with kind, scope, project (\"current\" = the project you work in) or q (words in the title or text).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "rule",
+       "knowledge"
+      ],
+      "description": "rule: something to follow; knowledge: a fact or a how-to."
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "team",
+       "project",
+       "person"
+      ],
+      "description": "team: every run of everyone; project: runs in one project (default: the one you work in); person: only this person's runs."
+     },
+     "project": {
+      "type": "string"
+     },
+     "q": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "rules_read",
+   "description": "One rule or piece of knowledge with its whole text and its history (every earlier version: who, when, why).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "R-… (from rules_list or the [R-…] in your prompt)"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "rules_propose",
+   "description": "Propose adding, changing or removing a rule or a piece of knowledge, whenever the person asks you to remember something, sets or corrects how you should work, or you learn something the team should keep. Nothing changes until a person approves it: the person gets an approve pop-up in this session (they may switch its kind and scope), and the rules' editors see it on the Rules page. Never keep rules in a private memory or a file of your own instead. A change keeps what it does not name.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "add",
+       "change",
+       "remove"
+      ],
+      "description": "Default: add (no id) or change (with id)."
+     },
+     "id": {
+      "type": "string",
+      "description": "The rule to change or remove (R-…)."
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "rule",
+       "knowledge"
+      ],
+      "description": "rule: something to follow; knowledge: a fact or a how-to."
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "team",
+       "project",
+       "person"
+      ],
+      "description": "team: every run of everyone; project: runs in one project (default: the one you work in); person: only this person's runs."
+     },
+     "project": {
+      "type": "string",
+      "description": "For scope project (default: the project you work in)."
+     },
+     "title": {
+      "type": "string",
+      "description": "One line."
+     },
+     "text": {
+      "type": "string",
+      "description": "The rule or knowledge itself (markdown). Say why it matters when that helps follow it."
+     },
+     "why": {
+      "type": "string",
+      "description": "Why you propose it (shown to whoever decides)."
+     }
+    },
+    "required": [
+     "title",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "knowledge_search",
+   "description": "Look something up in what the team knows: the team's knowledge (VibeRoller's Rules page), the rules, the PsyGraphMedia-Vault (projects, libraries, concepts, decisions, tasks, changelogs) and the team notes. A lookup by keywords (typos forgiven), by meaning and through the vault's [[links]], best first, each hit with its id, where it is, its best passage and why it matched. Use it before you guess about the team's projects, decisions or ways of working.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string",
+      "description": "What to look for, in words (a question is fine)."
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many hits (default 8, at most 20)."
+     },
+     "sources": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "knowledge",
+        "rules",
+        "vault",
+        "notes"
+       ]
+      },
+      "description": "Only these sources (default: all): knowledge = the team's knowledge (Rules page), rules = the rules, vault = the PsyGraphMedia-Vault, notes = the team notes."
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "knowledge_read",
+   "description": "One document from the knowledge lookup whole: a vault note, a team note, a rule or a piece of knowledge, by the id knowledge_search (or a [Knowledge looked up …] block) gave.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "e.g. vault:Concepts/Used/End-to-end encryption.md, notes:plans/dev-hub.md, R-1a2b3c"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "docs_list",
+   "description": "The docs wiki (every project's documentation, in the PsyGraphMedia-Vault under Projects/<P>/docs/): without arguments every project's wiki (project, folder, pages); with project the pages of its wiki (path, title, kind, status, badges: hand-written / generated / mirrored / stub / needs review); with since (a version number) the changes after it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "description": "A project, e.g. VibeRoller"
+     },
+     "since": {
+      "type": "number",
+      "description": "Only the changes after this docs version (each answer says the version)"
+     }
+    }
+   }
+  },
+  {
+   "name": "docs_read",
+   "description": "Read one wiki page whole: its text, its rev (pass it as base when you write it), badges, the repo file it mirrors and the pages that link to it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "The vault path (Projects/VibeRoller/docs/VibeRoller - FAQ.md), or a path inside project's wiki"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_write",
+   "description": "Create or replace a wiki page with the whole text, as a vault commit by \"{USER} · Claude\". For a page that is there, pass the rev docs_read gave as base: when someone changed it since, the write is refused with the current text (merge, then write again). Without base it only creates. Mirrored repo files and generated pages are read-only; never write a secret.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Projects/<P>/docs/…/<P> - <Title>.md, or a path inside project's wiki"
+     },
+     "text": {
+      "type": "string",
+      "description": "The whole page (markdown, with its front-matter)"
+     },
+     "base": {
+      "type": "string",
+      "description": "The rev the page had when you read it (none for a new page)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "docs_delete",
+   "description": "Delete a wiki page (a vault commit; docs_restore brings it back). Only when the person asked.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "base": {
+      "type": "string",
+      "description": "The rev you read (refused when it changed since)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_history",
+   "description": "A wiki page's history, newest first: each commit's rev, author, time, message and action (added, changed, deleted, renamed), deletes included.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many (default 50)"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_restore",
+   "description": "Bring an earlier version of a wiki page back, as a new commit: rev names the version (from docs_history); without rev a deleted page comes back as it was before the delete.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "rev": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "docs_search",
+   "description": "Search the docs wikis (by keywords, typos forgiven, and by meaning), best first, each hit with its path and best passage; project narrows it to one wiki.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "project": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many hits (default 10)"
+     }
+    },
+    "required": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "docs_gaps",
+   "description": "The documentation gaps of a project (default: this run's), from its generated Reference pages: public items with no doc comment, modules with no header, files the reader could not follow, route files whose header names no route, tools with no description, filled gaps whose code changed since (stale), stub pages; each with id, kind, item, file, page and sig, plus the filled ones awaiting review. mine: true (or files) adds the gaps in the files this run changed, read from its worktree before any merge. Fill a gap best in the code; else docs_write the text on its page outside the generated block, after the line <!-- fills: <id> sig=<sig> --> (marked needs-review until a person accepts it).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "description": "A project, e.g. VibeRoller (default: this run's)"
+     },
+     "mine": {
+      "type": "boolean",
+      "description": "Also the gaps in the files this run changed (its commits since the integration branch, uncommitted and new files)"
+     },
+     "files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Also the gaps in these files of this run's worktree (repo paths)"
+     },
+     "kind": {
+      "type": "string",
+      "description": "Only this kind: undocumented, no-header, unparsable, route, tool, stale, stub"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many open gaps (default 200)"
+     }
+    }
+   }
+  },
+  {
    "name": "re_start",
    "description": "Start your own throw-away RE container: a fresh copy of the pre-set-up base image (REA, Ghidra, JDK, Frida, LLDB, ADB, process capture), used for reverse engineering, running untrusted samples and risky analysis. Anyone may start one, no approval. At most 3 run at once on the hub; more wait in a queue (state queued, poll re_status). No network unless network is true. Data goes in with re_put (/work/in) and out with re_get (/work/out). It stays until you call re_stop, which deletes it and its files entirely: always stop it when the work is done.",
    "inputSchema": {
@@ -1785,6 +2124,829 @@
     },
     "required": [
      "name"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_list",
+   "description": "The storyboards of this folder: name, title, how many items and links, when last changed.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "storyboard_read",
+   "description": "A board as readable text with ids: frames, their cards (title, status, file, first lines), threads and replies, stickies, outlines, then the links. Narrow it to some ids, to one frame, or to the items a search finds.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Only these items (and what is inside them)"
+     },
+     "frame": {
+      "type": "string",
+      "description": "Only this frame's contents"
+     },
+     "q": {
+      "type": "string",
+      "description": "Only the items whose title, text, file or replies hold these words"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_add",
+   "description": "Add an item: a card (title, text or a file / url), an image (file or url), a frame, a sticky, an outline or a thread. Give x, y, or `near` (an item id: it goes right of or below it); else it goes under everything. A model's addition is a proposal the person accepts.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "card",
+       "image",
+       "frame",
+       "thread",
+       "reply",
+       "sticky",
+       "outline"
+      ],
+      "description": "card, image, frame, thread, sticky or outline (a reply: use storyboard_reply)"
+     },
+     "title": {
+      "type": "string",
+      "description": "The title (a sticky: its text; an image: its caption)"
+     },
+     "text": {
+      "type": "string",
+      "description": "Markdown text"
+     },
+     "file": {
+      "type": "string",
+      "description": "A file in the folder the card shows, relative path"
+     },
+     "url": {
+      "type": "string",
+      "description": "A web address the card links to"
+     },
+     "x": {
+      "type": "number",
+      "description": "Left, in the parent's coordinates"
+     },
+     "y": {
+      "type": "number",
+      "description": "Top"
+     },
+     "parent": {
+      "type": "string",
+      "description": "A frame (or thread) to put it in"
+     },
+     "near": {
+      "type": "string",
+      "description": "An item id to place it next to"
+     }
+    },
+    "required": [
+     "name",
+     "kind"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_link",
+   "description": "Link two items: flow (then), depends (blocked by), relates, cites (a source), splits (parent to part) or answers; with an optional label.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "from": {
+      "type": "string",
+      "description": "The source item id"
+     },
+     "to": {
+      "type": "string",
+      "description": "The target item id"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "flow",
+       "depends",
+       "relates",
+       "cites",
+       "splits",
+       "answers"
+      ],
+      "description": "The link kind (default flow)"
+     },
+     "label": {
+      "type": "string",
+      "description": "A short label on the link"
+     }
+    },
+    "required": [
+     "name",
+     "from",
+     "to"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_reply",
+   "description": "Reply in the thread about an item (the thread is made when there is none): a message with your name on it, in order.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "about": {
+      "type": "string",
+      "description": "The item the thread is about"
+     },
+     "text": {
+      "type": "string",
+      "description": "The reply (markdown)"
+     }
+    },
+    "required": [
+     "name",
+     "about",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_breakdown",
+   "description": "Break an item down into parts: a child card per part, linked from it by `splits`, laid out under it. A model's breakdown is a proposal.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "id": {
+      "type": "string",
+      "description": "The item to break down"
+     },
+     "parts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string",
+         "description": "The part's title"
+        },
+        "text": {
+         "type": "string",
+         "description": "Its text"
+        }
+       },
+       "required": [
+        "title"
+       ]
+      },
+      "description": "The parts"
+     }
+    },
+    "required": [
+     "name",
+     "id",
+     "parts"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_edit",
+   "description": "Raw commands on the board, applied all or nothing: add, move, place, resize, delete, connect, disconnect, group, ungroup, setProp, align, paste, setLinkProp, reorder, setGhost, attach, accept, reject (the JSON the board UI uses). A model's edit is a proposal.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "commands": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "The commands, each { type, ... }"
+     }
+    },
+    "required": [
+     "name",
+     "commands"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_accept",
+   "description": "Accept proposals (ghost items and links) by id: they become part of the board. A person's call.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The proposed items and links"
+     }
+    },
+    "required": [
+     "name",
+     "ids"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_search",
+   "description": "Find items by words in their title, text, file name, tags or replies: id, kind, title and a snippet each.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "q": {
+      "type": "string",
+      "description": "The words to look for"
+     }
+    },
+    "required": [
+     "name",
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_export",
+   "description": "Export: `workflow` turns the flow links into a Hyper Workflow document (cards as prompt nodes); `markdown` writes a frame, a card or an outline (or the whole board) as markdown.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The board's name (as storyboard_list shows it)"
+     },
+     "what": {
+      "type": "string",
+      "enum": [
+       "workflow",
+       "markdown"
+      ]
+     },
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The items to take (workflow: a region; markdown: the one frame / card / outline)"
+     }
+    },
+    "required": [
+     "name",
+     "what"
+    ]
+   }
+  },
+  {
+   "name": "storyboard_files",
+   "description": "The folder's files a card can show (markdown, text, code, image, pdf, other), skipping .git, node_modules, target and .storyboard; `q` filters by path words.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string",
+      "description": "Words of the path"
+     },
+     "limit": {
+      "type": "number",
+      "description": "At most this many (default 200)"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "storyboard_file",
+   "description": "Read a file of the folder (text as text; an image or pdf as base64 with its mime).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "The path relative to the folder"
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  },
+  {
+   "name": "company_me",
+   "description": "Who you are in the company: your agent record (title, role, boss, budget), your open issues count and the company's name and goal.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_agents",
+   "description": "Every agent of the company: name, title, status, who they report to. Assign and create issues for them by name.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_issues",
+   "description": "List issues, newest priority first; narrow by status (comma-separated: backlog, todo, in_progress, in_review, blocked, done, cancelled), by assignee, or mine: true for yours.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "description": "Only these statuses, comma-separated"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "Only this agent's (or @username's)"
+     },
+     "mine": {
+      "type": "boolean",
+      "description": "Only the issues assigned to you"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "company_issue",
+   "description": "One issue in full: description, status, comments, its ancestors (up to its goal), children and blockers.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_checkout",
+   "description": "Check an issue out before working on it: you hold it until this run ends. A 409 means someone else holds it: do not retry, move on.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "agent": {
+      "type": "string",
+      "description": "The agent to check out as (only a person gives this; an agent is always itself)"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_release",
+   "description": "Release an issue you hold without finishing it (your checkouts are also released when the run ends).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_update",
+   "description": "Change an issue you hold: status (done only when verified; blocked with blockedBy or a comment saying what is needed; in_review with a reviewer when a review fits), a comment, title, description, priority, assignee, reviewer, blockedBy, labels; as its reviewer, set done to approve or in_progress with a comment to ask for changes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "backlog",
+       "todo",
+       "in_progress",
+       "in_review",
+       "blocked",
+       "done",
+       "cancelled"
+      ],
+      "description": "The new status"
+     },
+     "comment": {
+      "type": "string",
+      "description": "What you did, what is left, what you need"
+     },
+     "title": {
+      "type": "string",
+      "description": "A new title"
+     },
+     "description": {
+      "type": "string",
+      "description": "A new description (markdown)"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low"
+      ],
+      "description": "The priority"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "An agent name, or @username for a person"
+     },
+     "reviewer": {
+      "type": "string",
+      "description": "Who reviews it: an agent name, or @username for a person (empty to clear)"
+     },
+     "blockedBy": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The issue ids this one waits for"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Labels"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_comment",
+   "description": "Comment on an issue (markdown). The assignee is woken by it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "text": {
+      "type": "string",
+      "description": "The comment"
+     }
+    },
+    "required": [
+     "id",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_create",
+   "description": "Create an issue under a parent (a goal or an issue in your tree), assigned to an agent, instead of doing another agent's job yourself.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "A short title"
+     },
+     "description": {
+      "type": "string",
+      "description": "What is to be done and how it is verified (markdown)"
+     },
+     "parent": {
+      "type": "string",
+      "description": "The parent issue or goal id"
+     },
+     "assignee": {
+      "type": "string",
+      "description": "An agent name, or @username"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "critical",
+       "high",
+       "medium",
+       "low"
+      ],
+      "description": "The priority (default medium)"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "goal",
+       "issue"
+      ],
+      "description": "goal (no parent needed) or issue"
+     }
+    },
+    "required": [
+     "title",
+     "parent"
+    ]
+   }
+  },
+  {
+   "name": "company_approval",
+   "description": "Ask the board (a person) to decide something: a strategy, a budget override, or any decision; say what you recommend and the risks. You are woken when it is decided.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "hire_agent",
+       "strategy",
+       "budget_override",
+       "board_approval"
+      ],
+      "description": "The kind of approval (default board_approval)"
+     },
+     "title": {
+      "type": "string",
+      "description": "One line"
+     },
+     "summary": {
+      "type": "string",
+      "description": "The question and the context (markdown)"
+     },
+     "recommended": {
+      "type": "string",
+      "description": "What you recommend"
+     },
+     "risks": {
+      "type": "string",
+      "description": "The risks"
+     },
+     "issues": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The issue ids it is about"
+     }
+    },
+    "required": [
+     "title",
+     "summary"
+    ]
+   }
+  },
+  {
+   "name": "company_hire",
+   "description": "Propose a new agent (name, title, role, capabilities, skills, who it reports to, its monthly budget): the board must approve the hire before it works.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "A slug: a-z, 0-9 and -"
+     },
+     "title": {
+      "type": "string",
+      "description": "The job title"
+     },
+     "role": {
+      "type": "string",
+      "description": "The job description (markdown)"
+     },
+     "capabilities": {
+      "type": "string",
+      "description": "What it is good at, in one short text"
+     },
+     "skills": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Its skills, e.g. rust, design, testing"
+     },
+     "reportsTo": {
+      "type": "string",
+      "description": "Its boss (default: you)"
+     },
+     "monthlyUsd": {
+      "type": "number",
+      "description": "Its monthly budget in USD"
+     },
+     "runtime": {
+      "type": "object",
+      "description": "provider, model, profile, permissionMode, tools, toolProfile, skills, timeoutSec, prices"
+     }
+    },
+    "required": [
+     "name",
+     "title",
+     "role"
+    ]
+   }
+  },
+  {
+   "name": "company_costs",
+   "description": "This month's spend: total, by agent, by model, and every budget's state (open, healthy, warning, hard_stop).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "month": {
+      "type": "string",
+      "description": "YYYY-MM (default: this month)"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "company_chat",
+   "description": "Reply to the board in the chat (only the orchestrator): short and plain, what you understood, what you set in motion, what you need from them.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "The message (markdown)"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_ask",
+   "description": "Ask a question: by default your boss (the orchestrator: the board); to a peer by name when another specialist knows; to \"board\" directly only with a reason in direct, at most once a day. Stop working on the issue until the answer wakes you.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "The question, with what you need to know and why"
+     },
+     "to": {
+      "type": "string",
+      "description": "Who: an agent's name, or \"board\" (default: your boss)"
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The choices, when the answer is one of them"
+     },
+     "issue": {
+      "type": "string",
+      "description": "The issue it is about"
+     },
+     "direct": {
+      "type": "string",
+      "description": "Why only a person can answer this (needed to ask the board directly)"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_inbox",
+   "description": "Your inbox: the open questions sent to you and the issues in review you are the reviewer of (for a person: the board's questions, pending approvals and reviews).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  {
+   "name": "company_answer",
+   "description": "Answer a question sent to you; with options, give choice as one of them. The asker (and everyone it was passed up from) is woken with your answer.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The question id, like q3"
+     },
+     "text": {
+      "type": "string",
+      "description": "The answer"
+     },
+     "choice": {
+      "type": "string",
+      "description": "One of the question's options"
+     }
+    },
+    "required": [
+     "id",
+     "text"
+    ]
+   }
+  },
+  {
+   "name": "company_escalate",
+   "description": "Pass a question sent to you up to your boss (the orchestrator: to the board) when you cannot decide it; the answer flows back down to the asker.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The question id, like q3"
+     },
+     "note": {
+      "type": "string",
+      "description": "What you add for the one above"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  {
+   "name": "company_document",
+   "description": "Write a document of an issue (key plan, notes or result): the whole text; give baseRev (the rev you read) so a change by someone else is not overwritten (409).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The issue id, like ACME-12"
+     },
+     "key": {
+      "type": "string",
+      "description": "The document key: plan, notes, result or another slug"
+     },
+     "text": {
+      "type": "string",
+      "description": "The whole document (markdown)"
+     },
+     "baseRev": {
+      "type": "number",
+      "description": "The rev you read (0 for a new document)"
+     }
+    },
+    "required": [
+     "id",
+     "key",
+     "text"
     ]
    }
   }

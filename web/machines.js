@@ -111,7 +111,7 @@ const MACHINES = (() => {
     bar.className = wide(using.scope) ? 'wide' : '';
     bar.textContent = '';
     bar.append(ic(using.kind === 'browser' ? 'folder' : 'server', 'lead'), barText(using));
-    bar.title = using.kind === 'browser' ? 'Claude reads and writes in the folder you opened in this browser while this run goes on.' : 'Claude uses your linked machine while this run goes on: ' + scopeWords(using.scope);
+    bar.title = using.kind === 'browser' ? 'The AI reads and writes in the folder you opened in this browser while this run goes on.' : 'The AI uses your linked machine while this run goes on: ' + scopeWords(using.scope);
   }
   /** Every Work event passes here first (handleEvent): a run starts / ends, the browser folder answers a call, the hub says a machine is used. */
   function onEvent(ev) {

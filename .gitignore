@@ -11,7 +11,6 @@
 !/.forgejo/
 !/web/
 !/bridge/
-!/.github/
 !/native/
 # Rust build output (cargo) never ships
 native/target/
@@ -34,6 +33,8 @@ bridge/*.tmp
 # the live/dev data bridge's own files (journal, index, held / lost records): data, never shipped (an untracked one
 # stops both auto-deploys: "uncommitted changes", 5.34.0 to 5.34.3)
 bridge/sync/
+# the hub's own clone of the PsyGraphMedia-Vault (T-423, the docs wiki; made on first use): data, never shipped
+bridge/vault/
 # the hub's structured logs (T-331 § 4: bridge/logs/hub-YYYY-MM-DD.jsonl, 14 days): data, never shipped
 bridge/logs/
 # the security log (T-271: bridge/security/audit.jsonl, its lock and any torn tail moved aside): data, never shipped
@@ -64,6 +65,18 @@ bridge/providers.json
 # stopped dev's auto-deploy, T-388)
 bridge/openrouter-team-ledger.jsonl
 bridge/openrouter-team.json
+# the cache ledger (T-400): one line per answered request, for the cache view over time; data, never shipped
+bridge/cache-ledger.jsonl
+bridge/client-ledger.jsonl
+bridge/client-ledger.jsonl.tmp
+bridge/cache-ledger.jsonl.tmp
+bridge/cache-ledger.backfilled
+bridge/window-ledger.jsonl
+# who owns which project and who it is shared with (T-460): data, never shipped
+bridge/project-access.json
+# Work's tool-output shaping (5.88.0): its ledger (numbers only) and the default account's stash of whole outputs
+bridge/shape-ledger.jsonl
+bridge/context-stash/
 # more of the hub's own data in its folder that git did not ignore yet (found by R656, T-388): agent-to-agent messages,
 # the site roles, the transfer area, the Work journal
 bridge/agents/
@@ -127,6 +140,8 @@ bridge/.rolled-back
 # the hand-off to the server (bridge/handoff.js): this machine runs the AI host instead of the hub; writes paused during the move
 bridge/.handoff
 bridge/.maintenance
+# the hub's native launcher on a PC (vr-run start, T-455): its pid file while it runs (its log, vr-run.log, is a *.log)
+bridge/.vr-run.pid
 # the host's AI on/off switch + the host tools built on that machine (bridge/host-tools/build.cmd)
 bridge/ai-host.off
 bridge/host-tools/*.exe
@@ -140,6 +155,8 @@ bridge/forgejo-users.json
 # fj (the Forgejo CLI) signed in per person in their Work runs: their keys file + wrapper (the default account's, and a host's per account)
 bridge/.fj/
 Notes/
+# the team's rules and knowledge (T-396): hub data, the Rules page
+Rules/
 Images/
 __pycache__/
 *.pyc

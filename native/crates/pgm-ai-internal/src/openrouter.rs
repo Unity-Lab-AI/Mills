@@ -43,6 +43,16 @@
 //! own key says so in plain words ([`REFUSED`]) and nothing falls back to another key. There is no switch for personal keys
 //! any more: people may always use their own. Before T-383 a person's key lived in `<root>/profiles/<user>/openrouter-key.json`;
 //! [`migrate`] makes it the key `or-me:<user>` ("my OpenRouter") once, and gives the team key the team's old caps.
+//!
+//! **Shared with chosen people (T-460, openrouter_share.rs).** A key's owner may also let named people use it, a teammate
+//! or an account outside the team: the key's record lists them (`users: [{ user, pairs | null, limits, addedBy, addedAt }]`),
+//! each with the entries they may use and caps of their own (5 h, 7 d, month) on top of the key's limits. Who may use a
+//! key is one rule everywhere (`openrouter_share::may_use`): the owner; a listed person, their entries; a team key, every
+//! account in the team (an account outside it never gets a team key). Work's provider lookups hand out the record narrowed
+//! to the person's share, so the dropdown, a Work run and its relay, /v1, [`pgm_pairs`] / [`pgm_route`] / the charge of the
+//! Jcode PGM Server only ever see and reach those entries ([`shape`] forces each entry's model and providers, a session's
+//! pin included), [`guard`] refuses past a cap naming the owner to ask, and the ledger line of every answer carries the
+//! person, which is what their caps count. They never get the key or the management key back, and cannot change the key.
 use chrono::Datelike;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -97,6 +107,12 @@ pub fn clean_pairs(v: &Value) -> Result<Vec<Value>, String> {
         let providers = list_of(&x["providers"]);
         if providers.len() > 10 || providers.iter().any(|p| p.len() > 60 || !p.chars().all(|c| c.is_ascii_alphanumeric() || "-._/ ".contains(c))) { return Err(format!("The pair \"{id}\": providers are OpenRouter provider names (at most 10, e.g. anthropic, amazon-bedrock).")); }
         let mut e = json!({ "id": id, "label": label, "model": model, "providers": providers, "allowFallbacks": x["allowFallbacks"] == json!(true) });
+        // T-390: vr-auto-cheap picks the providers itself (the cheapest green one, every ~15 minutes): no ticked ones, no chain
+        match s(x, "route").trim() {
+            "" => {}
+            crate::openrouter_cheap::ROUTE => { e["route"] = json!(crate::openrouter_cheap::ROUTE); e["providers"] = json!([]); e["allowFallbacks"] = json!(false); out.push(e); continue; }
+            other => return Err(format!("The entry \"{id}\": its route is \"{}\" or nothing (got \"{}\").", crate::openrouter_cheap::ROUTE, other.chars().take(40).collect::<String>())),
+        }
         // T-381: an entry's chain (model 1, its fallbacks): each step a model and the one endpoint to use (its tag, e.g.
         // deepinfra/fp4; empty = any); step 1 is the entry's model and first provider, so older code still runs it
         if let Some(st) = x["steps"].as_array().filter(|a| !a.is_empty()) {
@@ -132,19 +148,28 @@ pub fn may_switch(status: u16) -> bool { matches!(status, 0 | 404 | 408 | 429 | 
 pub fn switch_line(from: usize, a: &Value, why: &str, b: &Value) -> String { format!("model {}: {} unavailable ({why}), switching to model {}: {}", from + 1, step_name(a), from + 2, step_name(b)) }
 /// One OpenRouter answer the chain settled on: the response, and what was read of its stream to see that it had started
 /// (to be sent on before the rest; empty when nothing was read).
-pub struct Chained { pub resp: reqwest::Response, pub head: bytes::Bytes }
+pub struct Chained { pub resp: reqwest::Response, pub head: bytes::Bytes,
+    /// An auto-cheap answer that came (2xx) to a request whose `provider.order[0]` is known: the watch that notes who
+    /// served it (the reader of the answer pushes its bytes through it; [`crate::openrouter_cheap::Served`]). None else.
+    pub served: Option<crate::openrouter_cheap::Served> }
 /// A request to OpenRouter along its entry's chain (T-381): step 1, then each fallback while a step fails before it answers:
 /// a status [`may_switch`] allows, not reached, or, with `peek` (a stream), an error as the stream's first event (OpenRouter
 /// sends a failure after the 200 that way). Returns the answer it settled on (or why none came) and the switch lines, in
 /// order. An entry without a chain is one plain request. `headers` go along (the content type is OpenRouter's own).
 pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], headers: &[(String, String)], peek: bool) -> (Result<Chained, String>, Vec<String>) {
     let bv: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+    if let Err(e) = ensure_cheap(hub, p, &s(&bv, "model")).await { return (Err(e), vec![]); }
     let chain = pair(p, &s(&bv, "model")).map(|pr| steps_of(&pr)).filter(|st| st.len() > 1).unwrap_or_default();
+    let auto_model = { let ps = pairs_of(p); let asked = s(&bv, "model"); ps.iter().find(|x| s(x, "id") == asked).or(ps.first()).filter(|pr| crate::openrouter_cheap::is_auto(pr)).map(|pr| s(pr, "model")) };
     let n = chain.len().max(1);
     let (mut lines, mut step) = (vec![], 0usize);
     loop {
         let mut b2 = bv.clone(); if !chain.is_empty() && b2.is_object() { b2["_vr_step"] = json!(step); }
-        let mut rb = post(hub, p, path, &serde_json::to_vec(&b2).unwrap_or_default());
+        let sent = shaped(p, &serde_json::to_vec(&b2).unwrap_or_default());
+        // T-449: who an auto-cheap request named first, as it was really sent (a session's pin may have changed the
+        // order): an answer served by another provider counts as a skip of that one (only when it is known)
+        let watch = || served_watch(auto_model.as_deref(), &sent);
+        let mut rb = post_shaped(hub, p, path, &sent);
         for (k, v) in headers { if !k.eq_ignore_ascii_case("content-type") { rb = rb.header(k.as_str(), v.as_str()); } }
         let more = step + 1 < n;
         let why = match rb.send().await {
@@ -152,21 +177,36 @@ pub async fn send_chain(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8], hea
             Ok(r) => {
                 let st = r.status().as_u16();
                 if !(200..300).contains(&st) {
-                    if !(more && may_switch(st)) { return (Ok(Chained { resp: r, head: bytes::Bytes::new() }), lines); }
+                    // T-449: an auto-cheap request that failed: the endpoint OpenRouter names backs off (its body is read
+                    // here and sent on ahead of the now empty rest)
+                    if let (Some(model), true, false) = (auto_model.as_deref(), may_switch(st), more) {
+                        let mut r = r; let mut head = Vec::new();
+                        while head.len() < 1 << 20 { match r.chunk().await { Ok(Some(c)) => head.extend_from_slice(&c), _ => break } }
+                        crate::openrouter_cheap::note_failure(model, st, &head);
+                        return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: None }), lines);
+                    }
+                    if !(more && may_switch(st)) { return (Ok(Chained { resp: r, head: bytes::Bytes::new(), served: None }), lines); }
                     let t = r.bytes().await.unwrap_or_default(); why_of(st, &t)
                 } else if peek && more {
                     let mut r = r; let (mut head, mut first) = (Vec::new(), None);
                     while first.is_none() && head.len() < 65_536 { match r.chunk().await { Ok(Some(c)) => { head.extend_from_slice(&c); first = first_event(&head); } _ => break } }
                     match first.filter(|e| e["error"].is_object()) {
-                        Some(e) => { let code = e["error"]["code"].as_u64().map(|c| c as u16).unwrap_or(502); if !may_switch(code) { return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines); } why_of(code, &serde_json::to_vec(&e).unwrap_or_default()) }
-                        None => return (Ok(Chained { resp: r, head: bytes::Bytes::from(head) }), lines),
+                        Some(e) => { let code = e["error"]["code"].as_u64().map(|c| c as u16).unwrap_or(502); if !may_switch(code) { return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: None }), lines); } why_of(code, &serde_json::to_vec(&e).unwrap_or_default()) }
+                        None => return (Ok(Chained { resp: r, head: bytes::Bytes::from(head), served: watch() }), lines),
                     }
-                } else { return (Ok(Chained { resp: r, head: bytes::Bytes::new() }), lines); }
+                } else { return (Ok(Chained { resp: r, head: bytes::Bytes::new(), served: watch() }), lines); }
             }
         };
         lines.push(switch_line(step, &chain[step], &why, &chain[step + 1]));
         step += 1;
     }
+}
+/// The watch for an auto-cheap answer (T-449): `model` the entry's OpenRouter model when it is an auto-cheap one, `sent`
+/// the body as sent. None when it is not auto-cheap or the order sent has no first endpoint (nothing is guessed).
+pub fn served_watch(model: Option<&str>, sent: &Value) -> Option<crate::openrouter_cheap::Served> {
+    let model = model.filter(|m| !m.is_empty())?;
+    let first = sent["provider"]["order"][0].as_str().filter(|f| !f.is_empty())?;
+    Some(crate::openrouter_cheap::Served::new(model, first))
 }
 /// The first data event of an SSE stream read so far, once its line is complete (comments and blank lines skipped; [DONE] or
 /// a line that is not JSON is an empty object).
@@ -185,13 +225,40 @@ pub fn why_of(status: u16, body: &[u8]) -> String {
 }
 /// The pair with this id (exactly).
 pub fn pair(p: &Value, id: &str) -> Option<Value> { pairs_of(p).into_iter().find(|x| x["id"] == json!(id)) }
+/// Before a request on an entry with vr-auto-cheap: its choice, made or refreshed (T-390). The entry is the one [`shape`]
+/// will use (the asked one, else the provider's first). Err = the plain reason nothing may be sent.
+pub async fn ensure_cheap(hub: &dyn AiHub, p: &Value, asked: &str) -> Result<(), String> {
+    let ps = pairs_of(p);
+    match ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
+        Some(pr) if crate::openrouter_cheap::is_auto(pr) => crate::openrouter_cheap::ensure(hub, &s(pr, "model")).await,
+        _ => Ok(()),
+    }
+}
 /// A request body as OpenRouter gets it: the pair's model (the one `model` names, else the first: nothing outside the
 /// allow-list ever goes), its provider routing, and the usage with the cost.
 pub fn shape(p: &Value, body: &mut Value) {
     if !body.is_object() { return; }
     let step = body["_vr_step"].as_u64().unwrap_or(0) as usize; if let Some(o) = body.as_object_mut() { o.remove("_vr_step"); }
     let ps = pairs_of(p); let asked = s(body, "model");
+    use pgm_context_internal::wire;
+    // T-401: the provider this session was served by (jcode pins the one it saw answer). Its prompt cache is warm there,
+    // so it stays first, but only among the providers the key allows (wire::keep_pin, the same in the Jcode PGM Server)
+    let pin = wire::pinned(body);
     if let Some(pr) = ps.iter().find(|x| s(x, "id") == asked).or(ps.first()) {
+        if crate::openrouter_cheap::is_auto(pr) {
+            // T-390: the cheapest green endpoints in order, as vr-auto-cheap chose them (the async callers choose first);
+            // a session already on one of them stays there when a later choice reorders the list (T-401), unless that
+            // endpoint is backing off or moving pays for the cold start (T-449)
+            let model = s(pr, "model");
+            let mut route = crate::openrouter_cheap::provider_for(&model);
+            let pin = pin.filter(|p| crate::openrouter_cheap::keep_session(&model, p, body));
+            body["model"] = pr["model"].clone();
+            if route["order"].as_array().is_some_and(|o| !o.is_empty()) { wire::keep_pin(&mut route, pin.as_deref()); }
+            body["provider"] = route;
+            body["usage"] = json!({ "include": true });
+            wire::cache_ready(body);
+            return;
+        }
         let st = steps_of(pr); let one = st.get(step).or(st.first()).cloned().unwrap_or_else(|| json!({}));
         // one step of the entry's chain: its model, and exactly its endpoint (no fallback of OpenRouter's own: the chain is ours)
         body["model"] = if s(&one, "model").is_empty() { pr["model"].clone() } else { one["model"].clone() };
@@ -199,17 +266,24 @@ pub fn shape(p: &Value, body: &mut Value) {
         let mut route = json!({ "allow_fallbacks": !chained && pr["allowFallbacks"] == json!(true) });
         let order: Vec<String> = if chained { list_of(&one["provider"]) } else { list_of(&pr["providers"]) };
         if !order.is_empty() { route["order"] = json!(order); }
+        // a key that allows any provider: the pin goes first and may still fall back (a pin is about the cache)
+        if !chained { wire::keep_pin(&mut route, pin.as_deref()); }
         body["provider"] = route;
     }
     body["usage"] = json!({ "include": true });
+    // T-401: the conversation's sticky session_id and the system prompt's breakpoint, for every chat request whoever
+    // built it (an older Jcode PGM, the hub's own asks); a caller's own are kept
+    wire::cache_ready(body);
 }
 /// A POST to OpenRouter at `path` (under its API base) with the provider's key, the hub's referer and title, the body
 /// shaped by [`shape`].
-pub fn post(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8]) -> reqwest::RequestBuilder {
-    let mut b: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
-    shape(p, &mut b);
+pub fn post(hub: &dyn AiHub, p: &Value, path: &str, body: &[u8]) -> reqwest::RequestBuilder { post_shaped(hub, p, path, &shaped(p, body)) }
+/// A request body as [`shape`] makes it, from its bytes (what [`post`] sends).
+pub fn shaped(p: &Value, body: &[u8]) -> Value { let mut b: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({})); shape(p, &mut b); b }
+/// [`post`] of a body already shaped (so the caller knows the order it sent).
+fn post_shaped(hub: &dyn AiHub, p: &Value, path: &str, b: &Value) -> reqwest::RequestBuilder {
     crate::openai::self_http(hub).post(format!("{}{path}", base_url(hub))).header("content-type", "application/json").header("authorization", format!("Bearer {}", s(p, "apiKey")))
-        .header("HTTP-Referer", hub.public_url()).header("X-Title", "VibeRoller").body(serde_json::to_vec(&b).unwrap_or_default())
+        .header("HTTP-Referer", hub.public_url()).header("X-Title", "VibeRoller").body(serde_json::to_vec(b).unwrap_or_default())
 }
 
 // ---------- named keys: a person's own (shared: false) or the team's (shared: true) ----------
@@ -270,7 +344,7 @@ fn mykey_rec(hub: &dyn AiHub, u: &str) -> Option<Value> { hub.work().provider_ge
 /// The person's key settings as the older pages show them (never the key).
 pub fn mykey_view(hub: &dyn AiHub, u: &str) -> Value {
     let rec = mykey_rec(hub, u).unwrap_or_else(|| json!({})); let k = s(&rec, "apiKey");
-    let team = hub.work().team_provider();
+    let team = hub.work().team_provider().filter(|_| !hub.work().outside(u)); // T-460: the team's entries are the team's
     json!({ "personalKeys": true, "hasKey": !k.is_empty(), "last4": if k.is_empty() { Value::Null } else { json!(last4(&k)) }, "providerId": personal_id(u),
         "pairs": pairs_of(&rec), "teamPairs": team.map(|t| pairs_of(&t)).unwrap_or_default(), "offered": !k.is_empty() })
 }
@@ -285,7 +359,7 @@ fn set_mykey(hub: &dyn AiHub, u: &str, b: &Value) -> Result<(), (u16, String)> {
     if s(&rec, "apiKey").is_empty() { return Err((400, "Paste your OpenRouter key (sk-or-…) first.".into())); }
     if let Some(p) = b.get("pairs") { let ps = if p.is_null() { vec![] } else { clean_pairs(p).map_err(|e| (400, e))? }; rec["pairs"] = json!(ps); }
     // the older pages' promise: no entries of their own = the team's (a copy, made now)
-    if pairs_of(&rec).is_empty() { rec["pairs"] = json!(hub.work().team_provider().map(|t| pairs_of(&t)).unwrap_or_default()); }
+    if pairs_of(&rec).is_empty() { rec["pairs"] = json!(hub.work().team_provider().filter(|_| !hub.work().outside(u)).map(|t| pairs_of(&t)).unwrap_or_default()); }
     rec["models"] = json!(pairs_of(&rec).iter().map(|x| x["id"].clone()).collect::<Vec<_>>());
     crate::openai::put_provider(hub, rec);
     Ok(())
@@ -305,10 +379,12 @@ pub async fn test_mykey(hub: &Arc<dyn AiHub>, u: &str, id: &str) -> Resp {
         Ok(x) => { let j: Value = x.json().await.unwrap_or(Value::Null); let d = &j["data"]; answer(200, json!({ "ok": true, "label": d["label"].as_str().map(|l| l.chars().take(60).collect::<String>().replace(&k, "…")), "usage": d["usage"], "limit": d["limit"] })) }
     }
 }
-/// The plain refusal before a request on this key: the key at one of its own limits (any key, T-383), then, for a team
-/// key, the person at their month budget. None = it may go.
+/// The plain refusal before a request on this key: the key at one of its own limits (any key, T-383), then the person at
+/// a cap of their share of it (a key shared with them by name, T-460: openrouter_share.rs), then, for a team key, the
+/// person at their month budget. None = it may go.
 pub fn guard(hub: &dyn AiHub, u: &str, p: &Value) -> Option<String> {
     if let Some(m) = crate::openrouter_team::refusal(hub, p) { return Some(m); }
+    if let Some(m) = crate::openrouter_share::refusal(hub, u, p) { return Some(m); }
     if is_personal(p) { None } else { refusal(hub, u) }
 }
 /// An answer's cost: a team key's counts against the person's month budget, a person's own in their `mine` counter; both
@@ -318,8 +394,12 @@ pub fn note_for(hub: &dyn AiHub, u: &str, p: &Value, usage: &Value) { note_for_i
 pub fn note_for_in(hub: &dyn AiHub, u: &str, key: &str, personal: bool, usage: &Value, session: &str) {
     if !pgm_identity_internal::valid_username(u) || !usage.is_object() { return; }
     crate::openrouter_team::record(hub, u, cost_of(usage), session, key);
-    if personal { note_mine(hub, u, usage) } else { note_cost(hub, u, usage) }
+    // T-460: a person's own key used by someone it is shared with: its owner pays, so it is not the user's "own keys"
+    // counter (their spend on it is the ledger line above, which their share's caps count)
+    if personal { if key_owner(hub, key).is_none_or(|o| o == u) { note_mine(hub, u, usage) } } else { note_cost(hub, u, usage) }
 }
+/// Who added the OpenRouter key with this id (None when it is not there any more, or has no owner on record).
+fn key_owner(hub: &dyn AiHub, key: &str) -> Option<String> { hub.work().openrouter_records().into_iter().find(|p| p["id"] == json!(key)).map(|p| s(&p, "owner")).filter(|o| !o.is_empty()) }
 fn cost_of(usage: &Value) -> f64 { usage["cost"].as_f64().or_else(|| usage["cost"].as_str().and_then(|t| t.trim().parse().ok())).filter(|c: &f64| c.is_finite() && *c > 0.0).unwrap_or(0.0) }
 /// Adds one answer of the person's own key to their month's `mine` counter (information only: no cap applies).
 pub fn note_mine(hub: &dyn AiHub, u: &str, usage: &Value) {
@@ -500,12 +580,13 @@ pub async fn relay(hub: &Arc<dyn AiHub>, r: &Req) -> Resp {
 // ---------- the Jcode PGM Server (T-376, team note plans/jcode-pgm-server.md B.1) ----------
 // The server next to the hub serves these same pairs to jcode clients: it asks the hub (/__pgm/*) what a person may use,
 // the key for one request, and charges each answer here, so keys, pairs and budgets have one source of truth.
-/// The OpenRouter providers a person may pick (the Work dropdown's: the team's / shared ones, then their own key's), as
-/// full records (the key is in them: never hand one on but through [`pgm_route`]).
+/// The OpenRouter providers a person may pick (the Work dropdown's: the team's / shared ones, then their own key's, then
+/// people's own keys shared with them by name, T-460), as full records narrowed to their share (the key is in them: never
+/// hand one on but through [`pgm_route`]).
 fn usable(hub: &dyn AiHub, u: &str) -> Vec<Value> {
     let w = hub.work();
     let mut out: Vec<Value> = crate::work::providers_list(hub, u).into_iter().filter(|p| p["kind"] == json!(KIND)).filter_map(|p| w.provider_get(hub.ai(), &s(&p, "id"), u)).collect();
-    out.sort_by_key(is_personal);
+    out.sort_by_key(|p| (is_personal(p), is_personal(p) && p["owner"] != json!(u)));
     out
 }
 /// The pair a Work session of this provider runs (the person's pick, else the provider's first) as the server's clients name
@@ -521,13 +602,18 @@ pub fn pgm_work_pair(hub: &dyn AiHub, u: &str, p: &Value, state_model: &str) -> 
 fn key_word(p: &Value) -> String { if is_personal(p) { let l = s(p, "label"); if l.is_empty() { "my OpenRouter".into() } else { l } } else { "OpenRouter".into() } }
 /// The pair ids as the server's clients pick them: a team pair by its id, a pair of the person's own key as `my/<id>` (as on /v1).
 fn pgm_id(p: &Value, pr: &Value) -> String { if is_personal(p) { format!("my/{}", s(pr, "id")) } else { s(pr, "id") } }
-/// The pairs a person may use (team and their own key's): `{ id, label, model, providers, allowFallbacks, source, provider }`.
+/// The pairs a person may use (team and their own key's, and exactly the entries of keys shared with them, T-460): `{ id,
+/// label, model, providers, allowFallbacks, source, provider, sharedBy? }`. A person's own key shared with them is routed
+/// like their own (`my/<id>`, source mine); `sharedBy` (add-only) names its owner.
 pub fn pgm_pairs(hub: &dyn AiHub, u: &str) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
     for p in usable(hub, u) { for pr in pairs_of(&p) {
         let id = pgm_id(&p, &pr);
         if out.iter().any(|x| x["id"] == json!(id)) { continue; }
-        out.push(json!({ "id": id, "label": pr["label"], "model": pr["model"], "providers": pr["providers"], "allowFallbacks": pr["allowFallbacks"] == json!(true), "source": if is_personal(&p) { "mine" } else { "team" }, "provider": p["id"] }));
+        let mut e = json!({ "id": id, "label": pr["label"], "model": pr["model"], "providers": pr["providers"], "allowFallbacks": pr["allowFallbacks"] == json!(true), "source": if is_personal(&p) { "mine" } else { "team" }, "provider": p["id"] });
+        if crate::openrouter_cheap::is_auto(&pr) { e["route"] = json!(crate::openrouter_cheap::ROUTE); } // T-390, add-only
+        if crate::openrouter_share::entry_of(&p, u).is_some() && p["owner"] != json!(u) { e["sharedBy"] = p["owner"].clone(); } // T-460, add-only
+        out.push(e);
     } }
     out
 }
@@ -543,10 +629,15 @@ pub fn pgm_resolve(hub: &dyn AiHub, u: &str, asked: &str) -> Option<(Value, Valu
 /// The key and routing for exactly one request of that person on that pair: `{ baseUrl, apiKey, model, provider, kind,
 /// pair, headers }` (`provider` exactly as the hub itself sends it to OpenRouter: [`shape`]). Err((403 | 503, the plain
 /// reason)) when it is not a pair they may use, a team pair over their month budget, or a provider without a key.
-pub fn pgm_route(hub: &dyn AiHub, u: &str, asked: &str) -> Result<Value, (u16, String)> {
-    let Some((p, pr)) = pgm_resolve(hub, u, asked) else { return Err((403, format!("\"{}\" is not one of the OpenRouter models you may use (see the models list).", asked.chars().take(80).collect::<String>()))) };
+pub async fn pgm_route(hub: &dyn AiHub, u: &str, asked: &str) -> Result<Value, (u16, String)> {
+    let Some((p, pr)) = pgm_resolve(hub, u, asked) else {
+        // T-460: say which ones they do have (a key shared with them is only the entries its owner picked)
+        let have: Vec<String> = pgm_pairs(hub, u).iter().map(|x| s(x, "id")).collect();
+        return Err((403, format!("\"{}\" is not one of the OpenRouter models you may use ({}).", asked.chars().take(80).collect::<String>(), if have.is_empty() { "you have none".to_string() } else { format!("yours: {}", have.join(", ")) })));
+    };
     if let Some(m) = guard(hub, u, &p) { return Err((403, m)); }
     if s(&p, "apiKey").is_empty() { return Err((503, "This OpenRouter provider has no key set; an admin adds it in AI Admin → Team OpenRouter.".into())); }
+    ensure_cheap(hub, &p, &s(&pr, "id")).await.map_err(|e| (503, e))?; // T-390: the server gets the green endpoints as chosen now
     let mut b = json!({ "model": pr["id"] });
     shape(&p, &mut b);
     Ok(json!({ "baseUrl": base_url(hub), "apiKey": s(&p, "apiKey"), "model": b["model"], "provider": b["provider"], "kind": if is_personal(&p) { "mine" } else { "team" }, "pair": pgm_id(&p, &pr),
@@ -577,6 +668,8 @@ fn no_ai() -> String { pgm_identity_internal::siteroles::needs(pgm_identity_inte
 /// month), `POST /api/openrouter/budget/cap { username, capUsd | null }` (Manage AI), `POST /api/openrouter/fallback { on,
 /// provider, pair }` (the person's own).
 pub fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
+    // T-460: sharing a key with people (GET /api/openrouter/shares, POST /api/openrouter/share, /unshare)
+    if let Some(x) = crate::openrouter_share::route(hub, r, a) { return Some(x); }
     let (get, post) = (r.method == hyper::Method::GET, r.method == hyper::Method::POST);
     let u = &a.username;
     Some(match r.path.as_str() {
@@ -609,6 +702,21 @@ pub fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_auto_cheap_entry_sends_only_its_green_endpoints_in_the_chosen_order() {
+        let pairs = clean_pairs(&json!([{ "id": "z-ai/glm-5", "model": "z-ai/glm-5", "route": "vr-auto-cheap", "providers": ["red"], "allowFallbacks": true, "steps": [{ "model": "z-ai/glm-5", "provider": "red/x" }] }])).unwrap();
+        assert_eq!(pairs[0]["route"], "vr-auto-cheap");
+        assert_eq!(pairs[0]["providers"], json!([]), "auto-cheap chooses its providers itself");
+        assert!(pairs[0]["steps"].is_null() && pairs[0]["allowFallbacks"] == json!(false));
+        assert!(clean_pairs(&json!([{ "id": "a/b", "model": "a/b", "route": "openrouter-auto" }])).unwrap_err().contains("vr-auto-cheap"));
+        let p = json!({ "pairs": pairs });
+        crate::openrouter_cheap::hold_for_test("z-ai/glm-5", vec![crate::openrouter_cheap::Pick::plain("green/a", "green", 0.1, 0.2)], std::time::Duration::ZERO);
+        let mut b = json!({ "model": "z-ai/glm-5" });
+        shape(&p, &mut b);
+        assert_eq!(b["model"], "z-ai/glm-5");
+        assert_eq!(b["provider"], json!({ "order": ["green/a"], "allow_fallbacks": false, "zdr": true, "data_collection": "deny" }));
+        assert_eq!(b["usage"], json!({ "include": true }));
+    }
     #[test]
     fn pairs_are_checked_and_cleaned() {
         let ok = clean_pairs(&json!([{ "id": "or/sonnet", "label": "Sonnet", "model": "anthropic/claude-sonnet-4.5", "providers": "anthropic, amazon-bedrock" }, { "id": "or/qwen", "model": "qwen/qwen3-coder", "providers": ["cerebras"], "allowFallbacks": true }])).unwrap();
@@ -662,6 +770,43 @@ mod tests {
         assert_eq!(b["tools"][0]["type"], "function"); assert_eq!(b["stream"], true); // everything else as it came
         let mut q = json!({ "model": "or/qwen" }); shape(&p, &mut q); assert_eq!(q["provider"], json!({ "allow_fallbacks": true })); assert_eq!(q["model"], "qwen/qwen3-coder");
         let mut other = json!({ "model": "openai/gpt-5" }); shape(&p, &mut other); assert_eq!(other["model"], "anthropic/claude-sonnet-4.5"); // an unlisted model never goes
+    }
+    /// T-401: a session that was served by one provider stays on it (its prompt cache is warm there). jcode pins the
+    /// provider it saw answer (`provider.order` = [it]); the hub keeps that pin first as long as the key allows that
+    /// provider, and never lets a pin reach a provider outside the key's list.
+    #[test]
+    fn a_sessions_pinned_provider_stays_first_within_what_the_key_allows() {
+        let p = json!({ "kind": "openrouter", "pairs": [
+            { "id": "or/sonnet", "model": "anthropic/claude-sonnet-4.5", "providers": ["anthropic", "amazon-bedrock", "google-vertex"], "allowFallbacks": false },
+            { "id": "or/qwen", "model": "qwen/qwen3-coder", "providers": [], "allowFallbacks": false }] });
+        let pinned = |model: &str, pin: &str| { let mut b = json!({ "model": model, "provider": { "order": [pin], "allow_fallbacks": false } }); shape(&p, &mut b); b["provider"].clone() };
+        // the session landed on Bedrock: it stays on Bedrock, the rest of the key's list behind it
+        assert_eq!(pinned("or/sonnet", "amazon-bedrock"), json!({ "allow_fallbacks": false, "order": ["amazon-bedrock", "anthropic", "google-vertex"] }));
+        // a provider the key does not allow is never reached by a pin: the key's own order stands
+        assert_eq!(pinned("or/sonnet", "some-other-host"), json!({ "allow_fallbacks": false, "order": ["anthropic", "amazon-bedrock", "google-vertex"] }));
+        // a key that allows any provider: the pin goes first, and a down provider may still fall back (no hard pin)
+        assert_eq!(pinned("or/qwen", "deepinfra"), json!({ "allow_fallbacks": true, "order": ["deepinfra"] }));
+        // without a pin, as before
+        let mut b = json!({ "model": "or/sonnet" }); shape(&p, &mut b);
+        assert_eq!(b["provider"]["order"], json!(["anthropic", "amazon-bedrock", "google-vertex"]));
+        // the session's sticky key (jcode's `session_id`) and its cache markers reach OpenRouter untouched
+        let mut b = json!({ "model": "or/qwen", "session_id": "jc-abc", "messages": [{ "role": "system", "content": [{ "type": "text", "text": "laws", "cache_control": { "type": "ephemeral" } }] }] });
+        shape(&p, &mut b);
+        assert_eq!(b["session_id"], json!("jc-abc"));
+        assert_eq!(b["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
+        // an older Jcode PGM (or the hub's own ask) sends neither: the hub adds the conversation's key, and a breakpoint
+        // after a system prompt big enough to be cached, for a model that takes markers
+        let laws = "Test what the code does. ".repeat(400);
+        let older = |model: &str, turns: Value| { let mut b = json!({ "model": model, "messages": turns }); shape(&p, &mut b); b };
+        let t1 = older("or/sonnet", json!([{ "role": "system", "content": laws }, { "role": "user", "content": "build it" }]));
+        assert_eq!(t1["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }), "{}", t1["messages"][0]);
+        assert_eq!(t1["messages"][0]["content"][0]["text"], json!(laws));
+        let key = t1["session_id"].as_str().expect("a sticky key").to_string();
+        let t2 = older("or/sonnet", json!([{ "role": "system", "content": format!("{laws} changed") }, { "role": "user", "content": "build it" }, { "role": "assistant", "content": "ok" }, { "role": "user", "content": "now test" }]));
+        assert_eq!(t2["session_id"].as_str(), Some(key.as_str()), "the next turn keeps the key");
+        let q = older("or/qwen", json!([{ "role": "system", "content": laws }, { "role": "user", "content": "build it" }]));
+        assert_eq!(q["messages"][0]["content"], json!(laws), "a model that caches by itself gets no marker");
+        assert!(q["session_id"].is_string());
     }
     #[test]
     fn a_personal_key_is_checked_shown_as_four_characters_and_its_refusal_is_plain() {

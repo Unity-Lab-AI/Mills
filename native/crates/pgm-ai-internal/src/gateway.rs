@@ -129,10 +129,17 @@ impl UsageReader {
 }
 
 /// An upstream body as it comes: from the internet or from an AI host.
-enum Up { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Mem(Option<Bytes>), Pre(Option<Bytes>, reqwest::Response) }
+/// `Watched`: an auto-cheap OpenRouter answer (what was read of it first, the rest) whose bytes also go through the watch
+/// that notes which provider served it (T-449).
+enum Up { Http(reqwest::Response), Host(mpsc::Receiver<Result<Bytes, String>>), Mem(Option<Bytes>), Pre(Option<Bytes>, reqwest::Response), Watched(Option<Bytes>, reqwest::Response, crate::openrouter_cheap::Served) }
 impl Up {
     async fn next(&mut self) -> Option<Result<Bytes, String>> {
-        match self { Up::Http(r) => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) }, Up::Host(rx) => rx.recv().await, Up::Mem(b) => b.take().map(Ok), Up::Pre(h, r) => match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } } }
+        match self { Up::Http(r) => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) }, Up::Host(rx) => rx.recv().await, Up::Mem(b) => b.take().map(Ok), Up::Pre(h, r) => match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } },
+            Up::Watched(h, r, w) => {
+                let x = match h.take() { Some(b) => Some(Ok(b)), None => match r.chunk().await { Ok(Some(b)) => Some(Ok(b)), Ok(None) => None, Err(e) => Some(Err(e.to_string())) } };
+                match &x { Some(Ok(b)) => w.push(b), None => w.finish(), Some(Err(_)) => {} }
+                x
+            } }
     }
 }
 type Upstream = (u16, Vec<(String, String)>, Up);
@@ -247,8 +254,12 @@ impl Pump for AntToRespPump {
     fn usage(&self) -> (String, Value) { (self.0.model().to_string(), self.0.native().clone()) }
 }
 
-fn base_url(hub: &dyn AiHub) -> String {
-    hub.cfg().get("api").and_then(|a| a["anthropicBase"].as_str()).map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| b.starts_with("http")).unwrap_or_else(|| DEFAULT_BASE.into())
+/// Anthropic's address: config `api.anthropicBase` (the regression suite's fake Anthropic) only in a `test-hooks` build; a
+/// release build always talks to Anthropic itself.
+fn base_url(hub: &dyn AiHub) -> String { anthropic_base(hub.cfg()) }
+fn anthropic_base(cfg: &pgm_core_internal::config::Config) -> String {
+    if !cfg!(feature = "test-hooks") { return DEFAULT_BASE.into(); }
+    cfg.get("api").and_then(|a| a["anthropicBase"].as_str()).map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| b.starts_with("http")).unwrap_or_else(|| DEFAULT_BASE.into())
 }
 fn failure(status: u16, m: &str) -> Resp {
     let status = if status == 0 { 502 } else { status };
@@ -332,6 +343,9 @@ async fn oa_upstream(hub: &Arc<dyn AiHub>, user: &str, p: &Value, path: &str, bo
         // OpenRouter (openrouter.rs): its fixed address, the entry's chain (each step's model on exactly its endpoint, the next
         // while one fails before it answers: a stream is peeked at for an error as its first event), usage with the cost, the
         // hub's referer and title; the switches go to the caller as x-vr-openrouter-switch, one line each (T-381)
+        // T-390: an entry with vr-auto-cheap gets its green choice first; with none, nothing is sent and the caller hears why
+        let asked = serde_json::from_slice::<Value>(&body).map(|b| s(&b, "model")).unwrap_or_default();
+        if let Err(e) = crate::openrouter::ensure_cheap(&**hub, p, &asked).await { return Err(err_resp(f, 503, &e)); }
         let (sent, lines) = tokio::select! { _ = cancel.woke() => return Err(err_resp(f, 499, "cancelled")), x = crate::openrouter::send_chain(&**hub, p, path, &body, &headers, stream) => x };
         if !lines.is_empty() { eprintln!("[vr-hub] openrouter for {user}: {}", lines.join(" | ")); }
         let c = match sent { Ok(c) => c, Err(e) => return Err(err_resp(f, 502, &format!("OpenRouter could not be reached: {e}"))) };
@@ -340,7 +354,8 @@ async fn oa_upstream(hub: &Arc<dyn AiHub>, user: &str, p: &Value, path: &str, bo
         if let Some(m) = crate::openrouter::refused(p, st) { return Err(err_resp(f, 502, &m)); }
         let mut hs: Vec<(String, String)> = c.resp.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
         for l in &lines { hs.push(("x-vr-openrouter-switch".into(), l.chars().map(|ch| if ch.is_ascii() && !ch.is_control() { ch } else { '?' }).collect())); }
-        Ok((st, hs, if c.head.is_empty() { Up::Http(c.resp) } else { Up::Pre(Some(c.head), c.resp) }))
+        let head = (!c.head.is_empty()).then_some(c.head);
+        Ok((st, hs, match c.served { Some(w) => Up::Watched(head, c.resp, w), None => match head { Some(h) => Up::Pre(Some(h), c.resp), None => Up::Http(c.resp) } }))
     } else if s(p, "kind") == "openai" {
         let mut rb = openai::self_http(&**hub).post(format!("{}{path}", s(p, "baseUrl").trim_end_matches('/'))).body(body);
         for (k, v) in &headers { rb = rb.header(k.as_str(), v.as_str()); }
@@ -693,6 +708,15 @@ async fn responses_via_anthropic(hub: &Arc<dyn AiHub>, r: &Req, user: &str, key:
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The test-only `api.anthropicBase` (a fake Anthropic) is taken only by a `test-hooks` build; `cargo test` without the
+    /// feature is the release build's behaviour: Anthropic itself, whatever the config says.
+    #[test]
+    fn a_release_build_ignores_the_fake_anthropic() {
+        let cfg = pgm_core_internal::config::Config { raw: json!({ "api": { "anthropicBase": "http://127.0.0.1:9/aapi/" } }).as_object().unwrap().clone(), port: 0 };
+        assert_eq!(anthropic_base(&cfg), if cfg!(feature = "test-hooks") { "http://127.0.0.1:9/aapi" } else { DEFAULT_BASE });
+        let none = pgm_core_internal::config::Config { raw: Default::default(), port: 0 };
+        assert_eq!(anthropic_base(&none), DEFAULT_BASE);
+    }
     #[test]
     fn which_providers_speak_responses() {
         assert!(speaks_responses(&json!({ "kind": "openai", "baseUrl": "https://api.openai.com/v1" })));

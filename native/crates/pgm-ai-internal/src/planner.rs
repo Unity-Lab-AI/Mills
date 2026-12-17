@@ -10,5 +10,5 @@ pub use pgm_plan_internal::planner::*;
 
 /// The five planner tools of the team MCP server (any session may call them: they only read). `None` = not one of them.
 pub fn tool(hub: &dyn AiHub, account: &str, name: &str, args: &Value) -> Option<Value> {
-    pgm_plan_internal::planner::tool(&crate::plan::HubPlan::new(hub, account), name, args, pgm_core_internal::now_ms() as i64)
+    pgm_plan_internal::planner::tool(&crate::plan::HubPlan::new(hub, account, args["_label"].as_str().unwrap_or("")), name, args, pgm_core_internal::now_ms() as i64)
 }

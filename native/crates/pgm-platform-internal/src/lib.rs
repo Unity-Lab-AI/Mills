@@ -7,11 +7,16 @@
 //!   Linux; the user Path on Windows), idempotent
 //! - [`service`]: a program as a service: the Windows service (from boot, before anyone signs in), a start at sign-in
 //!   (Windows Run key), the systemd system service or user service (Linux); status, start, stop, start at boot
+//! - [`schtask`]: a Windows Scheduled Task for a program (the XML, reading a task back, schtasks)
 //! - [`winsvc`] (Windows): running inside the Service Control Manager
+//! - [`launcher`]: a program serving on a local port: does it answer, its port from its settings, the launcher's pid
+//!   file, stopping it and waiting until it is gone
 
 pub mod folders;
+pub mod launcher;
 pub mod path;
 pub mod proc;
+pub mod schtask;
 pub mod service;
 #[cfg(windows)]
 pub mod winsvc;

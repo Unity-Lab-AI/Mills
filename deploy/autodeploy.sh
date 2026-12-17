@@ -62,7 +62,15 @@ if [ -f "$ST/pending" ]; then
   fi
   answers && FAILS=0 || FAILS=$((FAILS + 1))
   if [ -f bridge/.restart ] && [ "$FAILS" -lt 3 ]; then # the hub has not restarted yet: it waits for replies in progress
-    [ $((NOW - SINCE)) -gt 21600 ] && say "still waiting for the hub to restart onto $(short "$NEW") (a reply has been in progress for hours?)"
+    # every 10 minutes of waiting the log says how long and for how many runs (the hub's /api/status restartPending).
+    # It is never forced: a Work run's Claude Code and the page's stream live in the hub's process, and a run cut between
+    # turns could not be resumed safely (see restart_pending in native/crates/vr-hub/src/modules/site.rs).
+    SAID=$(cat "$ST/restart-wait-said" 2>/dev/null || echo 0)
+    if [ $((NOW - SINCE)) -ge 600 ] && [ $((NOW - SAID)) -ge 600 ]; then
+      WAITN=$(curl -fsS -m 5 "http://127.0.0.1:$PORT/api/status" 2>/dev/null | sed -n 's/.*"restartPending":{[^}]*"waitingFor":\([0-9]*\).*/\1/p')
+      say "still waiting for the hub to restart onto $(short "$NEW"): restart pending for $(( (NOW - SINCE) / 60 )) min, waiting for ${WAITN:-?} run(s) in progress (it restarts as soon as none is)"
+      echo "$NOW" > "$ST/restart-wait-said"
+    fi
     echo "$NEW $OLD $SINCE 0 $FAILS" > "$ST/pending"; exit 0
   fi
   [ "$RESTARTED" = 0 ] && RESTARTED=$NOW
@@ -126,12 +134,14 @@ git merge-base --is-ancestor "$REMOTE" "$LOCAL" && exit 0
 # a snapshot of the data before anything changes (the same files deploy/pack-data.sh packs), the last 10 kept
 SNAP=$BASE/snapshots; mkdir -p "$SNAP"
 LIST=''
-for p in bridge/auth.json bridge/state.json bridge/work.json bridge/work-current.json bridge/api-keys.json bridge/hub-state.json bridge/front-sessions.json bridge/device-locks.json bridge/release-key.json bridge/hub-signing.key bridge/pgm-server.secret bridge/usage.json bridge/assistant.json bridge/providers.json bridge/forgejo.json bridge/forgejo-users.json bridge/server-owners.json bridge/ai-hosts.json bridge/gateway bridge/config.local.json bridge/profiles bridge/profiles-deleted bridge/security Chat Archive Board Notes Avatars Images Api; do
+for p in bridge/auth.json bridge/state.json bridge/work.json bridge/work-current.json bridge/api-keys.json bridge/hub-state.json bridge/front-sessions.json bridge/device-locks.json bridge/release-key.json bridge/hub-signing.key bridge/pgm-server.secret bridge/usage.json bridge/assistant.json bridge/providers.json bridge/forgejo.json bridge/forgejo-users.json bridge/server-owners.json bridge/ai-hosts.json bridge/gateway bridge/config.local.json bridge/profiles bridge/profiles-deleted bridge/security Chat Archive Board Notes Rules Avatars Images Api; do
   [ -e "$p" ] && LIST="$LIST $p"
 done
 if [ -n "$LIST" ]; then
   # shellcheck disable=SC2086
-  (umask 077; tar -czf "$SNAP/data-$(date +%Y%m%d-%H%M%S)-$(short "$LOCAL").tar.gz" --exclude='*.tmp' --exclude='*.log' $LIST 2>/dev/null) || say "data snapshot failed (deploying anyway; the data itself is never touched)"
+  # GNU tar exits 1 when a file changed while it was read (the running hub writes chat, activity, usage): the snapshot
+  # is still made, so only 2 and up is a failure (5.86.1: 1 used to be reported as one)
+  (umask 077; tar -czf "$SNAP/data-$(date +%Y%m%d-%H%M%S)-$(short "$LOCAL").tar.gz" --exclude='*.tmp' --exclude='*.log' $LIST 2>/dev/null; [ $? -le 1 ]) || say "data snapshot failed (deploying anyway; the data itself is never touched)"
 fi
 ls -1t "$SNAP"/data-*.tar.gz 2>/dev/null | tail -n +11 | while read -r old; do rm -f "$old"; done
 git merge -q --ff-only "origin/$BRANCH" || { say "$BRANCH moved in a way that is not a fast-forward; not deploying"; exit 1; }

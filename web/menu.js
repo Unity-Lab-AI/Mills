@@ -347,7 +347,7 @@
         free && act(a, 'delegate', { label: 'Delegate…', icon: 'share' }),
         free && t.archivedAt && act(a, 'restore', { label: 'Restore', icon: 'reply' }),
         free && !t.archivedAt && t.status === 'done' && c.archive && act(a, 'archive', { label: 'Archive', icon: 'archive' }),
-        '-', c.ai && act(a, 'claude', { label: 'Give to Claude', icon: 'bot' }),
+        '-', c.ai && act(a, 'claude', { label: 'Give to the AI', icon: 'bot' }),
         act(a, 'copy', { label: 'Copy id (' + t.id + ')' }),
         free && '-', free && act(a, 'del', { label: 'Delete', icon: 'trash', danger: true, confirm: 'Click again to delete' })];
     },

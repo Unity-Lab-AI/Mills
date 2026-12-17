@@ -7,6 +7,1614 @@ resets the lower numbers to 0, and every merge into develop moves the version up
 touches and the project by its largest bump, and adds a section here. Every change of any tracked file is
 logged here in the same commit, newest first (hub law 15).
 
+## 5.103.3 — 2026-12-16
+
+PATCH: **the AI host updates its starter too.** An AI host on Windows updates itself from the hub, but only the program
+that was running (`vr-host.exe`) was replaced: `vr-hostw.exe`, the window-less starter that the sign-in and the boot task
+run, stayed on the build it was first installed with, so hosts ran a mix of versions.
+
+### Fixed
+
+- **The starter follows the release.** Every update check now also brings the release's other files that sit next to the
+  host (`vr-hostw.exe` on Windows) to the hub's build, each checked against the signed manifest before it is swapped in;
+  a file the install never had is not added, and a failure is logged and tried again at the next check
+  (`native/crates/pgm-ai-internal/src/host/runner.rs`: `refresh_companions`, `companions_to_refresh`, unit test
+  `the_starter_follows_the_release`). Hosts pick it up by themselves with this release's native build.
+- **Checks:** R922 (block `host-starter-update`) holds the update to it; `docs/ai-host-protocol.md` describes it.
+
+## 5.103.2 — 2026-12-16
+
+PATCH: **the message boxes show what you type** (T-529). The Work box and the team chat's were a fixed two-line height in
+a wide box, with a send column of wide buttons eating the width: a long message was two visible lines you had to arrow
+through.
+
+- **They grow.** Three lines when empty, then with the text, up to **a third of the conversation** they sit in, and past
+  that they scroll inside themselves (`web/composer.js`, `W.COMPOSER`: `minPx` / `maxPx` / `fitPx`, wired to `input`,
+  `compositionend`, `paste` and the window's `resize`). The same for Unity's box.
+- **The width is the box's.** The buttons keep a narrow column that hugs its labels (they were `min-width: 6.5rem`), so
+  the text has the rest of the line.
+- **On a phone** the box takes the whole width and its buttons sit under it, in one wrapped row.
+- **"Interject at the next pause" is now "Send next"**: the explanation moved to the tooltip; nothing renders
+  parentheses any more.
+- **Checks:** R921 (block `composer`, JavaScript mode) runs the module in a vm: three lines to start, ten lines in ten,
+  a third of the conversation as the cap and the scroll beyond it, the wiring, and the static facts (no fixed 4.2rem, the
+  phone rule, the label, the service worker's list).
+
+## 5.103.1 — 2026-12-16
+
+PATCH: **the question's sound really plays.** A browser keeps sound asleep until the person has touched the page, so a
+ring 15 minutes after the last click could have been silent. The first pointer or key press on the page opens the audio
+(silently) and it stays open; the ring, the resuming triad and the falling tone then play when they are asked for.
+
+## 5.103.0 — 2026-12-16
+
+MINOR: **the 12-minute shutdown is gone: a run now asks "Are you still there?"** (T-528). A Work run used to be ended
+silently after 12 minutes without an event of its own, which killed perfectly good work whenever someone stepped away.
+
+- **The ladder.** No sign of the person (mouse, keys, touch, a video on the page: `/api/activity` already reports that,
+  and the hub now marks the person as here for it) and nothing from the run for **15 minutes** → the run is asked. The
+  page rings (Web Audio, made in the browser: a shimmer into a two-note bell), says so in the session, and shows **"Are
+  you still there?"** with the time left. The run is **held where it is** (SIGSTOP, so a paused minute spends nothing)
+  and **goes on from exactly that point** when the person presses Yes, or simply moves the mouse or types a key.
+- **Letting go.** No for **10 minutes**, or No: the run stops, the session says **Say "continue" or send a message to
+  continue working**, a private message arrives in the chat, and the work is saved: a note in the worktree
+  (`.viberoller/left-off.md`: where it stopped, the last turns, what was queued, what to do), then stage, commit and push.
+  Never on the branch everyone builds on: there the work goes to a **`wip/<user>-<stamp>` branch and is pushed there**,
+  and the shared branch stays exactly as it was (`bridge/worktree.js save`, new).
+- **The old silent-stall end stays** as a safety net, for a person who IS here and a run that really is stuck (nothing
+  for `workSessions.stallAfterMs`).
+- **Settings** (`config.local.json`, read fresh, so an admin or the suite changes them without a restart):
+  `workSessions.attentionAfterMs` (900000), `attentionWaitMs` (600000).
+- **Page:** `web/attention.js` (`W.ATTENTION`): the question, its three sounds, the answer, a "silence these sounds in
+  this browser" switch. `index.html` loads it and routes the hub's `attention` event to it; `sw.js` caches it.
+- **Checks:** R919 (block `save`, JavaScript mode) drives real git: commit and push, and the wip/ branch on develop.
+  R920 (block `attention`, `--rust-hub`) runs the ladder with 3 s and 6 s: asked, held, resumed by Yes and finished
+  normally; then nobody answering, the run let go with the note written and the work committed.
+
+## 5.102.5 — 2026-12-15
+
+PATCH: **a run on the Jcode PGM Server records its changes under its own model too** (T-511, the last place that said
+"Claude" for every AI). That run's record is made by `Work::pgm_begin`, which left the actor empty, so a board note, a
+team message or a rule written from a session on the server said "Sponge · Claude" whatever model it ran (found while
+posting to the team chat from this very session, a DeepSeek run on the server). `pgm_begin` now takes the model (the
+session's own, `state_model` from `pgm_work::chat`, the pair when only `watch` knows the session) and sets the same
+`actor_label()` a run started here gets; a unit test holds it.
+
+## 5.102.4 — 2026-12-15
+
+PATCH: **a run on the Jcode PGM Server gets the same run environment as a run here** (T-525). A Work session on the
+team's OpenRouter through the server had no `FORGEJO_TOKEN` and no git `extraHeader`, so `worktree.js merge` inside it
+failed on the person's own Forgejo while the same run here worked. The hub now sends `Work::work_env` with every PGM
+message (the person's token, login, URL, the extraHeader and `GIT_CONFIG_COUNT`), and the PGM server applies what a run
+may set (`FORGEJO_*`, `GIT_CONFIG_*`, `GIT_TERMINAL_PROMPT`; its own `JCODE_*` settings and `PATH` stay the server's).
+R627 checks the server saw them and that the page never does. The server side needs the matching Jcode PGM release.
+
+The nightly also sweeps the build targets now (build law R-0bcb81): `_agents/build-sweep.sh` prunes one-off folders
+(`targets/viberoller-suite-<hash>`, `-gate-<hash>`, 44 GB of them) and kept folders past 72 hours (release 7 days), a
+one-off only when nothing inside it changed in 3 days so a running build is never touched. Corrected T-526: cargo-sweep
+was installed all along; the gap was that nothing pruned.
+
+## 5.102.3 — 2026-12-15
+
+PATCH: **a plan is written under the name of the run that drafted it** (T-511, the last place that said Claude for every
+model). The source note said always `Saved word for word on <day> by <person> · Claude`, and the tasks the hub writes on
+approval were created as `<person> · Claude`, even when the planner ran on another family. `pgm-plan-internal`'s
+`PlanHub` now has a `label()` (default `"<who> · Claude"`, so a hub that knows only the name is unchanged), the write uses
+it for the note and the hub's board actor, and the hub keeps the drafting run's label on its draft (`PlanDraft::label`)
+from the tool call's `_label` and hands it to `HubPlan` when the person approves. `HubPlan` also puts `_label` in the
+board and notes calls the plan makes, so a DeepSeek planner's plan, its original-wording note and its tasks all say
+DeepSeek.
+
+## 5.102.2 — 2026-12-15
+
+PATCH: **R678 no longer calls a container left behind while podman is still removing it.** The nightly's Rust mode failed
+on it once (557/1) with the delete answered 200, the workspace gone and the address 404, but `podman ps` still listing
+the container: the check listed the containers the instant the delete answered, and the daemon can take a moment to
+remove one on a busy machine (it was gone at once when the suite ran alone). It now waits up to 10 s for the container to
+go and prints how long it took. The product's delete already stops the container before it answers; the wait only covers
+the removal after that stop.
+
+## 5.102.1 — 2026-12-15
+
+PATCH: **a run the hub cannot place is recorded as "<person> · AI", never a family it is not** (T-511). The nightly on
+5.102.0 found two checks failing in the release-build smoke tier: a run whose provider names no model (kind `jcode`, no
+model picked) came out as `Tadmin · Other`, a word we made up, and R99 (board) and R118 (team notes) expected
+`· Claude`. `Identity::actor_label` now says the family when it knows it, the model by name when it does not, and just
+`AI` when there is neither: an AI wrote the note, and the hub does not guess a family for it. R99 and R118 assert what
+the code does (the record is `<person> · <the AI its run is>`, an agent's write, with the agent's claim key), so they
+hold for a Claude run and for any other. The release-build smoke tier is 43/0 again (it was 41/2).
+
+The same five chat-agent checks (R36, R37, R38, R47, R90) failed twice more, and not for a product reason: Unity's answer
+goes through the assistant, whose own budget for one model call is 60 s, while the checks gave up after 30 s (the
+greeting) and 15 s (the rest), so a suite beside a release build made the answer slow rather than missing. The wait is
+now 90 s, the reason is written at `waitAgent`, and R38/R36 print how long the answer took, so a slow machine is visible
+and a hub that does not answer still fails.
+
+
+## 5.102.0 — 2026-12-15
+
+MINOR: **an interject reaches the run that is working, and the hub records a change under the run's own name**
+(T-492, T-511).
+
+- **The interject delivery is wired, and it is on where the binary can take it (T-492).** `/api/work/queue` hands the entries queued "at the next pause" to the
+  session's run as it saves them: `Work::interject` writes one line each down that run's open stdin (opened by
+  `work.interject`), the run's own record keeps what it wrote so a page that saves its whole queue again never writes
+  the same entry twice, the hub tells the page it took them (`interject_taken`) and drops them from the saved queue. An
+  entry it could not take (no run, no stdin, a full pipe) stays queued for after the reply, exactly as before; a message
+  queued "after" is untouched. At the run's first `result` the stdin still closes, so one process per message ends as
+  it always did.
+  `bridge/test/fake-claude.js` now reads streamed input as well: it answers the first line as it always answered a
+  message and answers a later one at once, the way a real run reads it at its next pause, and it answers `--help` the way
+  the real `claude` does (it lists `--input-format stream-json`). Check **R918** (the Rust hub's, block `interject`): a
+  busy run takes the entry, answers it inside the same run, the page is told once, the queue is empty, the run still ends
+  by itself, and the hub writes nothing twice when the same queue is saved again.
+- **On by default, only where it is proven.** `work.interject` now defaults to on, but a run is started with streamed
+  input only after the hub has asked the command it runs whether it takes `--input-format stream-json`
+  (`harness.rs` `stream_json_supported`: `<claudeCommand> <claudeArgs…> --help`, asked once per command and remembered).
+  A `claude` that does not list it, a command that fails, or a harness of another kind is never streamed and runs exactly
+  as it did (one process per message, plain text on stdin); `work.interject: false` switches it off for a hub.
+- **A change is recorded under the run's own name (T-511).** `identity.rs` `Identity::actor_label` makes it ("Sponge ·
+  Claude", "Sponge · DeepSeek", an unknown family says its own model rather than a word we made up); the run keeps it
+  from the model it really runs, and `work.rs` `tool_inner` puts it in every tool call as `_label` (the hub's own, never
+  the caller's). The board (`Actor::labelled`, used by `board_tool`), the team notes (`notes.rs` `tool`), the rules
+  (`rules_tool` overrides `Who::actor`), the team chat (`chat.rs` `team_tool`) and the docs wiki (`docs.rs` `author`)
+  write it as the `by` of what they record. A Claude-family run says what it always said, and a caller that sends no
+  label keeps the old default, so every record already saved reads as it did. The Work prompt no longer tells a run it
+  acts as `<person> · Claude` (a DeepSeek run would repeat that into its own records): it says the hub signs what it
+  writes as `<person> · <the AI you run>`, in the Rust hub and in the JavaScript fallback hub alike.
+- **The page promises only what the hub can do.** `/api/work/current` now says whether the hub can hand an entry queued
+  "at the next pause" to a run that is working (`interject`: `work.interject` on the Rust hub, always false on the
+  JavaScript one); the "Interject" button's tooltip and the queued bubble say so, and on a hub that cannot the entry goes
+  after the reply, which is what happens. R135 checks the field in both modes, R918 checks it is true where interjecting
+  works. The last page-side "Claude" claims are gone too ("the AI is working on this", "the AI continues it", and the
+  prompt's "past Claude sessions" is "past sessions").
+
+## 5.101.4 — 2026-12-15
+
+MINOR (opt-in): **an interject can reach a run that is still working** (T-492). A hub whose config says `work.interject: true` starts a Claude run with `--input-format stream-json` and keeps its stdin: an entry queued as "at the next pause" is written down it as the one line the installed binary reads (`{"type":"user","message":{"role":"user","content":…},"priority":"next","parent_tool_use_id":null}`), which Claude Code holds until the tool calls in flight finish and then answers with the rest of the turn, never mid-tool and never aborting the run. The hub takes the entry out of the run's queue and tells the page (`interject_taken`), which drops it instead of sending it again; at the run's first `result` the stdin closes, so the process ends exactly as it always did. `harness.rs` `claude_input_line`, `interject_enabled` and `RunContext.stream_input`, `work.rs` `Work::interject` / `close_stdin`, and unit tests for the line and the flag.
+
+The default was **off** at this version: one process per message, plain text on stdin, unchanged. 5.102.0 turned it on where the binary proves it takes streamed input, and added the fake that reads it and the check that an interject lands in the same run and the run still ends.
+
+## 5.101.3 — 2026-12-15
+
+PATCH: **a run's agent limit is its own, not a session's** (T-515, T-490 · 3/4). `harness.rs` reads `work.maxAgents` (a number or a string of digits, 5 when the config names none, 0 or a negative number for no hub limit) and `work.rs` puts it in the run's start note: "This run may have up to 5 agents at once (work.maxAgents); agents are not sessions and do not count against the session limits.", with the same number on the `bridge_info` event as `maxAgents` so a page or a check reads it without parsing prose. Agents never reach the session limits, which count `Sx` runs: an agent lives inside one run, so no counting change was needed, only this limit and its sentence. The 5.99.0 harness cap (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, `work.maxConcurrentSubagents`) is unchanged and still the other half. Unit tests cover the number, a string, an absent key, 0 and a negative one.
+
+## 5.101.2 — 2026-12-15
+
+PATCH: **the two queue kinds are checked** (T-524). R135 now queues an entry `{ text, kind: "interject" }` beside plain strings, restarts the hub and finds it back with its kind while `{ text }` without a kind came back a plain string (both hubs, their two writers `work.rs` and `work-state.js`), and R526 checks the panel's side: an interject entry says it waits for the next pause and the summary counts it apart ("2 here · 1 at the next pause"). The delivery of an interject at a pause is still not wired; its spike is in the plan note.
+
+## 5.101.1 — 2026-12-15
+
+PATCH: **one agent at a time in My agents** (T-490 / T-514). A click on an agent's card opens that agent's own view under it (`detailRows`: role, model, status, the tool it is on, its tokens, started / ended, its task id, and nothing for the fields Claude Code's task events do not send) and a second click closes it; the card it belongs to is outlined, the others stay cards, Enter and Space work, and the panel's `select(id)` / `selected()` drive it from the page. Its transcript stays with the run (a hub route, not this module). Check R917 holds the rows (both modes); the panel and the page's module versions move.
+
+## 5.101.0 — 2026-12-15
+
+MINOR: **a run's agents get their own cards, Agent mail never lands in a working chat, and the queue has two kinds**
+(T-490, T-491, T-492; Sponge, 2026-12-14: agents are bundled into one chat with a bouncing context bar, the cross-team
+agent talk breaks what he is doing, and he wants an "after this reply" and an "at the next pause" queue).
+
+- **My agents (T-490):** `native/crates/pgm-ai-internal/src/run_agents.rs` turns Claude Code's `system` task events
+  into one record per agent (`{"type":"agent","agent":{id,name,role,model,status,tool,tokens,startedAt,endedAt}}`, and
+  the `background_tasks_changed` level signal into `{"type":"agents","agents":[…]}`); `ClaudeHarness::map_line`
+  passes the raw line through unchanged and adds the agent record after it, so the run's journal is the same and an
+  older page ignores the extra event. `web/agents-panel.js` (new, `VR_AGENTS_PANEL`) draws one card per agent (name,
+  role, status, the tool it is on, its tokens) and the main chat keeps one strip line ("3 agents · 2 running"); the
+  "My agents" button opens it, and open / closed is remembered. Check **R917** (both modes). What is not built yet:
+  the agent limit (`work.maxAgents`, T-515), which came with the next section. A click on an agent's card opens
+  **that one agent's view** under it (role, model, status, the tool it is on, its tokens, when it started and ended,
+  its id), one at a time, and the others stay closed; the agent's own transcript is the run's journal and needs a hub
+  route, still to come.
+- **Agent mail (T-491):** the cross-team agent talk is called **Agent mail** on the page and in the hub (new
+  background sessions are "Agent mail · <project>"; the old "Agent messages · <project>" ones keep their title and are
+  still found), and `agents.rs` `avoid_active` never delivers into a session whose run is going: the message goes to
+  the person's background agent-mail session at once (recorded as `x.agentMail = "active-run"` and audited), so it
+  neither interrupts a chat nor waits for it. T-519 / T-520 (answer from the thread, sessions, notes, knowledge and the
+  board, then ask the person in the thread; a later human answer travels on) are designed in the plan note, not built.
+- **Two queues (T-492):** a queue entry carries a `kind` ("after", the default and absent, or "interject"), stored
+  additively by the Rust hub (`work.rs`, `{ text, kind }` alongside the plain strings every reader knew) and the
+  JavaScript fallback hub (`work-state.js` `cleanEntry`); the page queues "Send" as after and the new **Interject at
+  the next pause** button as interject, the panel labels each row ("At next pause") and counts them apart, and the two
+  look different (a solid border and a kind chip). **The interject delivery itself is not wired:** both kinds are still
+  sent when the reply ends. The spike is done and written down: with `--input-format stream-json` a message is
+  `{"type":"user","message":{"role":"user","content":"…"},"priority":"next"}` on the child's open stdin, it is
+  accepted at any moment and delivered at the turn boundary after the tool calls in flight finish, never mid-tool, and
+  never aborts the run (plan note, "Interject at a pause: what the harness allows").
+
+## 5.100.0 — 2026-12-14
+
+MINOR: **the site names an AI by its family and model, and "Claude" means Claude** (Sponge, 2026-12-14: *"the
+site still calls every AI Claude, even when it is on a DeepSeek or a ChatGPT model"*). The first versions were Claude
+only, so "Claude" was written into the page and the prompt wherever an AI appeared; the site now has the five words
+that say what an AI is (knowledge *Our words: family, model, persona, harness*): **family** (claude, openai, deepseek,
+google, meta, mistral, qwen, local), **model** (a family's own model id), **persona** (the person's Work agent, Gee's
+Unity, a named role such as a code reviewer), **harness** (Claude Code, Jcode PGM) and **source** (Work, Unity, a room,
+agent mail). Unity stays a persona, never a model or a family.
+
+- **`web/identity.js`** (new, `W.IDENTITY`) is the one place that builds a label: `familyOfModel` / `familyOf` place a
+  model id with its family (an OpenRouter id's last part, a tag after `:` dropped), `label` puts the persona first
+  ("Sponge · deepseek-v4.1-flash-1017"), `full` names the family only where the model id does not, `sentence` says
+  "Claude Code running claude-opus-5-5", and `providerLabel` names the AI of a session. A model nobody can place says
+  **Other**; it is never called Claude. The page loads it before `sessions.js` (and the service worker caches it).
+- **`native/crates/pgm-ai-internal/src/identity.rs`** (new) is the same thing for the hub: `Identity::of(prov, model,
+  persona, harness, source)` with `label`, `full_label`, `sentence` and `json()` (additive: an older page ignores it),
+  and four unit tests that hold the rules (a Claude Code login is the Claude family; the model decides the family for
+  every other provider; a local Ollama is Local; an unknown model is Other and never Claude).
+- **The Work prompt stops claiming a Claude account** (both hubs, `work.rs` and `bridge/server.js`): "running on the AI
+  {name} picked" instead of "running on the host's Claude account", which was false for every other family. The board
+  line also says "every other AI run" instead of "other Claude runs".
+- **The page's own Claude labels are gone:** the session list names a session's AI from its identity (a DeepSeek model
+  is DeepSeek, not "Hub Claude"); the board's *Claude* button says **AI** ("Give to the AI" in a task's menu), a task
+  held by an agent says "AI · 12 min"; the queue's empty note, the PC bar, and the rule-proposal cards say "the AI"
+  ("The AI proposes a rule").
+- **Check R916** (both modes, block `identity`) holds it: the hub serves `identity.js` and the page loads it before the
+  session list, which asks it for the AI's own name; the family rules are the Rust module's; a persona comes before the
+  model; an unknown model says Other; a session on an unpicked provider is Claude. R100 selects the renamed button.
+
+The board's recorded actor (a note still says "Ann · Claude") and a run's own label inside board and notes writes need
+the identity threaded through `pgm-collab` and `pgm-hcom`; that is the rest of T-511 on the board.
+
+## 5.99.0 — 2026-12-13
+
+MINOR: **A Work run's Claude fans out at most five subagents at once** (Sponge, 2026-12-13: "cap Agent subagents at
+5"). The subscription's tokens were not leaking by themselves: the runs were. One session on 2026-12-12 started 17
+`Agent` subagents with no human input (46 subagent transcripts, 886 API requests in 102 minutes) and another person's
+session sent prompts up to 963 k tokens, which is what took the 5-hour window from 55 % to 90 %. Claude Code allows 20
+subagents at once by default (read from the installed `claude` binary: `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` overrides
+its built-in 20); a Work run now starts with **5**, and past that Claude Code refuses the spawn with "Concurrent
+subagent limit reached … Do not retry".
+
+- **The cap is the same wherever Claude Code runs for Work:** the hub's own run (`work.rs`, the `ClaudeHarness`
+  environment), a native AI host (`host/work.rs`), and both JavaScript fallbacks (`bridge/server.js`,
+  `bridge/ai-node.js`). A Jcode PGM run is untouched (it has no `Agent` tool of that kind).
+- **Config:** `work.maxConcurrentSubagents` in the hub's `config.json` and in an AI host's `ai-node.json` (5 when
+  unset, `0` or a negative number keeps Claude Code's own 20). A machine that already exports
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` keeps its own number, and a run's payload environment still wins over all of it.
+- **Left as it was, on purpose:** runs still end on the same rule (12 quiet minutes, not someone walking away), and a
+  fan-out job can still be run on a Jcode PGM / OpenRouter provider by picking one in Work's AI dropdown (an option,
+  never the default).
+- **Check:** R915 drives a real Work run in both hubs and reads the cap back from the Claude process's environment
+  (`bridge/test/fake-claude.js` echoes `subcap=`), plus the unit test for the config reading in `harness.rs`.
+- **Three checks were racing the hub and are fixed** (`bridge/test/regress.js`): **R345** counted one `podman exec` as two
+  (rootless podman re-executes itself with the same arguments) and now counts one client per session by its parent;
+  **R501** restarted the hub before the run's end line had reached the journal (written from a 50 ms buffer) and now waits
+  for it; **R473** asked Unity straight after flipping the fake Ollama's models, inside the hub's 3 s engine cache, and
+  read the AI host's log from the wrong file (`vr-host run` sends the host's lines to `<folder>/ai-node.log`). All three
+  failed on develop's code and on this machine, and all three pass alone and in the gate now.
+- **A machine with no global git identity can start a project again** (`bridge/worktree.js`, PATCH): `identity()` asked
+  `git config user.name` and treated the probe's *error text* as a name, so a fresh project repo got no `-c` identity and
+  the first commit failed with "Author identity unknown" (`New project …` 400, and a merge in the go-live path the same).
+  It now asks `tryGit(...).ok` for **both** `user.name` and `user.email`, since git takes the name from one place and
+  the email from another. R140 (project creation) and R492 (going live) caught it on this server, which has no
+  `~/.gitconfig`.
+
+## 5.98.0 — 2026-12-13
+
+MINOR: **The cache hit machinery is the Jcode PGM / OpenRouter side only; the Claude subscription is left alone**
+(Sponge, 2026-12-13: "the caching system … got enabled on the claude subscription, and it keeps running … it is EATTING
+away at the claude subscription in the background when nothing is going on … keep the cache hit stuff ONLY on the jcode
+part of the backend hub").
+
+**What the live data showed (7 days of `cache-ledger.jsonl`, read before the change):** 6 034 Claude requests,
+93–95 % of their prompt read from the cache, but **1.58 billion cache-read tokens** and 116 M cache writes: the median
+prompt was 173 k tokens and 1 126 requests carried more than 500 k (227 over 800 k), because long Work sessions run at
+the 1 M context. The cache did its job; the cache *reads* of those huge prefixes are what moves Gee's 5-hour and 7-day
+windows. No keep-warm ping ever ran on the subscription: the live proxy's status says `subscription:false, pings:0`, and
+the `keep-warm` columns in the team view are a simulation, not pings. The OpenRouter side works well (63 requests, 95 %
+hits, no pings); the review also found the hub's cache proxy had been idle since it was installed (its ledger held only
+today's run).
+
+- **A Claude Code run writes no cache row** (`usage.rs`): `note_turn` skips an engine that is a Claude subscription path
+  (`work-claude`, `host-claude`, Unity's `claude-cli`), and the one-time backfill from the Work journals skips them too.
+  The rows already in the file stay (the analysis above), and config `cache.recordClaude: true` records them again if a
+  measurement is ever wanted. (5.99.0 kept the `window-ledger.jsonl` readings for every source: one line per change, no
+  tokens, and the fit they feed runs only in the analysis view. R710 needs them.)
+- **The cache view (`/api/cache-stats`) is jcode / OpenRouter only**: the Claude rows are filtered out of the person's
+  and the team's view, so the team view no longer runs keep-warm simulations over the whole team's Claude traffic. An
+  admin adds `?claude=1` (the page's "Claude Code rows (analysis only)" tick) to see the historical Claude rows and the
+  window weights again; the person's normal view stays their own jcode / OpenRouter cache.
+- **The hub's OpenRouter keep-warm is tuned down, not off**: the service's daily ping budget goes from 500 to 100
+  (`deploy/viberoller-cache-proxy.service`), so a short pause is still kept warm but it can never become a background
+  loop across the team. The proxy's keep-warm was already off for subscription logins (`--keep-warm-subscription` off by
+  default). Re-run `deploy/setup-cache-proxy.sh [dev|live]` at a quiet moment for the new `ExecStart` to take effect.
+- **Docs**: `docs/deploy.md` (what runs where, what changed and how to bring the analysis back), `docs/data-files.md`
+  (the ledgers). Checks: R672 rewritten (a Claude run adds no row, a jcode run does), R914 (the historical Claude rows are
+  the analysis view only), the `usage.rs` unit tests.
+
+## 5.97.0 — 2026-12-11
+
+MINOR: **Agent messages go where they belong, and the AI host comes back after a reboot.**
+- **Agent messages are routed by project** (Sponge, 2026-12-10: Mills' agent's questions about Gnome Punters landed in the
+  VibeRoller session they were working in, and their own answer on the page never reached the session that then
+  contradicted it; team note plans/agent-talk-routing.md). A message is about a project (its `refs.project`, else the
+  sender's session's project, else the thread's) and goes to the receiver's session on that project; when they have
+  none, to an **"Agent messages · <project>"** session the hub opens in the background, never into a session busy with
+  another project. A message about no project still goes to the current session; a thread still sticks to its session.
+  Every delivered message now carries the **thread so far**, the receiving person's own page words marked as theirs, and
+  the Work prompt says those words stand: never contradict them, never answer what is the person's to decide. Check:
+  R913; the unit test of the routing.
+- **The AI host starts at boot on Windows** (Gee's host, the team's Claude, stayed down 13 h 47 min after a reboot on
+  2026-12-10: it only started from a sign-in registry entry nothing checked or repaired). A new start mode, a **scheduled
+  task** (`vr-host boot task`), is the default: it starts at sign-in and restarts the host if it stops, and with
+  `--at-boot` (administrator once) also at boot, before anyone signs in, as the person (S4U). **The host repairs its own
+  start entry** on every start (missing, disabled, pointing at another copy, a sign-in entry: becomes the task for the
+  installed program, never with a UAC prompt by itself; an explicit "off" is never touched; a task Windows refuses keeps
+  the old entry, and a repair falls back to the sign-in start). `vr-host status` / `doctor` check where the entry points
+  and whether it is disabled, and say what to run. The host reports its start mode to the hub, and My AI hosts warns
+  "won't come back after a reboot until someone signs in" or "start at boot is broken". A leftover `ai-node.lock` after
+  a power cut no longer makes the host wait forever (it counts only while the instance lock is held). The hub logs host
+  offline / back / connected with how long it was down (hub-*.jsonl). The task XML builder is
+  pgm-platform-internal's `schtask`; the linked machine's service (pgm-net-internal) keeps its own copy for now, because
+  Jcode PGM mirrors pgm-net-internal but not pgm-platform-internal (a follow-up: mirror it, then share the builder). Windows behaviour is cross-compiled and
+  unit-tested here; it was not run on a Windows machine.
+
+## 5.96.0 — 2026-12-10
+
+MINOR: **PGM Company, round 2: an orchestrator you talk to, questions that go up the chain, specialists that cooperate**
+(T-461; Sponge: *"you always talk to the main orchestrator … 9/10 the agents should push questions back up to the
+orchestrator to ask you"*; spec: team note plans/company-round-2.md). Round 1 had Paperclip's bookkeeping but agents worked alone
+and the board only had forms.
+- **The orchestrator** is the company's root agent (no boss). The board talks to it in the **Chat** (the Company screen's
+  first view; `.company/chat.jsonl`; `GET` / `POST chat`): a message wakes it, its prompt is about delegating (the roster
+  with what each agent is good at, the new messages, the questions to it; never do a specialist's work) and it answers with
+  `company_chat`; a chat-woken run that never called it still has its final text kept in the chat.
+- **Questions** (`.company/questions/`, `company_ask` / `company_answer` / `company_escalate` / `company_inbox`): an
+  agent's question goes to its boss by default and wakes it; the boss answers or passes it up (`escalate`), the
+  orchestrator to the board. Answers flow down the whole chain and wake each asker. A specialist may ask the board directly
+  only with a reason, once a day (`directPerDay`); peers may ask each other.
+- **The Inbox** (replaces Approvals): questions that reached the board (who asked first, options as buttons, direct ones
+  marked with their reason), approvals, reviews a person was asked for. The tile's badge counts questions + approvals.
+- **Specialists**: agents gain `capabilities` and `skills` (the hire form, the org chart, the orchestrator's roster);
+  issues gain a `reviewer` (an agent reviewer is woken by `in_review` and approves with done or sends it back with a
+  comment) and `documents` (a plan, notes; `company_document`, revisioned).
+- Six new tools (eighteen in all) in both team MCP servers; five new wake reasons. Additive: round-1 files stay as they
+  are. Checks: R912 (the whole chain on the hub: chat, a question from a specialist up to the board, the answer back
+  down), R907 extended (Chat, Inbox, capabilities, documents), the library's 40 tests.
+
+## 5.95.0 — 2026-12-09
+
+MINOR: **PGM Company** (T-461 phases 5–6; the spec: team note plans/company.md, after a look at Paperclip, Hermes Agent's
+kanban and Bernstein): a Paperclip-style company of AI agents on a project. A new library, `pgm-company-internal`
+(`native/crates`, mirrored to pgm-libs and Jcode PGM), holds the model and the files (`<project>/.company/`: the company,
+`agents/<name>.json` with its role, boss, budget, runtime and heartbeat settings, `issues/<PREFIX>-<n>.json` under goals,
+approvals, routines, `costs.jsonl`, `activity.jsonl`; runs and the wake queue are local state), the routes (one
+`handle(method, path, query, body, who)` as the storyboard's), the **scheduler** (plain code: queued wakes coalesced per
+agent, due timers and routines, the company's and each agent's budget, the CEO alone while its strategy waits), the
+**heartbeat prompt** (who the agent is, why it is awake, its issues with their goal ancestry, the contract), the checkout
+lock (atomic; 409 names the holder; released on every run exit, so a crashed run never orphans an issue), **budgets**
+(month, UTC; a warning once at 80 %, a stop at 100 % that pauses the scope and opens a `budget_override` approval; unpriced
+usage counted as tokens, never $0), **approvals** (hire, strategy, budget override, a question for the board), **routines**,
+the storyboard view (`board/sync`: a frame per goal, a card per issue, `splits` and `depends` arrows, places kept), export
+/ import, and twelve `company_*` tools for any model.
+
+On the hub: `/api/company/*` per project (the person's own worktree, `?project=`, as the storyboard's), the **Company**
+tile and screen (`web/company-ui.js`: Overview, Org, Issues with the drawer, Approvals, Runs with their log, Costs,
+Routines; the hire form offers Work's AI choices; the tile's badge counts what waits for the board), and **heartbeats as
+Work runs of the owner**: a company switched on (`POST hub { on }`, `<data>/Company/hub.json`) is ticked every 15 s; each
+due run is the agent's own Work session (`Company · <agent>`, in the background, with its provider and model) fed the
+heartbeat prompt, its events translated into jcode's ndjson for the library, stopped past the agent's `timeoutSec`; the
+run's `company_*` tools act as the agent (`AiHub::company_tool`), a person's run's as the person. Tick on the screen
+starts what is due at once. Off on the dev hub unless `devAllow` names `company`. Both team MCP servers list the tools.
+R903 (5.94.1's host update check) now starts its host without systemd's `INVOCATION_ID`: run inside a Work run of
+the hub (a systemd service) the host left its log to systemd and the check found no `ai-node.log`. Checks: R908–R911 (the hub), R907 (the screen), the library's tests; R901 is now run by the suite (it was registered in
+the block list only).
+## 5.94.1 — 2026-12-09
+
+PATCH: **A host or app the hub has no build for says so** (T-482). Production, 2026-12-09: an AI host and a desktop app
+built on their own PC for `x86_64-pc-windows-msvc` asked the hub for a release for that target; the hub publishes gnu /
+Linux builds only and answered 404, and both programs said nothing. The host's control app showed "Asked it to look for
+an update now" for good and the host stayed on 5.70.5 while the hub went to 5.94.0.
+
+### Fixed
+- The AI host (`vr-host`) records that it cannot update itself and why: `updateBlocked` in its status file (sent to the
+  hub with its status too), a line in its log, the control app's Updates row and `vr-host status` say `CANNOT UPDATE
+  ITSELF` with the target and what to do (install the hub's own build once, from Download), and its doctor names it. It
+  says it once by itself and again whenever its owner asks, so the control app's wait for a result ends.
+- Asking a host to update always gets an answer now: "already on the hub's build (x.y.z)", a version that was tried and
+  did not work, a job that came in meanwhile, or what the hub answered.
+- The desktop app's "Check now" / "Update and restart" name the target and what to do instead of "Nothing built for
+  that app and target".
+
+### Changed
+- `pgm-dist-internal` `update`: `no_build_text` and `no_release` (the wording, shared by the host and the app).
+- docs/runbooks.md (b), "Version and update mismatches": the unsupported-target case and its fix.
+- Checks: R903 (failing first: a real host against a hub with no release for its target), the library's test.
+
+## 5.94.0 — 2026-12-08
+
+MINOR: **Who is on the board** (T-461, phase 4's hub part): live presence on a storyboard. A page tells the service what
+it has selected (`POST board/presence` with its own `client` id, after the selection settles), and `board/watch` answers
+the others' selections (`presence`, with a version `pv`) and wakes within a poll when one moves, so a second page, another
+person on the same folder (`jcodepgm storyboard serve`) or an AI run's marks show as dashed rings on their items and as
+avatars in the top bar (the tooltip says who looks at what). Kept in the serving process (`presence` module of the
+library), never in the board file; an entry not refreshed for 45 s is dropped; a page never sees itself. Checks: R902
+(the hub), R901 (the screen), the library's tests. The Jcode PGM Desktop shows the hub's Storyboard screen through its
+VibeRoller window (a webview of the hub), so the "Desktop canvas" of the spec is that screen; a native gpui canvas is not
+built.
+
+## 5.93.1 — 2026-12-08
+
+PATCH: the nightly of 2026-12-08 was red on R196 (presence and activity) while a full go-live gate ran beside it on the
+same machine: the check sent a slow message and expected the person to be Working after a fixed 800 ms, and under that
+load the run had not started yet. It now waits for the Working state (up to 3 s of the fake's 4 s). Test only.
+
+## 5.93.0 — 2026-12-06
+
+MINOR: **The Storyboard is its own thing** (T-461, Sponge after the first look: *"I would like to use this as its own thing
+I can click on, on the main menu. But I do need to somewhat tie this into projects, and to be able to make new projects
+in work where the main thing is the storyboard, and the AI part acts as a persistent thing, with model selections (or
+re-using the existing one from work)"*).
+- **A Storyboard tile on the home menu** (next to Work) and its screen: a project picker in the header (every project
+  of yours), the boards of your own worktree of that project, the same canvas and side panel as the Work pane. The hub
+  takes `?project=<name>` on every `/api/storyboard/*` route (the person's `work/<username>` worktree, made when
+  missing; no Work session needed; a project not shared with an outside account is 403), else the session as before.
+  `#storyboard/<project>/<board>` opens one.
+- **A project can be a storyboard first.** **New project** in the screen's header makes one (private on Forgejo and
+  here, as Work's start panel does) and opens it; a project with no board gets its first one, *Ideas*, by itself.
+  **Open in Work** opens Work on the project: the first session is switched to it when idle (the same worktree, the same
+  boards, the Storyboard pane open there), or a new session is started when it is busy.
+- **The AI on a board is persistent.** The conversation is kept next to the board (`.storyboard/<name>.chat.json`, one
+  message per line, the last 400 kept) by the library's new `chat` routes; the hub's `ask` carries the earlier turns
+  into the prompt (`ask::prompt_parts_with`, the last 24, bounded) and appends the question and the answer, so it goes on
+  across sessions and people, and the panel shows it on opening the board (signed, timed, with the proposals counted).
+  **Forget** clears it. The chat follows a rename and goes with a delete.
+- **Model selection on the board:** the AI panel's picker offers the same choices as Work's (the host's Claude models,
+  every provider's models, the ones not for Work too: the storyboard's AI answers plain text), *Default* = what Work
+  uses. The choice is saved with the board's chat (`chat.ai`), so everyone on the board sees which AI it asks; a request's
+  own `provider` / `model` wins over it.
+- **Filled from the spec:** a card's **owner** and its **board task** are drawn as chips; **Save as a file…** promotes a
+  board-only note to a markdown file of the project (title as the heading; the card shows the file from then on);
+  **Make a board task** turns a card into a team-board task (labelled `storyboard`) and the card keeps the id.
+- **Look:** the empty state wraps on a narrow pane, the Files tab names the folder by its last segment (the whole path
+  as the tooltip), an empty board hides the minimap.
+- **Fix (MCP connectors):** a server connector deleted while its container was still starting (an AI site's
+  `initialize` starts it off the request) left that container behind: the start registers the container after the
+  delete looked, and nothing stopped it. The start now re-checks the connector exists and stops the fresh container when
+  it does not; the housekeeping stops any copy whose connector is gone. R678 caught it in this change's merge gate (the
+  orphan counted as a second running copy).
+- Checks: R900 (the hub: by project, the chat, the choice; the fake Claude says how many earlier turns it saw), R901
+  (the screen on a stub service: the chat loads, the picker, the question carries the choice, Forget, Save as a file,
+  Make a board task, the Files header, the minimap; index.html's screen and wiring), R634's menu layout; the library's
+  tests for the chat file and the bounded history. The impact map gets the `storyboard-hub` block (it had none).
+
+## 5.92.0 — 2026-12-06
+
+MINOR: **PGM Storyboard** (T-461, phases 1–3; spec plans/storyboard-and-company.md, contract plans/storyboard-contract.md).
+Sponge: *"a mixed, multi-view storyboard (All in one view, not seperated views), that helps both the humans and the AI be
+able to brainstorm together and break down ideas … usable standalone with viberoller / jcode PGM"*.
+- **One canvas, every view at once:** cards (an idea, a markdown / text / code / pdf file of the project, a link), images,
+  frames (lanes that hold cards), threads (replies hanging off an item), stickies and outlines, linked by typed arrows
+  (then, blocked by, relates, cites, splits, answers) with labels. The board is `.storyboard/<name>.board.json` in the
+  session's worktree, written one entry per line so it diffs in git; the files are the truth, the board holds the layout.
+- **Humans and the AI on the same board:** every change is signed (`by`, `at`); what a model adds or changes is a
+  **proposal** (dashed, "proposed by …") until a person accepts it, and reject puts a changed item back. The AI side
+  panel asks the person's AI (`POST /api/storyboard/ask`) and lands its answer as proposals.
+- **In Work:** a Storyboard pane (rail button) over the session on screen; the board follows the session. The AI's Work
+  tools `storyboard_list / read / add / link / reply / breakdown / edit / accept / search / export / files / file` (the
+  same twelve in Jcode PGM 1.13.0's plugin and `jcodepgm storyboard serve`). Standalone page `web/storyboard.html`.
+- **The library** `pgm-storyboard-internal` (native/crates; mirrored to pgm-libs 5.40.0 and Jcode PGM `pgm/libs`): the
+  document (the T-205 editor core's format), every command, the file format, the service (`/api/storyboard/*`), the
+  tools, outline text for a model, breakdown layout, export to a Hyper Workflow or markdown, the ask prompt. 31 shared
+  fixtures that the JavaScript editor core passes too (R891), so the two implementations never drift.
+- **The editor foundation** (web/editor/core.js 1.1.0, view.js 1.1.0, backwards compatible): container kinds, link
+  props, `setLinkProp` / `reorder` / `setGhost` / `attach` / `accept` / `reject`, `by` / `at` / `ghost` kept; a kind's
+  own HTML rendering, edge-to-edge styled links with labels, ghosts, four-corner resize, a context menu, a minimap,
+  zoom controls, presence rings.
+- Checks: R890–R894 (the editor side), R895–R899 (the hub: boards and etags, files and safe paths, a run's tools
+  signed by the model, watch, ask); the library's 25 unit tests + fixtures.
+
+## 5.91.1 — 2026-12-06
+
+PATCH: the nightly of 2026-12-05 was red on one cargo test, `pgm-platform-internal`'s
+`a_local_server_answers_and_a_closed_port_does_not`: it bound a free port, let it go and expected nothing to answer
+there, and a scratch hub of the suite running beside it took that port in between. It now asks port 1 (only root binds
+below 1024), so nothing a test run starts can answer there. Test only; pgm-libs 5.39.1 carries the same.
+
+## 5.91.0 — 2026-12-05
+
+MINOR: **Accounts outside the team** (T-460). Sponge: *"it is just not an account that is in the team, it is a buddy who
+wants to work on stuff with me, and I was going to get some extra credits and let them use some of it … they get to use
+everything, they get a container."*
+- **The flag.** An account whose config.json says `"team": false` is outside the team. Site admin makes one with "In
+  the team" unticked, or flips any account with its "In the team" toggle (`POST /api/admin/team`); `/api/check` and the
+  account list say `team`. Every account without the field is in the team, as before.
+- **What it never reaches** (403 "That is the team's, and this account is not in the team."): the board, team notes,
+  rules and knowledge, the docs wiki, agent to agent, AI hosts (anyone's: Gee's too), the host's Claude, the team's
+  shared AI. The team's server (# Everyone) leaves it out, and presence shows it only to people who share a group, DM or
+  server with it. Its Work runs get no board, notes, rules, docs, plan or agent tools, and their prompt leaves the
+  team's parts out (a teammate's prompt is byte for byte the same as before).
+- **What it keeps:** sign-in, Jcode PGM / Desktop with its VibeRoller login, Work, its Files, workflows, connectors,
+  linked machines, RE containers, downloads, profile and devices.
+- **OpenRouter keys shared per person.** The key's owner shares it with one person (AI Admin → My OpenRouter keys →
+  Shared with → Share with…): which of its entries (models with their locked providers or fallback chains) and their own
+  5-hour / week / month caps (calendar month, UTC). They use it in Work, on `/v1` and in Jcode PGM (`/__pgm/models`
+  lists exactly their entries, as `my/<id>` with `sharedBy`), never get the key or its management key back, cannot
+  change or re-share it, and are refused past their cap with a sentence naming the owner. "Shared with you" shows their
+  entries, caps and spend. A team key (`shared: true`) never reaches an account outside the team unless it is shared
+  with it by name. `GET /api/openrouter/shares`, `POST /api/openrouter/share` / `unshare`. Works between teammates too.
+- **Projects have an owner and a share list** (`bridge/project-access.json`, a Rust-only data file). A team member sees
+  every project as before; an account outside the team sees only the projects it made or that were shared with it
+  (never VibeRoller), and cannot open, pin or start a session in any other. `POST /api/work/project/share` / `unshare`
+  by the owner or an admin.
+- **Work in a container.** An account outside the team's Work runs only through OpenRouter, with Jcode PGM inside a
+  throw-away Podman container (`pgm-work-<port>-<run>`, `deploy/work-container/Containerfile`, image
+  `localhost/vr-work:1`, built on the server): only the session's worktree, the project's git folder, the person's
+  jcode home and (read-only) jcodepgm, node and the MCP relay are mounted; all capabilities dropped, no new privileges,
+  memory / CPU / process caps (`work.container*` settings), the hub reached on 10.0.2.2. Without Podman or Docker, or
+  without the image, the run is refused in words; it never runs unconfined. Stop and the hub's start remove its
+  containers. The generic part is `pgm-sandbox-internal::foreground`.
+- **The live hub's cache proxy:** `sh deploy/setup-cache-proxy.sh live` puts the same cache proxy as dev's in front of
+  live's OpenRouter calls (port 7786, one unit template `deploy/viberoller-cache-proxy.service` for both hubs), so
+  shared keys get the cache savings everywhere. Run at go-live.
+- **The JavaScript fallback hub** never signs in an account outside the team ("This account signs in on the full hub
+  only.").
+- Checks: R823–R827 (the flag and the gate), R861–R867 (sharing a key), R886–R889 (projects, Work); cargo tests in
+  pgm-identity, pgm-ai (sharing, caps, project access, the container's arguments) and pgm-sandbox. The project access
+  file is ignored by git (R656).
+
+## 5.90.4 — 2026-12-03
+
+PATCH: **PGM Setup leaves an up-to-date install alone.** Sponge: *"IF it is up to date, it shouldent re-update, thats
+kindof a no brainer"*.
+- With the same release already installed, it says so and downloads and replaces nothing. A `-pgm.N` suffix still names
+  the same release.
+- With a newer one installed, it never puts an older one over it.
+- The window shows "Up to date" with a small Repair button; `pgm-setup --reinstall` repairs from the terminal.
+- Checks: R822 (the real binary) and a cargo test, both red first.
+
+## 5.90.3 — 2026-12-03
+
+PATCH: the nightly's git identity is a config file of its own (`GIT_CONFIG_GLOBAL`), not environment variables. Those
+beat the per-person identity the hub hands git with `-c`, so a page commit was signed "VibeRoller nightly"; R227 caught
+it in the first fixed nightly.
+- **The nightly's release-build smoke run poisoned the next full run.** It copied the release binaries (no test hooks)
+  into the suite's kept build folder, where cargo did not see the swap, so the next run tested hubs without their hooks
+  (R575–R585, R697, R700 red). A run on prebuilt binaries now uses a throw-away folder. Check R821 failed before the
+  fix.
+
+## 5.90.2 — 2026-12-03
+
+PATCH. Sponge, 2026-12-02: *"whatever we can get done tonight / today instead of needing to wait for a full night"*. The
+nightly run was started by hand, and PGM Setup was tried for real on the proving ground (spongetest, geetest) against
+the published releases: four bugs, each with a failing check first.
+
+### Fixed
+- **The nightly's throw-away hubs worked in the real projects area.** The nightly gave the suite
+  `VIBEROLLER_HUB_REPO` (the live checkout) for its production checks. The suite passed it on, and `worktree.js` and
+  the Rust hub read it before their own config. So the test hubs made worktrees `t-user` / `t-admin` / `ann` under
+  `/srv/apps/sharedwork/VibeRoller`, test branches in the live repo, and an empty `pulled` project. Nobody's work was
+  touched and nothing was pushed; the leftovers are removed.
+  - The suite now drops the variable before it starts anything, and `gate.js` keeps it from `cargo test`.
+  - The nightly also gets a git identity, since a timer's service has none.
+  - Check R820 failed against a throw-away "live" clone before the fix.
+  - The nightly timer was paused until this ships.
+- **The docs wiki on live could not clone the vault:** the hub had no Forgejo access of its own. It now has a bot
+  account's token (`viberoller-bot`, write access to the vault repo only) in config `docs.token`. A clone that asks
+  for a login now says what to set, instead of git's "could not read Username". The token can also come from
+  `VR_FORGEJO_TOKEN`.
+- **PGM Setup and the install scripts installed Jcode PGM Desktop unchecked:** the hub only knew `SHA256SUMS`. Each
+  system's own `SHA256SUMS-linux` / `-windows` is now used.
+- **Asking whether an AI host runs created `ai-node.instance`** in a folder where no host ever ran, so an uninstalled
+  folder could not go away.
+- **Uninstalling the AI host left its folder behind;** uninstalling the host or the app now also removes the host's
+  lock files. Settings stay, as designed.
+- **The proving ground serves the native programs** (PGM Setup, the AI host and the app packages) **and has a vault of
+  its own**, a throw-away remote, so the docs tools work there too. R805.
+
+## 5.90.1 — 2026-12-02
+
+PATCH: **R336 runs again** (T-458). Jcode PGM 1.11.1 brought its mirror of pgm-net-internal's machine files level with
+VibeRoller's, so Windows helper programs started by a linked machine no longer open a console window there either.
+The check's archive wrapper is gone. Also in step: pgm-libs 5.38.1, Jcode PGM Desktop 0.10.2.
+
+## 5.90.0 — 2026-12-02
+
+MINOR (the test gate changes, and the release binaries lose their test hooks). Sponge, 2026-12-01: *"we are getting
+up there with how many tests we are actually conducting … I would like to reduce a good chunk of those that arent
+really needed … or we could even setup the tests so that only the things downstream of changes get tested."* The
+audit is in the team notes plans/test-audit.md and plans/test-audit-inventory.md.
+
+### Changed
+- **The regression suite is a row of named blocks** (`bridge/test/blocks.js`: 199 blocks, each with its checks, tier,
+  the modes it needs and the files it exercises, `impact-map.json`).
+  - **Tiers:**
+    - `--tier smoke`: 49 s in JS mode, 34 s in Rust mode;
+    - `--affected [range]`: only the blocks a change reaches, plus smoke;
+    - `--full`: the default;
+    - `--archive`, `--only R…` and `--list` work too.
+  - **One mode where it is enough:** blocks that touch no hub route run in one mode only.
+  - **The map:** `impact-refresh.js` rebuilds the impact map from a traced run.
+- **The cleanup (audit verdicts, each checked):**
+  - 66 checks deleted, most of them re-ran cargo unit tests cargo already runs;
+  - 25 merged into others, 26 rewritten from source-text regexes into behaviour checks, 40 trimmed;
+  - 6 archived: the server move R139/R146/R743, R633, and the 1.x/2.x-only parts of R152/R154 as R801/R802. R152 and
+    R154 themselves keep running, as the go-live law requires;
+  - 15 verdicts overruled, and kept.
+- **Result:** 674 check ids became 589. A full run takes 6.0 min in JS mode (was 12.5) and 13.2–14.6 min in Rust mode
+  (was 19.9).
+- **The merge gate is `node bridge/test/gate.js`:** the affected blocks in both modes, plus `cargo test` for the changed
+  crates and every crate that depends on them. The Work run prompts (work.rs, `bridge/server.js` 4.3.7) and the
+  runbooks name it. The full suite (`gate.js --full`) stays required before every go-live.
+- **Nightly:** `deploy/nightly-tests.sh` with its user timer (03:17) runs the full suite in both modes on develop. It
+  also runs smoke against a release build, and posts the result to the team chat.
+- **Test-only hooks are compiled out of release builds** (cargo feature `test-hooks`, on only in the suite's builds):
+  - the `/__vr-test/panic` route;
+  - `_testStartedBy`;
+  - the config keys `workSecret` and `api.anthropicBase`;
+  - a Claude/Codex relay provider's `baseUrl`;
+  - `VR_MACHINE_ALLOW_ROOT`;
+  - pgm-dist's `sys::Fake`.
+
+  A release build now always talks to the real services, always makes a random work secret, and never lets the
+  machine shell run as root through an undocumented switch. Cargo tests check a release build ignores each one.
+
+### Fixed
+- **R684 was flaky:** a 150 ms timer can fire just under 150 ms, and the stand-in now waits a real 150 ms.
+- **R143** could stop the host between its hello and its "connected" line.
+- **R33** treated the dev hub's port as a leftover.
+- **R336** looked in the wrong place. It now runs and found a real drift (T-458).
+- **R453 and R633 never ran.**
+- **R108's id was used twice:** the second one is now R803. R800 refuses a duplicate id from now on.
+- **R549 left the test host capped**, which broke later checks.
+
+## 5.89.1 — 2026-12-01
+
+PATCH: `bridge/host-tools/HostTool.cs` is gone. It was the old C# control program for the JavaScript AI host, and nothing
+has built it since `vr-host` took over its jobs (Sponge, 2026-12-01: *"if it is un-used, delete it, we have git
+history"*). `AiHostService.cs` stays: the JavaScript host's Windows service still uses it. R139 no longer reads the
+deleted file.
+
+## 5.89.0 — 2026-12-01
+
+MINOR (a new installer program, new native programs, new hub routes and tools). Sponge, 2026-12-01: *"most of the
+projects revolving around viberoller should all have their own auto docs and manual AI edited docs"* and *"ideally we
+should have exes and binaries in place of scripts … so that windows and linux binaries should 'just work' … GUI
+installers are preferred."*
+
+### Added
+- **PGM Setup** (`pgm-setup` / `pgm-setup.exe`, new crate `vr-setup`; T-454): one native GUI installer for Windows and
+  Linux (egui, one self-contained binary; a text mode when there is no display or with `--text`).
+  - **Products:** it installs, updates and uninstalls Jcode PGM, Jcode PGM Desktop, the native AI host and the
+    VibeRoller app.
+  - **Windows:** no admin needed. It sets the user PATH, adds a Start menu shortcut and an uninstall entry under HKCU.
+  - **Linux:** `~/.local/bin`, a .desktop entry, and the Desktop's .deb through pkexec/apt when the person agrees.
+  - **Sign-in:** the Download panel's new "Download installer" button serves the program with the single-use install
+    code appended to it (`GET /install/<code>/setup?os=`), so a double-click just works. Without one it asks for the
+    hub and signs in with a device code.
+  - **Safety:** every file is checked against the release's SHA256SUMS, and a failed check installs nothing. The code
+    and tokens are never printed or logged, and the copy kept for uninstalling has the code stripped.
+  - **Library:** the logic is in `pgm-dist-internal::setup`, so Jcode PGM's updater can share it.
+  - **Checks:** R770–R779 drive the real binary.
+- **`vr-data pack` / `restore`** (new program; T-455) replace `deploy/pack-data.*` and `restore-data.sh`, with the same
+  rules: the same paths, Rules included; refusing anything but hub data; never overwriting accounts; refusing while the
+  hub runs. Restore is stricter than the script: links and `..` paths are refused.
+- **`vr-run start | stop | status | autostart [off]`** replace `bridge/start.*` and `autostart-windows.cmd`. The host
+  scripts' jobs were already `vr-host` subcommands.
+  - **The scripts stay as marked one-line legacy shims** that call the program when it is there, so existing installs
+    and the frozen JavaScript fallback keep working.
+  - **Checks:** R790–R799.
+- **Auto docs for every VibeRoller project** (T-424: T-434, T-435, T-438; spec in the team note plans/autodoc.md).
+  - **What is generated:** `pgm-context-internal::autodoc`, built on repomap, reads Rust (`syn`) and JS/TS without
+    compiling. `pgm-collab-internal::autodoc` writes Reference pages per crate and folder, plus Routes, MCP tools,
+    Config keys, Programs, Versions and Data files, and a Gaps page. The same code gives the same bytes, and text
+    outside the generated block is never touched.
+  - **When it runs (live only):** after a merge (`worktree.js merge` leaves a nudge), when a project is new, and in an
+    hourly catch-up. A failure never holds up a merge.
+  - **Which projects:** config `docs.projects` now defaults to VibeRoller, Jcode-PGM, Jcode-PGM-Desktop, pgm-libs,
+    Jcode-Mods, pgm-hyperprodman, pgm-prodsuit and pgm-shadowchat.
+  - **AI-edited docs:** the new tool `docs_gaps` (in both tool lists and the run prompt) lists what is undocumented,
+    and `mine: true` reads the run's own worktree. What an AI writes is marked needs-review.
+  - **The mirror:** it takes up to 500 files a project, READMEs and `docs/` first.
+  - **Checks:** R750–R758.
+
+### Fixed
+- **The handoff to the server** (`bridge/handoff.js` 1.2.7) now moves `Rules`, `bridge/hub-signing.key` and
+  `bridge/release-key.json`, as pack-data does. R743 compares the two lists (red before the fix).
+- **pgm-platform-internal** no longer counts a finished child that was not reaped yet as running (found by R797).
+  The same fix reaches `vr-host`.
+- `restart.js --hard` (1.0.1) closes the whole window when `start.bat` handed over to `vr-run.exe`.
+
+## 5.88.0 — 2026-12-01
+
+MINOR (new install routes, a new status field, new settings box). Sponge, 2026-12-01: *"finalize 1-16, as you can,
+fanning out to get it done"*. The items from the 5.87.0 review are listed below.
+
+### Added
+- **One-command installs and updates** (Download panel, "Copy install / update command"), for Jcode PGM, Jcode PGM
+  Desktop and the native AI host.
+  - **Getting a code:** `POST /api/install/code {product}` (signed in) gives a single-use code that lives 10 minutes
+    (`install.codeSeconds` can only shorten it), with a Linux and a Windows command:
+    - `curl -fsSL <hub>/install/<code>.sh | sh`
+    - `powershell … "irm <hub>/install/<code>.ps1 | iex"`
+  - **What the scripts do:** take the newest non-pre-release (read with the person's Forgejo access) and check its
+    sha256 where the release has SHA256SUMS. A failed check installs nothing and leaves the code alive. On success the
+    code is used up.
+  - **What a code can reach:** only its own product's fixed version, nothing else. Codes are kept in memory as hashes
+    only, and never logged.
+  - **Checks:** R720–R727 (R725 runs the real `.sh` in a temp HOME; R726 serves a tampered binary).
+- **The docs wiki** (T-423: T-427 to T-432; spec in the team note plans/docs-wiki.md). Each project has a wiki in the
+  vault (`Projects/<P>/docs/`), opened from a new Docs tile on the homepage (`web/docs.js` 1.0.0).
+  - **Who:** people and agents read, edit and delete pages, with history and restore.
+  - **The tools:** `/api/docs/*`, plus docs_list / docs_read / docs_write / docs_delete / docs_history / docs_restore /
+    docs_search in both tool lists. A planner session only reads.
+  - **Every change** is one git commit by its author (`<person>` or `<person> · Claude`), pushed to Forgejo first.
+    Writes are locked against a stale revision, and lines that look like secrets are refused.
+  - **Repo docs are mirrored in** (README, CHANGELOG, LAWS, docs/) and are read-only there, as are generated blocks.
+  - **Where it writes:** a vault clone of the hub's own (`bridge/vault`, gitignored data), never the shared checkout.
+  - **Dev** commits in its own clone and never pushes.
+  - **Which projects:** the pickup scaffolds and mirrors only config `docs.projects` (default `["VibeRoller"]`).
+  - **Code:** the library is `pgm-collab-internal` (`vault`, `docs`).
+  - **Checks:** R730–R739; R493 checks dev's clone.
+- **Work runs on a host's Claude get Jcode PGM's tool-output shaping** on the hub's relay (`relay_shape.rs`, using
+  `pgm_context_internal::shape` unchanged). Config `work.shapeToolOutput`: on by default on dev, off on live.
+  - **What is shaped:** only the newest message's tool results, once. What was sent is remembered per account, so
+    every resend carries the same bytes and the prompt cache keeps hitting. Errors, outputs under 2 KB and images are
+    never touched.
+  - **Nothing is lost:** what is folded is stashed, and a new team tool, `context_fetch`, brings lines back.
+  - **Measured:** `/api/cache-stats` gains `shaping` (bytes and tokens before and after).
+  - **R740:** on the fake, a 14 KB build log went out as 504 bytes, and 74.6 % of tokens were saved. Turn 2 starts with
+    turn 1 byte for byte.
+- **Settings → Work → "When you're away":** your own activity forecast:
+  - here, or away and for how long;
+  - the chance you are back within 5, 15 and 60 minutes;
+  - how many breaks have been learned.
+
+  Read-only, and only you see it. R713.
+- docs/: hub architecture, modules, protocol, data files, deploy and runbooks (T-440)
+- **A pending graceful restart says what it waits for.** `/api/status` (this machine only) gains `restartPending`:
+  since when, how many runs, the oldest. The hub log and the auto-deploy log say so every 10 minutes, replacing the
+  6-hour line. Runs are still never cut off ("Going live never cuts anyone off"). R711, R712.
+
+### Changed
+- **The hub's own Claude model lists and the /model choices follow what AI hosts discovered** (5.87.0), not a
+  hard-coded list.
+  - The /model command offers the model menu's own list.
+  - API-key providers whose list is the built-in default say so (`defaultModels`).
+  - R700.
+- **A host's login refresh** uses the cheapest model its login has (haiku from the discovered list), never a pinned
+  `claude-haiku-5-5`. The JavaScript relay leaves `--model` out.
+- **T-448: the weekly window's readings are kept too.** `window-ledger.jsonl` lines name their window (a line without
+  one reads as the 5-hour window, as before). Window weights are fitted per window. `/api/cache-stats`'s
+  `windowWeights` adds `windows: {five_hour, seven_day}` and keeps its old fields. R710.
+- **vr-auto-cheap learns from who actually answered.** When OpenRouter served an answer from another provider than
+  the one named first, that endpoint counts as skipped. Three skips within 10 minutes move it last (`Breaker::skipped`).
+- **The native host's supervisor lines reach `ai-node.log`** (they were lost on Windows). Its own start-at-sign-in
+  removes the JavaScript host's old Startup entry.
+
+### Fixed
+- **The legacy JavaScript host (`ai-node.js` 3.4.2) on Windows:**
+  - it finds `claude.cmd`;
+  - its lock check looks at the program behind the pid (tasklist or /proc), not just whether that pid lives;
+  - `start-node.bat` / `.sh` try again when the host exits 2 ("already running") right after a reboot.
+
+  R701.
+- `host-relay.js` 1.0.1: a comment had swallowed the Codex refresh's arguments.
+- **A data archive with `Rules` in it was refused by `deploy/restore-data.sh`**, although `pack-data` packs `Rules`, so
+  a move to a new server would have stopped at the restore. `Rules` is now on the allow-list and its permissions are
+  set like the others. Check R742 packs every path pack-data packs and runs restore-data's own refusal line on the
+  archive (red before the fix); an archive with code in it is still refused.
+- **A mirrored repo file that brings its own front-matter** (`docs/*.md`) is one wiki page with one front-matter
+  block, titled by the file (cargo test, red first).
+- **Two files of Work's shaping are now gitignored** (`bridge/shape-ledger.jsonl`, `bridge/context-stash/`), as R656
+  requires: an untracked file in the live checkout once stopped an auto-deploy.
+- **Checks updated for the deliberate changes:** R634 (the Docs tile in Utility), and R164 (a team tool pushed only
+  while its switch is on, `context_fetch`, is not in the host's fixed list).
+- The Rust hub's `/api/check` lost `model` and `defaultModel` when the model list change above put a `//` comment in
+  the middle of its line. Caught by R12 before it shipped, and fixed. Also updated: R500's sandbox gets the page's own
+  `modelChoices` with a stand-in menu, and R546 knows Settings → Work's new "When you're away" group.
+
+## 5.87.0 — 2026-11-30
+
+MINOR (AI hosts offer the models Claude lists for their login, not a fixed list): **new Claude models show up by
+themselves, and a host comes back after a reboot.** Sponge: *"if there are models accessible to gee, those should be
+accessible within viberoller's drop down … it can fetch the list of models from claude directly"*, and Gee's host
+often did not show up after a reboot until he restarted it by hand.
+
+### Changed
+- **A host asks Claude itself which models its login can use.**
+  - **How:** a native host asks Anthropic's `GET /v1/models` with each Claude provider's own login (the token never
+    leaves the machine) at start, every 6 hours, and at each hello.
+  - **What it offers:** the active models (never deprecated or retired), newest first, followed by any extra model its
+    settings name.
+  - **The names:** the display names go to the hub (`modelNames`, add-only), so the Work dropdown says "Claude Fable
+    5.2".
+  - **When it can't ask** (no login, offline): the settings' list, as before. The settings file itself is never
+    changed.
+  - **Before:** a host offered the list written into its settings when it was downloaded, and the hub refuses any model
+    not on it, so a new model never showed.
+- **A host no longer waits for ever after a power-off.**
+  - **The problem:** the "already running" check trusted the pid in `ai-node.lock`. After a power-off Windows had often
+    given that pid to another program at boot, so the host waited for that program "to end", for ever, and never
+    connected.
+  - **Now:** a host holds an OS file lock (`ai-node.instance`), which the OS frees when its process ends, however it
+    ends.
+  - **An older host** (holding no such lock) counts only while its pid is still a host program (`vr-host*` / `node`).
+- **A host in steady use updates, and announces changes, between runs.**
+  - **The problem:** an automatic update that had waited 30 minutes for a quiet moment still had to find "nothing in
+    flight" on a 5-minute tick. A host serving the team's Work runs back to back is free only for seconds between
+    them, so it practically never updated. Gee's host was still on 5.70.5.
+  - **Now:** the update, a requested `vr-host update`, and a fresh hello for a changed offer (new models) all wait in a
+    2-second loop and take the first free seconds.
+- **The sign-in launcher (`vr-hostw`) puts the program back** when an update cut off by a power-off left
+  `vr-host.exe` missing. It uses the downloaded `.new`, else the previous `.old`.
+
+### Note for a host older than 5.87.0 (Gee's 5.70.5)
+- It still has the old update timing, so it may not update by itself while it is in use.
+- Update it once by hand: install the new AI host from Download, or run `vr-host update` at a quiet moment.
+
+### Tests
+- R696 (new): a host starts and connects when its lock file names a live pid that is not a host; a real second host
+  in the same folder is still refused (exit 2).
+- R697 (new): a host asks the fake Claude for its models.
+  - The hub lists claude-fable-5-2 with its name, not the deprecated one, with the settings' extra after it.
+  - The host's settings are untouched.
+- Unit tests: the model list's parsing and merging, the idle actions, and the launcher's recovery.
+
+## 5.86.1 — 2026-11-30
+
+PATCH: **the auto-deploy no longer calls a made data snapshot "failed".** GNU tar exits 1 when a file changed while it
+was read, and the running hub always writes something meanwhile (chat, activity minutes, usage). The snapshot is made
+all the same: 5.86.0's deploy wrote `data-20261130-223212-0e8e8cf.tar.gz` (76 MB) and still logged "data snapshot
+failed". Only exit 2 and up is a failure now.
+
+### Tests
+- R695: the snapshot step as it is in `deploy/autodeploy.sh`, with a stand-in tar. Exit 0 and 1 say nothing, exit 2
+  says it failed. On 5.86.0, exit 1 said it failed.
+
+## 5.86.0 — 2026-11-30
+
+MINOR (the page now reports "active this minute" to the hub): **when you are actually there, learned for keep-warm**
+(T-450, team note plans/keep-warm-v2.md). Sponge: *"the system does not need to know WHAT I am doing … but it should be
+able to learn and understand when I am actually there."*
+
+### Added
+- **Activity minutes.** `POST /api/activity` takes `{ events: [{ atMs, source }], tzMin }`, or `{ source, tzMin }` for
+  now, and keeps one line per minute and source in `<account>/activity/minutes.jsonl` for 90 days.
+  - Sources are 1 to 16 of a-z, 0-9 and -.
+  - Events older than 7 days, or in the future, are dropped.
+  - At most 2000 events a call.
+- **The page reports once a minute** while there is input on it (keys, mouse, clicks, scroll, touch) or a video plays
+  on it: `web` in a browser, `desktop` in the app. Nothing about what is done.
+- **Jcode PGM 1.9.0 reports** its own minutes in batches: the TUI's input (`jcode`), the computer's idle time (`os`),
+  and media other than music (`media`).
+- **`GET /api/activity/away`:** the person's absences, gaps of 2 minutes or more over all sources, each with its start,
+  length, time zone and the source that saw them last, plus their last active moment.
+- **`GET /api/activity/forecast?horizonsMin=5,15,60`:** how long they have been away, and how likely they are back
+  within each horizon. It comes from their own past absences, weighted by the hour of day, the kind of day, the last
+  source and recency (`pgm-context-internal::away`).
+- **`/__pgm/away?user=`** (the shared secret): the same for the Jcode PGM Server, so keep-warm on the team's key
+  knows each person.
+- **Only the person themself** reads their absences and forecast. Not another person, not an admin.
+
+### Library (pgm-libs 5.35.0)
+- `away`: absences, the away model, `view` / `from_view`.
+- `cachelife`: each endpoint's cache life, learned from requests and pings.
+- `keepwarm::decide_money`: pings priced in money, at most 5¢ a pause by default.
+
+### Tests
+- R694 (new):
+  - the page's and Jcode PGM's minutes become absences and a forecast, for the person only;
+  - the server gets them with the secret;
+  - a bad source and an oversized batch are refused.
+  - On 5.85.1 it fails: there was no `/api/activity`.
+
+## 5.85.1 — 2026-11-29
+
+PATCH: **vr-auto-cheap reads OpenRouter's failures with the shared helpers** (T-449, the rest of the job). pgm-libs
+5.34.1's `costroute::failed_provider` and `provider_key` are what the hub, the Jcode PGM Server and local jcode now all
+use. So a 429 naming "Pearl Research" also finds the `pearl-research/fp8` endpoint when the names are spelled
+differently.
+
+With it, in Jcode PGM 1.8.0 (its own release):
+- **The Jcode PGM Server** keeps the same local backoff for the team's key, on top of the order the hub hands it:
+  - a provider that throttles or fails (a 429 / 5xx naming it) goes last for 5, 15, then 60 minutes;
+  - so does one that is skipped three times within 10 minutes;
+  - a session pinned to it lets go.
+- **Local jcode** on a person's own OpenRouter key chooses the same way (`[auto_cheap] mode`, green by default). Before,
+  upstream's ranking (speed first) sent a warm agent loop to the fastest endpoint, not the cheapest.
+
+### Tests
+- R693 and R658 unchanged and passing.
+- costroute 9 tests (pgm-libs 5.34.1).
+- Jcode PGM's
+  `the_server_backs_off_from_a_provider_that_throttles_or_keeps_being_skipped`: it drives the real server, and it
+  fails with the backoff turned off.
+- Jcode PGM's `auto_cheap_orders_the_endpoints_keeps_a_warm_pin_first_and_drops_one_that_throttles`.
+
+## 5.85.0 — 2026-11-29
+
+MINOR (vr-auto-cheap now sends a model's requests to other endpoints than before): **VR auto-cheap prices endpoints by
+what a turn of the model's own workload costs there, not by the label** (T-449; Sponge: "not rely on discounts alone").
+
+Measured first: on OpenRouter's DeepSeek V4.1 Flash 1017 (47 green endpoints, 2026-11-29), the old rule (input counted
+3 : 1 against output, the cache price ignored) picked sail-research/fp4. On a warm agent loop that endpoint costs
+**2.07×** per turn what tenstorrent/fp8 costs.
+
+### Changed
+- **Priced per turn of the workload.** Each green endpoint is priced by what one turn of the model's own workload
+  costs there:
+  - the prompt's cached share at the endpoint's cache-read price, the rest at its input price;
+  - a cache write at its write price;
+  - the answer at its output price.
+
+  The prices are the ones in force now: OpenRouter's time-of-day tiers (DeepSeek's own endpoint doubles at peak) and
+  prompt-size tiers. The workload is the model's newest OpenRouter answers in the cache ledger (at least 20, up to 100,
+  over 7 days), else a coding agent's loop (100k in, 95 % cached, 300 out). A deal counts exactly as much as the price
+  it makes, since OpenRouter's listed prices already have it taken off.
+- **Healthy endpoints only.** An endpoint under 98 % up over 30 minutes, or dipping under 90 % in the last 5, is left
+  out, and the page says why. When none is healthy they all stay, cheapest first. Settings: `openrouter.autoCheap`
+  `minUptime30m`, `minUptime5m`, `minTps`.
+- **A warm conversation moves only when that pays.** It stays on the endpoint its cache is on until the saving per turn,
+  over as many turns as it has behind it, beats paying its whole prompt once at the new endpoint's full input price.
+  Before, it always stayed; a short conversation now moves at once.
+- **Local backoff.** An endpoint OpenRouter names in a 429 or 5xx for one of these requests goes last for 5, then 15,
+  then 60 minutes, and a conversation on it moves. OpenRouter's global uptime cannot see that it throttles our key.
+  The hub's own sends still show OpenRouter's error text: it is read once to see who failed, then sent on.
+- **What the hub and the page show.** `GET /api/openrouter/catalog/cheap` adds, per endpoint, its cache read and write
+  prices, `turnUsd` and `blendedPerM` (the turn's cost per million of its tokens). It also adds `leftOut` (with why),
+  `cooling`, and in `rule` the workload priced, the gate and the backoff steps. `inputWeight` is gone. The page says
+  "$0.00063 a turn ($0.006/M blended for this workload: 100k in, 95% cached, 300 out) … (3 green, 1 left out,
+  1 backing off)".
+
+### Library
+- pgm-libs 5.34.0: `pgm-context-internal::costroute` (`Shape`, `Prices::openrouter`, `turn_cost`, `healthy`,
+  `switch_pays`, `Breaker`), the same file in the hub and pgm-libs. Jcode PGM takes it with its own step of T-449: the
+  Jcode PGM Server feeding the backoff from what it sends, and the scorer for a person's own key.
+
+### Tests
+- R693 (new; it failed on 5.84.1, which sent everything to the dipping endpoint first):
+  - a warm workload goes to the cheapest cache read;
+  - the dipping endpoint is left out;
+  - a long warm conversation stays and a short one moves;
+  - a 429 naming CheapRead puts it last;
+  - the view and the page say all of it.
+- R658: the rule and the page's words as they are now.
+- costroute's 8 tests and vr-auto-cheap's 7, with OpenRouter's real DeepSeek prices.
+
+## 5.84.1 — 2026-11-29
+
+PATCH: **AI Admin → Prompt cache shows Jcode PGM's turns through VibeRoller** (T-446, the hub view of step U1).
+
+### Added
+- Under the Prompt cache table, "Jcode PGM through VibeRoller" shows the turns Jcode PGM reported
+  (`/api/cache-stats` `client`, 5.84.0):
+  - how much of the input came from the cache;
+  - what the context optimizer saved on tool output (shaped, stashed and fetchable);
+  - a table per sub-provider and per model.
+- It shows the person's own turns, and the whole team's for an admin who ticks "The whole team". With nothing
+  recorded (or an older hub) the section stays hidden.
+
+### Tests
+- R692: the page's own words (`aiadmin.js` `clientView`), run on the hub's answer to R691's batch: the totals line,
+  the sub-provider row, and nothing shown without a record.
+
+## 5.84.0 — 2026-11-28
+
+MINOR (a request naming an unknown sub-provider is now refused instead of answered by the default provider): **the
+hub says who serves each model, and keeps Jcode PGM's own turn record** (T-446: VibeRoller as a provider in Jcode PGM, team note
+plans/viberoller-provider.md). Sponge: *"viberoller publishes sub-providers, so the main provider would be
+viberoller."*
+
+### Added
+- **`GET /v1/models?usable=1` names each model's sub-providers.** Each entry has `providers`: who can serve it now,
+  each with a slug, label, owner, kind, provider id, route and nickname. The slug is what Jcode PGM shows and pins
+  (`viberoller:<model>@<slug>`):
+  - the owner's name for a shared AI host's provider (owner plus host nickname when one owner has several);
+  - the key's name for a team OpenRouter key;
+  - `my` for a person's own key;
+  - `hub` for the hub's own.
+
+  The plain list is unchanged, and an older client ignores the field. Subscription logins stay off the list, as
+  before (Sponge, 2026-11-28: only what can legitimately serve a model API).
+- **`<sub>/<model>` reaches that sub-provider** (the owner's name is accepted next to the nickname, label and id).
+  A model that exists but has no sub-provider by that name is **refused with 404**, naming who does serve it. Before,
+  such a request quietly fell through to the default provider.
+
+- **Jcode PGM's own record of its turns through VibeRoller** (`POST /api/cache-ledger/client`; Sponge: usage synced to
+  the account and the team pool for turns through VibeRoller, local otherwise). Each turn carries what the hub cannot
+  see in the requests it relays: the session, the sub-provider picked, and what the context optimizer saved before the
+  request left (tool outputs shaped and stashed). Numbers and names only; anything else in a turn is dropped.
+  - A batch counts for the person signed in, never for a name in the body; at most 500 turns a call; only times
+    within the ledger's 40 days.
+  - It is kept in `bridge/client-ledger.jsonl` (the Rust hub's alone) and pruned like the cache ledger.
+  - `/api/cache-stats` gains `client`: the summary overall, per sub-provider and per model. It shows the person's own,
+    and the team's for an admin with `team=1`, like the rest of that view.
+
+### Tests
+- R690: the sub-providers of a host's local model, of a team OpenRouter entry and of a person's own key, `<sub>/<model>`
+  routing, an unknown sub-provider refused, the plain list unchanged.
+- R691: a client batch counts for the person signed in; it shows in their cache view with the savings per
+  sub-provider and never in someone else's own view; no content is kept; a bad body gets 400, a signed-out caller 401.
+
+## 5.83.2 — 2026-11-28
+
+PATCH: **the server's containers no longer rot in `/var/tmp`** (T-445). The hub kept its Podman store in
+`/var/tmp/gee-podman`. Debian's systemd-tmpfiles deletes files there that nobody has touched for 30 days, so the REA
+base image (built about four weeks earlier) and the other images there had lost their layers. They were still listed,
+so the hub reported REA as ready, but no copy could start.
+
+### Changed
+- **The store is `/var/lib/viberoller-podman`**, with runtime state in `/run/user/<uid>/vr-podman`. Both hubs'
+  `re.engineArgs` and `mcp.engineArgs` say so (server config, backups in `config-backups/`). The REA base image was
+  rebuilt there (`native/containers/re-base`, smoke test 28/0).
+- **The REA base image is published** on Forgejo's container registry,
+  `git.unityailab.com/unityailab/pgm-re-base:1.0.1` (private to the team), so Jcode PGM 1.6.0 can fetch it on
+  anyone's computer. nginx for git.unityailab.com has a `/v2/` block (8 GB bodies, streamed) for its layers.
+- `native/crates/pgm-sandbox-internal` mirrors pgm-libs 5.33.2 (`Cli::pull_as`, `Cli::image_starts`). Its README
+  names the new store and the `/var/tmp` trap. The suite's RE engines look in the new store first.
+- `native/containers/re-base/smoke.sh` is executable, so `build.sh --test` runs it.
+
+## 5.83.1 — 2026-11-25
+
+PATCH: **Builds are fast again, and still bounded** (Sponge: "30-40 minutes upwards of an hour is just... somewhat
+insane"). The build law in LAWS.md is rewritten: clean only on a new toolchain or a new MAJOR version, never on every
+build.
+
+### Changed
+- **`native/build.sh`, `native/build-products.sh` and the suite's native build** use the server's shared build
+  environment (`/srv/apps/sharedwork/_agents/build-env.sh`) when it is there: one compile cache for every project and
+  worktree (sccache, capped at 20 GB) and a kept target folder per checkout under `_agents/targets/`, swept after every
+  build by `_agents/build-sweep.sh` (unused 7 days, over 15 GB, a folder nobody built in for 14 days; emptied on a new
+  Rust toolchain or a new major version). `VR_CLEAN_BUILD=1`, and every machine without that environment, keep the old
+  temporary folder. Measured: the hub's release build 12–24 min before, 2½ min cold, about 1½ min after a one-file
+  change.
+- **Jcode PGM releases and the Desktop packages** have their own wrappers (`_agents/build-jcode-release.sh`,
+  `_agents/build-desktop.sh`); the Desktop packages bundle the release's `jcodepgm` when it is the submodule's commit
+  instead of compiling it twice more.
+- Output stays optimized: `codegen-units = 1` and LTO stay (4 units measured: 49 s faster, 12 % bigger, not taken).
+
+### Tests
+- R689: a kept build folder is emptied on a new major version, kept on the same one, and the sweep refuses any folder
+  outside the kept ones (the real script, on a scratch folder).
+
+## 5.83.0 — 2026-11-24
+
+MINOR: **MCP connectors are all of Jcode, faster and leaner** (T-419, T-420 hub side, T-417 hub side, T-418). From
+Sponge's two Gemini telemetry exports: about 200 ms per call even for tiny ones, a 14 KB write coming back as 19 KB, an
+"Allow" for every read, and dotnet not found on the computer. The Jcode PGM side is Jcode PGM 1.5.0.
+
+### Added
+- **Tools you can switch off, per connector** (T-420). Each connector's card on the MCP screen has a Tools list: every
+  tool its Jcode offered the last time an AI site listed them, all on until you switch one off. A tool switched off is
+  left out of the list the AI site gets, a call to it is refused without ever reaching Jcode, and the computer is told
+  which ones are off in every poll (`deny`), so Jcode refuses them too. R683.
+- **Where each call's time goes** (T-419 item 1). The card shows the last tool call and the typical one of the last 50:
+  Jcode's own time (a newer Jcode reports it), the way there and back, the wait for the computer and the hub's share,
+  with the bytes in and out. R684.
+- **Jcode's own prompts and resources** come through (its skills: `jcode-skill-…`, `jcode://skills/…`) when the
+  computer offers them, listed after the team's; they can never replace the team's rules. The AI site is told the folder
+  Jcode works in, so it uses relative paths and stops `cd`-ing into it on every call (item 10). R686.
+- **Jcode PGM updates itself through the VibeRoller sign-in** (T-417): `GET /api/releases/latest?product=` answers a
+  product's newest release in the releases API's shape, each file at this hub, for the signed-in person. R687.
+
+### Changed
+- **Big bodies go compressed** (item 6): a poll answer carrying a big write, a reply from the computer, and a big answer
+  to an AI site that takes gzip. A 20 KB write travels as a few hundred bytes. R685.
+- **No disk write per call** (item 3): calls are counted in memory and written down by the housekeeping.
+- **No account and team scan per call** (item 4): a checked OAuth token is believed for 30 s; any change to the
+  connectors (a revoke, a switch, a delete) forgets them all at once, and a revoke while a token is being checked is
+  never believed away (R676 still cuts it off on the next call).
+- **A server connector's container starts when an AI site connects** (item 8), not on its first tool call. R678 now
+  checks that.
+- The MCP screen's help says that a computer's connector answers in the folder `jcodepgm mcp run` is started in, and
+  that `jcodepgm mcp install` keeps it answering without a terminal (Jcode PGM 1.5.0).
+- **Work runs on the team's server may do what a person at the server could.** Sponge: "we should be able to do
+  virtually anything that we would be able to do, if we were running claude or jcode locally".
+  - The server's `allowedTools` is one `Bash` (any shell command) instead of a list of command patterns. That covers
+    building any project, Forgejo, deploying, and sites up and down. A run could not build Jcode PGM before.
+  - The hub units no longer set `NoNewPrivileges`, which kept every process a run starts from using `sudo`.
+  - The new `deploy/grant-work-root.sh` (root runs it once) writes the sudoers entry for the hub's account: full, or
+    `--scoped` to nginx, certbot, systemctl and packages. It then restarts both hubs at a quiet moment.
+  - A home PC's hub keeps the short list. README "What Claude may run" says how each works.
+
+### Removed
+- **The last GitHub leftovers in the hub** (T-418): the default allowed origin `https://unity-lab-ai.github.io` (the
+  GitHub Pages copy of the page, gone since 5.82.2) in `bridge/common.js`, `bridge/config.json`, the example server
+  config and the Rust hub; the README no longer tells anyone to log in to `gh` or set a GitHub variable. Also gone:
+  - the gist: `run.js` never calls `gh`; it only writes the tunnel's address to `tunnel.json` and prints it (the
+    Cloudflare tunnel, quick or named, stays). `gistId` and `GIST_FILE` are gone from `bridge/common.js` and
+    `bridge/config.json`.
+  - the page's hub lookup through GitHub: no `api.github.com`, `*.trycloudflare.com` or deploy-time hub host in its
+    security policy, and no gist lookup. The hub is always the page's own origin; a copy no hub serves says to open
+    VibeRoller from its hub's address. The "Clone and start" box shows a Forgejo address.
+  - the README and `deploy/README.md` sentences about the GitHub Pages copy, the gist and `MILLS_GIST_OWNER`.
+  R18, R95, R121, R139 and R169 check the new behaviour.
+
+Not in this version: one persistent connection for the computer's link (item 5). The timing above will say first
+whether the hops are worth it.
+
+## 5.82.6 — 2026-11-23
+
+PATCH: **the MCP screen no longer gets the sign-in box thrown over it**. Sponge, on live: making and deleting
+connectors showed "VibeRoller did not open: it took too long to open" over the MCP screen.
+- The page's "never a blank page" guard puts the sign-in box back when it thinks no screen is showing. Its list of
+  screens did not have the MCP screen, so on MCP the next stray error, or the 20-second start-up timer, brought it up.
+  The hub answered every MCP request in time; it was the page alone.
+- Signing out left the MCP screen and the Files screen showing under the sign-in box (both missing from its list).
+- The page's self-update now brings you back to the MCP screen too.
+- Check R682 works for any screen added later: it runs the guard's own code with each screen of the page showing,
+  and checks that signing out hides every one. It failed on the old page (guard: mcp; sign-out: mcp, library).
+- **The Downloads ask Forgejo again as you when the hub's own token cannot see a repo.** Before, the hub used either
+  its own token or yours, never both. A hub token that cannot reach one private repo (a new one, say) failed for
+  everyone, the same class as the "Forgejo answered 404" of 5.82.3. The catalogue is cached per hub token and person.
+- R680 is reworked. It used to take the hub's token out of `forgejo.json`, but the Forgejo board mirror rewrites that
+  file after every poll and put it back mid-check: a race in the test, red once in a full run. It now uses a fake
+  repo only the person's token may read. Nothing is edited, and it is the same every run.
+- **A server connector's container is not stopped under its own first call** (R678 caught it once in a full run).
+  - The housekeeping could see a just-started container as "known, never used" and stop it as idle. The call then
+    started a second one, and stopping "whatever the connector's container is now" could leave one running with
+    nobody tracking it.
+  - Now a container is marked used before it is recorded, the housekeeping stops exactly the container it looked
+    at, and a connector with a call running is never idle (a long tool call is not cut off after 30 minutes).
+  - The connector checks ran three times in a row on the new code: 7 / 7 each.
+
+## 5.82.5 — 2026-11-23
+
+PATCH: **a product download is a normal browser download**. Sponge: "the downloads dont appear in the browser's
+download bar, with download progress, it just waits, does nothing, then supplies the FULL file", and "its trying to
+download a text file for the binary".
+- The page used to fetch the file itself, because downloads need the sign-in and a browser download cannot send it.
+  So the browser saw nothing until the end. 5.82.4 also saved it with no type, so a file with no extension
+  (`jcodepgm-linux-x86_64`) was offered as text.
+- Now the page asks for a **one-time download link** (`POST /api/releases/ticket`). The browser opens it itself
+  (`GET /api/releases/file?ticket=…`, no sign-in header) and downloads it like any file, in its own download bar with
+  its own progress, saved as the binary it is.
+  - A link works once, for 60 seconds, for one file the person's catalogue lists, as that person.
+  - A used or made-up link is 404.
+- An older hub without the route: the page falls back to fetching the file itself, now saved with its type
+  (`application/octet-stream`).
+- Checks:
+  - R681: the link, the bytes, the attachment and its type, once only, signed-out and unlisted refused;
+  - R274 runs the page's download code both ways: the link is opened by the browser and nothing is fetched by the
+    page; the older-hub path keeps its progress and saves a binary.
+
+## 5.82.4 — 2026-11-23
+
+PATCH: **a download in the Download panel shows how far it is** (Sponge: it "didnt 'download' until it was fully
+downloaded all at once (few minutes), so I thought it wasent working when it actually was").
+- A product file comes through the hub, which holds the Forgejo token, so the browser's own download bar only
+  appears once the page has the whole file.
+- The panel now says "Downloading <file>: 34 % (61.2 MB of 177.1 MB)… your browser saves it when it is complete"
+  while it reads.
+- Check: R274 runs the page's download code on a streamed 3 MB answer: three progress steps up to 100 %, then the
+  whole file saved.
+
+## 5.82.3 — 2026-11-23
+
+PATCH: **Jcode PGM and Jcode PGM Desktop in the Downloads again**. Before this they said "Unavailable right now:
+Forgejo answered 404".
+- The release repos (UnityAILab/Jcode-PGM-releases, …-Desktop-releases and the PGM products) are private.
+- Neither live nor dev has a release token of its own, so the hub asked Forgejo anonymously and Forgejo answered 404.
+- Now, when the hub has no token of its own (`VR_FORGEJO_TOKEN`, `forgejo.json` `releaseToken` / `token`), the
+  catalogue and the downloads use the signed-in person's token from Settings → My Forgejo. Each person sees what
+  their own Forgejo account may see.
+- The catalogue is cached per token.
+- Someone with no Forgejo connected is told to connect it; someone whose account cannot see a repo is told to ask
+  for access.
+- The token stays in the hub.
+- Check: R680, run with the hub's token taken away. It failed on the old code (anonymous download: 502).
+- The R270–R274 block of the suite is now `releasesChecks()` (`--only-r270`).
+
+## 5.82.2 — 2026-11-23
+
+PATCH: **Forgejo only, no GitHub** (Sponge: "We shouldent be using github at all... we should be doing this on
+forgejo").
+- `worktree.js live` no longer asks GitHub (`gh run list` on Unity-Lab-AI/Mills) for a Pages deploy. It says the lab
+  server's auto-deploy ships main from Forgejo.
+- `.github/workflows/pages.yml` (the old GitHub Pages copy) is gone, and so is `!/.github/` from the `.gitignore`
+  whitelist. The server deploy stays `.forgejo/workflows/deploy.yml` and `deploy/autodeploy.sh`.
+- README: the address is portal.unityailab.com, and every push goes to Forgejo only.
+- Checks:
+  - R139 now expects no `.github` folder and a go-live that never runs `gh`;
+  - R121 no longer reads pages.yml.
+- **Fixed (T-413): a linked machine's process list on a busy computer.** `proc_list` kept an arbitrary 1000 entries
+  of /proc, so with two suites running (more than 1000 processes) R334 / R335 / R339 failed now and then.
+  - Now it always keeps what a tool started, then the newest others, and says `total` / `truncated`
+    (pgm-net-internal, pgm-libs 5.33.1, Jcode PGM 1.4.1).
+  - The check `a_long_process_list_keeps_own_children_and_the_newest_and_says_it_was_cut` failed on the old code.
+
+## 5.82.1 — 2026-11-23
+
+PATCH: **the menu's AI section is laid out like Productivity**, more compact (Sponge: "re-organize the AI section like the
+productivy section (more compact)").
+- The AI tiles (Agents, Unity, Rules, MCP) sit two to a row (`#menu .menuSec[data-menusec="ai"]`, web/polish.css).
+- Rules and MCP have shorter descriptions, the length of the Productivity tiles'.
+- Check: R641 now also expects AI two to a row.
+
+## 5.82.0 — 2026-11-22
+
+MINOR: **MCP connectors** (T-412). Everyone can have their own MCP server for any AI site that takes a custom
+connector (Claude, ChatGPT, Gemini, Grok …), from a new **MCP** tile in the main menu. Sponge: "the server would handle
+everything on its own and give you the information you need, you just would give it a name". The plan is the team note
+plans/mcp-connectors.md; Jcode's side is Jcode PGM 1.4.0, the container side pgm-libs 5.33.0.
+
+### Added
+- **Two kinds of connector:**
+  - **On the server**: Jcode PGM's tools (`jcodepgm mcp serve`) in a container of its own (pgm-sandbox-internal, name
+    `pgm-mcp-<copy>`).
+    - 2 CPUs / 4 GB, and no network unless its owner switches it on.
+    - Its workspace (`Mcp/<id>/work`, at /work/ws) is kept between calls.
+    - It stops after 30 idle minutes and the next call starts it again.
+    - The hub runs its own 0755 copy of `jcodepgm` (config `mcp.jcodepgm`), so the original's mode does not matter and
+      swapping it never touches a running container.
+  - **This computer**: Jcode PGM on the person's own computer, with no container and no port forwarded.
+    - `jcodepgm mcp link --hub … --code …` once, then `jcodepgm mcp run`.
+    - It long-polls `/mcp-link/poll` and answers on `/mcp-link/reply`.
+    - Jcode's own safety (its destructive-command gate, the person's hooks) decides there, unchanged.
+- **The MCP endpoint**: Streamable HTTP at `/mcp/<id>`, plain JSON answers.
+  - The hub answers `initialize` (version negotiation, a session id), `ping` and the prompts itself. The prompts are
+    `about`, `team-rules`, and `my-rules` when the caller is known.
+  - It passes `tools/list` and `tools/call` on to the connector's Jcode.
+  - Notifications get 202, batches are answered per request, GET is 405.
+- **Two ways in**, each switchable, both at once:
+  - the **secret URL** `/mcp/<id>/<secret>` (48 hex). A wrong secret or an unknown connector is 404.
+  - **OAuth 2.1**:
+    - protected-resource metadata (RFC 9728) named in the 401's `WWW-Authenticate`;
+    - authorization-server metadata (RFC 8414);
+    - dynamic client registration (RFC 7591). Only https, or http://localhost, or an app's own scheme;
+    - `/mcp-oauth/authorize` sends the person to the page (`/#mcp-authorize=<id>`) to approve;
+    - PKCE S256 only, a code works once;
+    - an access token lasts 1 h, a refresh token 30 days and is used once. Tokens are bound to their connector.
+- **Its own host name**: `<id>-mcp.<domain>` (config `mcp.hostDomain`) answers the same, once the wildcard DNS and
+  its certificate are there (root steps, Sponge's).
+- **Who**:
+  - Everyone makes personal connectors, 5 each.
+  - A team (a chat server) has its admins' connectors, 20 at most. Anyone else in it asks, and an admin approves or
+    refuses. Everyone in the team may sign in to them with OAuth; only the admins change or delete them.
+  - Team connectors run on the server.
+- **Secrets are shown once** (made, approved, regenerated) and the store (`Mcp/connectors.json`, 0600, the Rust
+  hub's own file) keeps only their hashes.
+  - "New secret URL" stops the old one at once.
+  - "Link again" unlinks the computer.
+  - "Sign out every AI site" throws the OAuth tokens out.
+  - Deleting a connector removes its container, its workspace, its grants and its link.
+- **web/mcp.js** (the MCP screen and the OAuth approve dialog).
+  - The menu tile, the screen, `sw.js` caching it.
+
+### Changed
+- `pgm-sandbox-internal` (pgm-libs 5.33.0):
+  - `Manager::start_with` with `Extra { mounts, env }`, checked by `Mount::check` / `env_ok`;
+  - `RunSpec.mounts` / `.env`;
+  - `Manager::mcp_request` (any method, result unchanged);
+  - `Manager::purge_dir`.
+- The front's page-origin check leaves the MCP routes alone. They carry their own secrets, never a cookie.
+
+### Checks
+- R673 making connectors, secrets once, limits;
+- R674 the secret URL as MCP;
+- R675 a computer's link and its long poll;
+- R676 OAuth 2.1 from the 401 to the refresh;
+- R677 team requests and approvals;
+- R678 a server connector's container: workspace kept across an idle stop, network switch, delete;
+- R679 the own host name.
+- Unit checks:
+  - `a_resource_address_names_its_connector_and_nothing_else`;
+  - `only_safe_redirects_are_registered`;
+  - `pkce_s256_is_unpadded_base64url_of_sha256`.
+- pgm-sandbox-internal:
+  - `more_mounts_and_env_go_in_as_asked_and_the_exchange_folders_stay_theirs`;
+  - `a_program_starts_its_own_copies_with_a_workspace_and_relays_mcp_as_it_is`;
+  - `mcp_request_passes_any_method_and_gives_the_result_unchanged`.
+
+## 5.81.1 — 2026-11-22
+
+PATCH: **the cache proxy on dev for OpenRouter, and keep-warm for short pauses only** (Sponge: "finish it out and
+enable it on dev for openrouter, the keep warm also isnt forever, … only for shorter periods of like 15 minutes").
+
+### Added
+- **`deploy/setup-cache-proxy.sh` + `deploy/viberoller-dev-cache-proxy.service`**: Jcode PGM's
+  `jcodepgm proxy serve` as a user service on 127.0.0.1:7789, next to the dev hub (Headroom keeps 7787).
+  - The dev hub's `openrouter.baseUrl` points at it, so every OpenRouter call of the dev hub goes through it: the
+    hub's own calls, a Work run's /or-relay, and the dev Jcode PGM Server's (it takes the address from the hub's
+    route).
+  - The proxy passes calls on byte for byte, keeps its cache ledger (`dev/cache-proxy/ledger.jsonl`, status at
+    `/__proxy/status`), and keeps a returning session warm.
+  - `setup-cache-proxy.sh off` takes it out again.
+
+### Changed
+- **Keep-warm keeps a pause warm 15 minutes at most** (`keepwarm::Policy.max_warm_ms`, `cachestats::Opts.max_warm_ms`,
+  `cachestats::warm_pings`; pgm-libs 5.32.1). That is two pings on a 5-minute cache; after that the cache goes, and
+  the next request writes it again. The 12-ping ceiling stays as an outer limit.
+  - `/api/cache-stats`'s keep-warm figures use the same limit.
+  - On live's journals (2 440 requests) the cap keeps the saving at about 21 % net with 124 pings.
+
+### Checks
+- `a_pause_is_kept_warm_fifteen_minutes_at_most`;
+- `pings_past_the_ceiling_are_wasted_and_the_rule_does_not_send_them`, which now expects 2 pings, not 12;
+- `warm_pings`.
+
+## 5.81.0 — 2026-11-22
+
+MINOR: **the cache plan's remaining phases** (T-399: T-400, T-402, T-403, T-405, T-406, T-408, T-409; Sponge: "we need
+to finish the todo and in progress"). Most of the building is in Jcode PGM 1.2.0 and pgm-libs 5.32.0. What changes on
+the hub follows. MINOR because a Jcode PGM run's prompt now carries a cache-epoch line, and the hub writes two new data
+files.
+
+### Added
+- **The cache ledger fills in from the Work journals** (T-400).
+  - On its first start the hub reads every account's journals once, in the background: the last 40 days of Work
+    requests, each message once, the session's harness as its engine.
+  - They go in before the ledger's own first line, so nothing is counted twice. A marker file
+    (`cache-ledger.backfilled`) makes it run only once.
+  - The view therefore has weeks of history from the first day. The same numbers come from
+    `cargo run -p pgm-ai-internal --example cache_baseline -- <bridge dir>`.
+- **The window ledger** (`window-ledger.jsonl`, Rust hub only, gitignored), for open question 2: do cached reads count
+  less against the subscription windows?
+  - Every change of a Claude account's 5-hour utilization is recorded, from the relay's headers and from the stream's
+    rate-limit events.
+  - Every ledger row now says whose account it counts against (`source`).
+  - `/api/cache-stats?team=1` gives `windowWeights`: how much a cached read, a write and output move the window
+    against a paid token. It comes from a least-squares fit of each rise on the tokens in between, and stays null
+    until 20 intervals carry tokens.
+- **Catalogue prices in the cost math.** `/api/cache-stats` prices a model's cache from OpenRouter's catalogue (its
+  read and write against its own input price) where the catalogue has the model; the family table covers the rest.
+- **The team laws are a cached block of their own for Jcode PGM** (T-408).
+  - A Jcode PGM run's prompt (a Work run, a Jcode PGM Server session, an AI host's jcode) ends the laws with a
+    cache-epoch line.
+  - On OpenRouter, `wire::mark_system` cuts the system prompt there into blocks, each with its own breakpoint, so
+    teammates on one model read the laws from the cache. The line itself never reaches a model.
+  - Claude Code's prompt is never given the line: its own layout and markers stay as they are.
+- **The Jcode PGM Server's charges carry the cache split** (`cacheRead`, `cacheWrite`; optional, add-only), so team
+  traffic lands in the ledger with what the cache gave.
+
+### Measured (the baseline, from live's journals: 2 999 requests over 14 days)
+- 93.4 % read from the cache; the cache leaves 17.6 % of the uncached cost to pay.
+- 113 pauses outlived the 5-minute cache, and their rewrites cost 29 % of the whole bill.
+- Keep-warm under the plan's rule would have saved about 21 % net, with 157 pings.
+- 2 of 64 messages came again word for word: "Continue" and "keep working", both state-dependent. So replay (T-409)
+  is not built, by its own rule.
+- The full tables are in plans/pgm-cache-proxy.md § 7.
+
+### Checks
+- `the_cache_ledger_fills_in_once_from_the_work_journals`;
+- `window_readings_are_kept_when_they_change`;
+- `a_models_cache_multipliers_come_from_its_catalogue_prices`;
+- `a_jcode_prompt_makes_the_team_laws_a_cached_block_shared_by_teammates`;
+- pgm-context-internal: the `keepwarm`, `epoch`, `window_weights`, epoch-block and skeleton checks.
+
+## 5.80.0 — 2026-11-22
+
+MINOR: **the prompt cache over time** (T-400, phase 0 of the cache plan T-399, team note plans/pgm-cache-proxy.md). It
+measures, so that every later phase can be checked against real numbers. MINOR because it is a new data file, a new API
+and a new section on AI Admin.
+
+### Added
+- **The cache ledger** (`bridge/cache-ledger.jsonl`, the Rust hub's alone, kept 40 days, gitignored).
+  - One line per answered request: when, whose, which session, which engine, which model, and the usage (paid, read
+    from the cache, written to it, output).
+  - It is fed from every Work run's requests, Claude Code and Jcode PGM alike (`work-claude`, `work-jcode`). A message
+    Claude Code repeats on its content blocks is counted once.
+  - It is also fed from every answer outside Work (the hub's own OpenRouter / OpenAI / Anthropic calls, the `/v1`
+    gateway, the agents, Unity, the Jcode PGM Server's charges), under their provider kind.
+- **`GET /api/cache-stats?by=engine|model|session|day|person&days=1–40&team=1`**
+  - A person sees their own requests; with `team=1` an admin sees the whole team, and anyone else still sees only their
+    own.
+  - It returns, per group and in total:
+    - the hit ratio = read / (paid + read + write), the write share and the output share;
+    - the cost per request, in input-token equivalents, with the same requests' cost with no cache next to it;
+    - the pauses between a session's requests (< 1 min … > 1 h) and the expiries (pauses longer than the cache's
+      5 minutes);
+    - keep-warm played on the same timeline, two ways: always (one ping per 5 min, at most 12 per pause), and the
+      plan's rule (ping only while the person's own pauses make a request within 5 more minutes likely enough to pay).
+- **AI Admin → Yours → Prompt cache**: that view as a table.
+  - Group it by engine, model, session, day or person, over the last day, 7 days or 30 days.
+  - An admin can switch to the whole team.
+  - An older hub without the API hides the section.
+- **`pgm-context-internal::cachestats`** (also pgm-libs 5.31.2 and Jcode PGM 1.1.3, library law): the numbers above as
+  library code. Jcode PGM's `/context cache` shows the same view over its own ledger.
+
+### Fixed
+- **OpenRouter's cache writes count as writes** (`ledger::parse_usage`). Until now they were counted as paid input, so
+  the write share read 0 on every OpenRouter session. Checked by `openrouters_cache_writes_are_writes_not_paid_input`,
+  which failed first.
+
+### Measured (open question 1 of the plan)
+- With memory off, as in Work, Claude Code's tools and its own system prompt are byte-identical for every person and
+  folder. The folder and environment travel in the first user message.
+- Its cache markers sit after block #1 (the tools and the base text, about 12k tokens: shared by the whole team) and
+  after block #2. Block #2 ends with our appended prompt and so holds the person.
+- Teammates on the Claude path share everything up to block #1. On the paths we shape ourselves (jcode, OpenRouter), the
+  team laws are shared once they get a marker of their own: phase 7 (T-408).
+
+### Checks
+- R672: a Work run's request reaches `/api/cache-stats` for its person, an admin sees the team by person, and someone
+  who is not an admin never sees the team.
+- `the_cache_ledger_counts_each_request_once_and_shows_each_person_their_own`: repeats, empty requests and the 40-day
+  pruning.
+- 8 `cachestats` checks.
+
+## 5.79.2 — 2026-11-22
+
+PATCH: **the hub's copies of two libraries are the same as pgm-libs and Jcode PGM again** (T-411, library law; found
+while working on T-401).
+
+### Fixed
+- **`pgm-context-internal::replay`** gains replay serving (`ServedAnswer`, `REPLAYED_MARKER`, `serve_answer`). It was
+  written in Jcode PGM first and pushed back to pgm-libs, but never reached `native/crates`.
+- **`pgm-orchestrator-internal`** gains `AttemptOrigin` (who drove an attempt: the model or the host) and the
+  provenance of local models' context windows, from the same push-back.
+- Both are add-only: no hub code changes behaviour, and old orchestrator state files read as before (`origin`
+  defaults to Model).
+- `diff -r` now shows no difference for either crate across the hub, pgm-libs 5.31.1 and Jcode PGM's `pgm/libs`.
+
+## 5.79.1 — 2026-11-22
+
+PATCH: **we stop breaking our own prompt cache** (T-401, phase 1 of the cache plan T-399, team note
+plans/pgm-cache-proxy.md; Sponge: "Yes, fix them next (on dev first)").
+
+### Fixed
+- **A session stays on the provider that holds its cache** (`openrouter::shape`). When jcode pins the provider it saw
+  answer (`provider.order` = [it]), the hub used to replace that order with the key's own list, so the next turn could
+  land on a cold provider. Now the pinned provider stays first, but only among the providers the key allows: a pin
+  outside the key's list is ignored. A key that allows any provider puts the pin first and may still fall back.
+- **"Cheapest that works" no longer moves a live session** (`openrouter_cheap`). A new pick that reorders the green
+  endpoints keeps the endpoint a running session already uses.
+- **The team laws lead the Work system prompt** (`work::render_prompt`). They are the same for everyone, so teammates on
+  one model now share that cached prefix. The person's own lines and the worktree follow, then the person's own rules.
+
+### Added
+- **`pgm-context-internal::wire`** (also in pgm-libs 5.31.1 and in Jcode PGM's mirror, library law): the OpenAI-chat
+  wire's cache helpers.
+  - A system-prompt breakpoint, placed by `assembly::plan` (only for a model that takes markers and a block big enough
+    to be cached; never a fifth marker).
+  - A conversation's sticky `session_id`, from the model and the first message without its markers.
+  - The pin rule above (`pinned` / `keep_pin`). The Jcode PGM Server used to drop a session's pin as well; since Jcode
+    PGM 1.1.2 it keeps it the same way.
+- **`openrouter::shape()` uses it for every chat request**, whoever built it (an older Jcode PGM, the hub's own asks).
+  It adds the system breakpoint and the `session_id` where the caller sent none, and keeps a caller's own.
+
+### Checks
+- New unit checks:
+  - `a_sessions_pinned_provider_stays_first_within_what_the_key_allows`, which also shows that `session_id` and the
+    cache markers pass through `shape()` untouched, and that an older client's request gets both (the same key on the
+    next turn, no marker for a model that caches by itself);
+  - 4 `wire` checks in pgm-context-internal;
+  - `a_live_session_keeps_its_green_endpoint_when_a_new_choice_reorders_them`;
+  - `two_teammates_prompts_share_the_team_laws_prefix`.
+- R181 also checks that a real Work run's system prompt starts with the laws and has the person after them (`syslead`).
+- Jcode PGM 1.1.2 does its half: a cache breakpoint at the end of the system prompt, and a stable `session_id` per
+  conversation.
+
+## 5.79.0 — 2026-11-22
+
+MINOR: **the rules are always read, and knowledge comes from a lookup** (T-398, Sponge: "make sure the rules are always going
+to be read, since we are turning memory off. same with knowlege, with proper RAG lookup"; "advanced algorithm paired with
+keywords, no LLM"; "this might also expand the PGM / Viberoller vaults").
+
+### Added
+- **pgm-rag-internal**, a new library (pure Rust, no model, no network, deterministic):
+  - Obsidian-style notes are read with their front-matter (title, aliases, tags, type, project, links), headings,
+    `[[wiki links]]` and #tags.
+  - Words are stemmed (Porter) and filler words dropped.
+  - BM25F scores each field with its own weight; typos are matched by trigrams and by edit distance.
+  - Latent semantic analysis (a truncated randomized SVD of the TF-IDF matrix) finds notes that say the same thing in
+    other words.
+  - Scores are fused with a prior per note type (generated changelogs and tasks count less) and with title hits.
+  - A hit lifts the notes it links to (one hop). The project being worked in is favoured, a relevance floor drops noise
+    (an unrelated question gets nothing), MMR keeps near-duplicates out, and snippets fit a size budget.
+  - On the PsyGraphMedia-Vault (829 notes) the index builds in about 0.3 s and a lookup takes a few ms.
+- **The knowledge lookup in the hub** (`modules/knowledge.rs`). One index over three sources:
+  - the Rules store (knowledge, and the rules);
+  - the team notes;
+  - the PsyGraphMedia-Vault, from config `vaultDir`, by default `<projectsRoot>/PsyGraphMedia-Vault/_repo`.
+  The vault's templates, tools and generated copies are skipped. The index is rebuilt in the background when a note
+  changes, and at once when the Rules store does. A personal entry is only ever found by its owner.
+  - **Every Work turn** gets the best matches of its message ("[Knowledge looked up for this message …]"), on every
+    engine (Claude here and on AI hosts, Jcode PGM, the Jcode PGM Server). It travels with the turn, so the cached
+    system prompt stays the same.
+  - **Tools:** `knowledge_search` and `knowledge_read` (team MCP and the native host's list). Routes:
+    `GET /api/knowledge/search` and `/api/knowledge/read`.
+  - **Rules page:** a **Look up** view shows what an AI is handed for a question, and opens any document.
+- **Rules are always read; knowledge is an index.** Every run's prompt carries all its rules whole: the team laws,
+  the project's rules and the person's own. Knowledge is listed by id and title; its text comes with the messages it
+  matters for, or through `knowledge_read`.
+
+### Changed
+- The Rules store's prompt and `/api/rules/prompt` list knowledge as an index instead of its text, so the prompt
+  stays small as knowledge grows. Export team laws writes the team rules only.
+- With it: Jcode PGM 1.1.1 (knowledge_search / knowledge_read through the hub), and the PsyGraphMedia-Vault's generator
+  writing Rules/ and Knowledge/ from the store (team and project entries only).
+
+### Checks
+- R669: every kind of session (main, planner, no project) is given the team laws and the person's own rules, with
+  Claude's private memory off.
+- R670: a question gets the piece of knowledge it matters for; an unrelated message gets nothing; the prompt holds the
+  index line, not the text.
+- R671: the vault and the notes are searched: a typo, the link lift, templates skipped, a team note found,
+  knowledge_read, personal entries kept private, the tools in a run.
+- R180: Jcode's overlay carries the laws.
+- Unit tests in pgm-rag-internal (stemming, parsing, LSA, Jacobi, keywords, typos, the floor, title hits, graph lift,
+  project, MMR, meaning).
+- Unit test in pgm-ai-internal: every kind of session's prompt carries the store's rules whole, or LAWS.md without them.
+
+## 5.78.1 — 2026-11-21
+
+PATCH: **the team's rules reach Jcode PGM outside Work too** (T-397, with Jcode PGM 1.1.0).
+
+### Added
+- `GET /api/rules/prompt?project=` answers what a Work run of the person in that project is told (team laws and
+  knowledge, the project's rules, the person's own). Jcode PGM signed in with `hub login` reads it with its device
+  token and puts it into its prompt, with its own `rules_list` / `rules_read` / `rules_propose` tools.
+- `POST /api/rules/propose` takes `agent` (e.g. "Jcode PGM"): the proposal is then an AI's, by "<name> · <agent>", and can
+  only ever wait for a person. R668 checks both.
+
+## 5.78.0 — 2026-11-21
+
+MINOR: **Rules: what every AI of the team follows and knows, as VibeRoller data the team sees and manages** (T-396, Sponge:
+"if we are creating, modifying, removing, or simply looking at those rules or laws, we need the ability to look at those
+laws, and manage those laws, as well as the ability to talk to you and manage those … not just claude").
+
+### Added
+- **The Rules page** (menu, AI): rules and knowledge (facts, how-tos), each for the team, one project or one person
+  (personal ones are seen by their owner only). Filters, search, the text in markdown, its history (every earlier version
+  with who, when and why; "Bring back" restores one), removal (kept with its history), Export team laws (markdown, the
+  copy kept as LAWS.md). Stored in `VibeRoller/Rules/rules.json` (pgm-collab-internal `rules`, one record per rule), the
+  routes `/api/rules/*`, every change in the security log.
+- **Who changes what**: the editors (config `rulesEditors`, by default sponge, mills and gee, and every admin) change
+  team and project rules directly; everyone keeps their own personal rules; anyone else proposes. A change made on a
+  stale copy is refused (409).
+- **Proposals**: anyone, or their AI, proposes adding, changing or removing a rule. An AI never changes a rule itself:
+  its `rules_propose` puts an approve card in that Work session (`bridge_rule`), where the person may switch its kind and
+  scope (team / project / personal) before approving; someone who is no editor agreeing to a team rule endorses it and
+  an editor still decides; switched to personal it is the proposer's own and their approval applies it. The session is
+  told when it is decided (`bridge_rule_decided`); open proposals are on the Rules page too.
+- **Every engine gets the same rules**: a Work run's system prompt carries the team laws and knowledge from the store
+  (with each one's id), then that project's rules and the person's own, for Claude Code runs (here and on AI hosts),
+  Jcode PGM runs and Work through the Jcode PGM Server (OpenRouter). Its tools: `rules_list`, `rules_read`,
+  `rules_propose` (team MCP and the native host's list alike); the tools segment tells the AI to propose instead of
+  keeping rules privately.
+- **Claude Code's private auto-memory is off in Work runs** (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, also sent to AI hosts in
+  the run's environment, so a host that has not updated has it off too). Admins bring old memory notes in as proposals
+  to review (Import Claude's memory…; feedback notes become personal rules, project notes project knowledge, each once).
+- **Live and dev share the rules** over the data bridge (kind `rules`, per record, the newer revision wins, the loser kept
+  aside). The deploy snapshot, the data pack, the dev setup and the trial copy carry `Rules/`.
+
+### Compatibility
+- A hub imports its LAWS.md once (one rule per `## ` law, the same ids on every hub, so live and dev get one set);
+  LAWS.md stays in the repo as the record and as what the JavaScript fallback hub gives its runs (it has no rules tools
+  and says so). Without any team rules in the store a run keeps its LAWS.md. New data only (`Rules/`), nothing changed.
+- R660 to R666 (the laws imported and in every run, auto-memory off, editors and history, personal rules, an AI's
+  proposal with the pop-up and the scope switch, the memory import, the tools and the page) and R667 (the rules travel
+  between two paired hubs) check it; unit tests in pgm-collab-internal.
+
+## 5.77.0 — 2026-11-21
+
+MINOR: **the board puts the most important and the oldest tasks first** (T-391, Sponge: "filtering first by priority
+(high to low), then … by task number (low to high)").
+
+### Changed
+- Every column orders its tasks by priority, P1 (highest) to P5 (lowest), then the tasks with no priority ("–"), and within
+  one priority by task number, lowest first (T-3, T-4, T-40). The day, calendar and My tasks lists use the same order;
+  they put P5 first before (the board's priorities have meant P1 = most urgent all along, as the planner sets them).
+- Deliberately changed: dragging a task to a place inside its own column no longer reorders it (the order is the
+  priority and the number); a drag moves a task to another column as before. The stored `order` is left as it is
+  (add-only data), so an older page still shows its own order.
+
+### Added
+- The priorities have names, on hover of a task's badge and on the editor's buttons: P1 highest, P2 high, P3 medium,
+  P4 low, P5 lowest, "–" no priority. R659 checks the order and the words as the page computes them.
+
+## 5.76.0 — 2026-11-21
+
+MINOR: **VR auto-cheap, the hub's own provider choice for any OpenRouter model** (T-390, Sponge: "keep costs down as low
+as possible … while only ever using the 'no training, no prompt retention' endpoints that are 'green'").
+
+### Added
+- A model on a key can be **VR auto-cheap** instead of ticked providers (AI Admin's provider picker: "VR auto-cheap (green
+  only)"; saved as the entry's `route: "vr-auto-cheap"`, add-only). Its requests go to the model's **green** providers only
+  (OpenRouter's zero-data-retention tier: never a "safety retention" or "may train" one), the cheapest first, the next green
+  ones behind it. The price is OpenRouter's listed one, which already has a deal taken off, so the biggest deal wins whenever
+  it makes the price lowest; input counts three times output (a coding agent reads far more than it writes). Within 5 % of
+  the cheapest, the fastest (tokens per second) goes first.
+- The choice is worked out from OpenRouter's API on a model's first use and again on its first use after 15 minutes (asked
+  again, not the hour-old cached answer); one refresh at a time, the others keep the last choice, and a failed refresh keeps
+  it too. The request also carries OpenRouter's own `zdr: true` and `data_collection: "deny"`, and `allow_fallbacks: false`.
+- With no green provider (or OpenRouter unreadable on a model's first use) nothing is sent: the caller gets 503 with the
+  reason. It holds on every way in: the hub's own sends, /v1, Work through Jcode PGM on the server, and the routes the Jcode
+  PGM Server gets (`/__pgm/route`, so jcode and Jcode PGM Desktop through the server too). Claude sessions never use OpenRouter.
+- `GET /api/openrouter/catalog/cheap?model=`: the current choice, the green providers in order with their blended price, deal
+  and speed, its age and the rule; the key's model list shows "Show its choice now".
+- R658 checks it through the gateway against the fake OpenRouter (the cheapest provider there may train and is never used).
+
 ## 5.75.4 — 2026-11-19
 
 PATCH: **the regression suite never touches the machine's real Ollama and leaves nothing running.**

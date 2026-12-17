@@ -1,0 +1,27 @@
+# The cache proxy (Jcode PGM `jcodepgm proxy serve`, VibeRoller T-402 / T-403, live since T-460, plans/pgm-cache-proxy.md)
+# for a hub (dev or live): that hub's OpenRouter calls (its own, /v1, a Work run's /or-relay, its Jcode PGM Server's) go
+# through it on their way to OpenRouter. It passes them on byte for byte, keeps a cache ledger, and keeps a returning
+# session's prompt cache warm for short pauses (15 minutes at most, by the plan's rule, within a daily budget). Only this
+# machine reaches it (127.0.0.1). Since 5.98.0 the cache hit accounting is the jcode / OpenRouter side only: Claude Code
+# (the Claude subscription) writes no cache rows and is never kept warm. The daily ping budget is 100 (was 500): the hub's
+# keep-warm is a short-pause saving, never a background loop across the team. deploy/setup-cache-proxy.sh [dev|live]
+# installs it as viberoller-dev-cache-proxy / viberoller-cache-proxy with the paths filled in (__BASE__ = the hub's base
+# folder, __PORT__ = its port, __WHO__ = whose ledger, __NAME__ = DEV or LIVE).
+#   systemctl --user status viberoller[-dev]-cache-proxy      curl http://127.0.0.1:__PORT__/__proxy/status
+[Unit]
+Description=Cache proxy (OpenRouter keep-warm and cache ledger) for the VibeRoller __NAME__ hub
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__BASE__/cache-proxy
+ExecStart=__BASE__/tools/jcodepgm/jcodepgm proxy serve --listen 127.0.0.1:__PORT__ --openai https://openrouter.ai/api --ledger __BASE__/cache-proxy/ledger.jsonl --person __WHO__ --keep-warm on --keep-warm-minutes 15 --daily-pings 100
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=append:__BASE__/cache-proxy/proxy.log
+StandardError=append:__BASE__/cache-proxy/proxy.log
+
+[Install]
+WantedBy=default.target

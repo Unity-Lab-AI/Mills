@@ -345,6 +345,18 @@ pub fn context_in(raw: &Value, model: &str) -> Option<u64> {
 pub async fn context_of(hub: &dyn AiHub, model: &str) -> Option<u64> { context_in(&models_raw(hub).await.ok()?, model) }
 /// The same from the cache only (for code that cannot wait); None when the catalogue was not asked for in the last day.
 pub fn cached_context_of(model: &str) -> Option<u64> { context_in(&cached("models", MODELS_TTL)?, model) }
+/// A model's cache multipliers from its prices in a model list (T-400): write and read against its own input price, and
+/// output; None without an input price or a cache-read price (the family table of `cachestats::Rates` stands in).
+pub fn rates_in(raw: &Value, model: &str) -> Option<pgm_context_internal::cachestats::Rates> {
+    let find = |id: &str| raw["data"].as_array()?.iter().find(|m| s(m, "id") == id).cloned();
+    let m = find(model).or_else(|| find(model.split(':').next().unwrap_or_default()))?;
+    let p: ModelPricing = serde_json::from_value(m["pricing"].clone()).ok()?;
+    let input = p.in_per_m().filter(|x| *x > 0.0)?;
+    let read = p.cache_read_per_m()?;
+    Some(pgm_context_internal::cachestats::Rates { write: p.cache_write_per_m().unwrap_or(input) / input, read: read / input, output: p.out_per_m().unwrap_or(input) / input })
+}
+/// The same from the cached catalogue only (for `/api/cache-stats`, which never waits on OpenRouter).
+pub fn cached_rates_of(model: &str) -> Option<pgm_context_internal::cachestats::Rates> { rates_in(&cached("models", MODELS_TTL)?, model) }
 /// The model list, searched and filtered, with the deals index's state: `deals` = { ready, building, at (ms), models (how
 /// many have a deal) }. Asking with `deals` starts the index when it is missing or old; the list says so until it is built.
 pub async fn models(hub: &Arc<dyn AiHub>, q: &str, f: ModelFilter) -> Result<Value, String> {
@@ -358,17 +370,27 @@ pub async fn models(hub: &Arc<dyn AiHub>, q: &str, f: ModelFilter) -> Result<Val
     Ok(v)
 }
 pub async fn zdr(hub: &dyn AiHub) -> Value {
-    if let Some(v) = cached("zdr", ENDPOINTS_TTL) { return v; }
-    match get(hub, "/endpoints/zdr").await { Ok(v) => { let d = v["data"].clone(); keep("zdr", &d); d } Err(_) => Value::Null } // without it every endpoint shows as "retains, may train"
+    zdr_within(hub, ENDPOINTS_TTL).await.unwrap_or(Value::Null) // without it every endpoint shows as "retains, may train"
+}
+/// The ZDR list (`GET /endpoints/zdr`), asked again when the cached one is older than `max_age`; Err = it cannot be had.
+pub async fn zdr_within(hub: &dyn AiHub, max_age: Duration) -> Result<Value, String> {
+    if let Some(v) = cached("zdr", max_age) { return Ok(v); }
+    let d = get(hub, "/endpoints/zdr").await?["data"].clone();
+    if !d.is_array() { return Err("OpenRouter's zero-retention list came in an unknown shape.".into()); }
+    keep("zdr", &d);
+    Ok(d)
 }
 /// OpenRouter's provider list (who they are, their policies, where they run); a day in the cache. Null when it cannot be had.
 pub async fn providers(hub: &dyn AiHub) -> Value {
     if let Some(v) = cached("providers", MODELS_TTL) { return v; }
     match get(hub, "/providers").await { Ok(v) => { let d = v["data"].clone(); keep("providers", &d); d } Err(_) => Value::Null }
 }
-async fn endpoints_raw(hub: &dyn AiHub, model: &str) -> Result<Value, String> {
+async fn endpoints_raw(hub: &dyn AiHub, model: &str) -> Result<Value, String> { endpoints_raw_within(hub, model, ENDPOINTS_TTL).await }
+/// A model's endpoints as OpenRouter answers them, asked again when the cached answer is older than `max_age`.
+pub async fn endpoints_raw_within(hub: &dyn AiHub, model: &str, max_age: Duration) -> Result<Value, String> {
+    if !model_ok(model) { return Err("A model is its OpenRouter id, author/slug (e.g. deepseek/deepseek-chat-v3.1).".into()); }
     let k = format!("ep:{model}");
-    match cached(&k, ENDPOINTS_TTL) { Some(v) => Ok(v), None => { let v = get(hub, &format!("/models/{model}/endpoints")).await?; keep(&k, &v); Ok(v) } }
+    match cached(&k, max_age) { Some(v) => Ok(v), None => { let v = get(hub, &format!("/models/{model}/endpoints")).await?; keep(&k, &v); Ok(v) } }
 }
 pub async fn endpoints(hub: &dyn AiHub, model: &str) -> Result<Value, String> {
     if !model_ok(model) { return Err("A model is its OpenRouter id, author/slug (e.g. deepseek/deepseek-chat-v3.1).".into()); }
@@ -409,7 +431,7 @@ fn start_deals(hub: Arc<dyn AiHub>) {
     });
 }
 
-/// `GET /api/openrouter/catalog/models?q=&deals=1&free=1&zdr=1&tools=1&reasoning=1&image=1&maxIn=&minContext=&sort=` and `GET /api/openrouter/catalog/endpoints?model=<author/slug>`:
+/// `GET /api/openrouter/catalog/models?q=&deals=1&free=1&zdr=1&tools=1&reasoning=1&image=1&maxIn=&minContext=&sort=`, `GET /api/openrouter/catalog/endpoints?model=<author/slug>` and `GET /api/openrouter/catalog/cheap?model=` (T-390):
 /// AI Admin's model and provider picker (everyone signed in since T-383: anyone may add a key of their own and pick its
 /// entries; the catalogue is OpenRouter's public one).
 pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, _a: &Account) -> Option<Resp> {
@@ -420,6 +442,8 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, _a: &Account) -> Option<Resp> 
             max_in: r.param("maxIn").and_then(|v| v.trim().parse::<f64>().ok()).filter(|x| x.is_finite() && *x >= 0.0), min_context: r.param("minContext").and_then(|v| v.trim().parse::<u64>().ok()),
             sort: Sort::named(&r.param("sort").unwrap_or_default()) }).await,
         "/api/openrouter/catalog/endpoints" => endpoints(&**hub, r.param("model").unwrap_or_default().trim()).await,
+        // T-390: vr-auto-cheap's choice for a model (the green endpoints in the order it uses them, and why)
+        "/api/openrouter/catalog/cheap" => crate::openrouter_cheap::view(&**hub, r.param("model").unwrap_or_default().trim()).await,
         _ => return Some(answer(404, json!({ "error": "Not found" }))),
     };
     Some(match got { Ok(v) => answer(200, v), Err(e) => answer(502, json!({ "error": e })) })
@@ -447,6 +471,19 @@ mod tests {
         assert_eq!((s(&e[0], "data"), s(&e[1], "data"), s(&e[2], "data")), ("zdr".into(), "safety".into(), "train".into())); // the ZDR list for another model does not count
         assert_eq!(s(&e[2], "dataLabel"), "Retains, may train"); assert!(e[2]["tpsP50"].is_null());
         assert_eq!(s(&e[0], "detail"), "in $0.25/M, out $0.95/M, cache read $0.13/M, 99%, 420ms p50, 80tps, fp4");
+    }
+    /// T-400: the cache view prices a model's cache from the catalogue (its own read / write against its input price)
+    #[test]
+    fn a_models_cache_multipliers_come_from_its_catalogue_prices() {
+        let raw = json!({ "data": [
+            { "id": "anthropic/claude-sonnet-4.5", "pricing": { "prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003", "input_cache_write": "0.00000375" } },
+            { "id": "deepseek/deepseek-chat", "pricing": { "prompt": "0.0000002", "completion": "0.0000008", "input_cache_read": "0.00000002" } },
+            { "id": "meta/llama", "pricing": { "prompt": "0.0000001", "completion": "0.0000001" } }] });
+        let a = rates_in(&raw, "anthropic/claude-sonnet-4.5").unwrap();
+        assert!((a.write - 1.25).abs() < 1e-9 && (a.read - 0.1).abs() < 1e-9 && (a.output - 5.0).abs() < 1e-9, "{a:?}");
+        let d = rates_in(&raw, "deepseek/deepseek-chat:free").unwrap();
+        assert!((d.write - 1.0).abs() < 1e-9 && (d.read - 0.1).abs() < 1e-9, "no write price: writing costs the input price; a variant finds its model");
+        assert!(rates_in(&raw, "meta/llama").is_none() && rates_in(&raw, "claude-opus-5-5").is_none(), "no cache price or not in the catalogue: the family table");
     }
     #[test]
     fn the_model_list_is_searched_on_every_word_newest_first() {

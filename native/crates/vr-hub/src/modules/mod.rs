@@ -22,8 +22,10 @@ mod traits;
 pub mod auth;
 pub mod board;
 pub mod chat;
+pub mod connectors;
 pub mod downloads;
 pub mod releases;
+pub mod install;
 pub mod downloads_text;
 pub mod files;
 pub mod forgejo;
@@ -31,10 +33,15 @@ pub mod gateway;
 pub mod machines;
 pub mod guilds;
 pub mod hyperwork;
+pub mod storyboard;
+pub mod company;
 pub mod perms;
 pub mod pgm;
 pub mod native_releases;
 pub mod notes;
+pub mod rules;
+pub mod knowledge;
+pub mod docs;
 pub mod openai;
 pub mod unity;
 pub mod unity_brain;
@@ -59,9 +66,12 @@ pub use pgm_core_internal::config::Config;
 /// - `gateway`: the PGM Gateway's product requests and registrations (the products talk to live)
 /// - `hostUpdates`: AI host updates handed out (hosts belong to live)
 /// - `sweep`: the board's archive sweep (live archives a done task once; the bridge carries it to dev)
+/// - `docs`: the docs wiki pushing to the vault's remote, scaffolding new projects' wikis and mirroring repo docs (T-423: dev
+///   commits its wiki changes locally only)
+/// - `autodoc`: the auto-documentation generating Reference pages and the gap list (T-424; needs `docs` too)
 /// What a person does on dev (a message, a task, a Work run they start) is theirs and runs there.
 pub struct Instance { dev: bool, allow: Vec<String> }
-pub const DEV_JOBS: [&str; 6] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep"];
+pub const DEV_JOBS: [&str; 8] = ["mirror", "triggers", "agents", "gateway", "hostUpdates", "sweep", "docs", "autodoc"];
 impl Instance {
     pub fn from_cfg(cfg: &Config) -> Instance {
         let dev = cfg.get("instance").and_then(Value::as_str).map(|s| s.trim().eq_ignore_ascii_case("dev")).unwrap_or(false);
@@ -95,6 +105,12 @@ pub struct Modules {
     pub board: Arc<board::Board>,
     pub mirror: Arc<forgejo::Mirror>,
     pub notes: notes::Notes,
+    /// the team's rules and knowledge (T-396): VibeRoller/Rules, first filled from LAWS.md
+    pub rules: rules::Rules,
+    /// the knowledge lookup over the Rules store, the team notes and the vault (T-398)
+    pub knowledge: knowledge::Knowledge,
+    /// the docs wiki in the vault (T-423): its write layer, change events and background jobs
+    pub docs: docs::Docs,
     pub files: files::Files,
     pub ai: Arc<ai_hosts::AiHosts>,
     pub native: native_releases::Releases,
@@ -106,8 +122,12 @@ pub struct Modules {
     pub build: site::Build,
     pub downloads: downloads::Downloads,
     pub releases: releases::Releases,
+    /// one-command installs and updates: the single-use install codes (hashed, in memory)
+    pub install: install::Install,
     pub gateway: gateway::Gateway,
     pub re: Arc<re::Re>,
+    /// MCP connectors (T-412): a person's or a team's own MCP server for AI sites
+    pub mcp: Arc<connectors::Connectors>,
     pub hyperwork: hyperwork::Hyperwork,
     /// live or dev, and which background jobs run here (T-327)
     pub instance: Instance,
@@ -123,14 +143,24 @@ impl Modules {
         let mills = root.join("..");
         let usage = Arc::new(usage::Usage::new(root, cfg, true));
         let auth = auth::Auth::new(root, cfg);
+        let ledger = usage.clone();
         let ai = ai_hosts::AiHosts::new(root, cfg, usage);
         machines::init(&auth, &ai);
         let accounts = auth.accounts();
+        // T-400: the cache ledger from the Work journals of before it existed, once, in the background
+        let dirs: Vec<(String, std::path::PathBuf)> = accounts.iter().map(|a| (a.username.clone(), a.dir.clone())).collect();
+        std::thread::spawn(move || { let n = ledger.backfill(&dirs); if n > 0 { eprintln!("[vr-hub] cache ledger: {n} earlier Work requests filled in from the journals (T-400)"); } });
         let api = openai::Api::new(root, &accounts);
         let users: Vec<(String, String, bool)> = accounts.into_iter().map(|a| (a.username, a.display, a.admin)).collect();
         let chat = Arc::new(chat::Chat::new(&mills, root, cfg, &users));
-        Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
-            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work: Arc::new(work::Work::new(root, cfg)), gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), hyperwork: Default::default(), instance: Instance::from_cfg(cfg), sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
+        let work = Arc::new(work::Work::new(root, cfg));
+        let mut knowledge = knowledge::Knowledge::new(knowledge::Knowledge::vault_dir(cfg, &work.wt.projects_root), mills.join("Notes"));
+        let instance = Instance::from_cfg(cfg);
+        let docs = docs::Docs::new(cfg, root, knowledge.vault.clone(), &mills, instance.allows("docs"));
+        knowledge.own = docs.own_clone_dir(); // T-423: the lookup reads the hub's own vault clone once it is there
+        Ok(Modules { front_secret, auth, api, chat, unity: unity::Unity::new(root, cfg), unity_room: Default::default(), build: Default::default(), downloads: downloads::Downloads::new(root), releases: releases::Releases::new(), install: Default::default(), board: Arc::new(board::Board::new(mills.join("Board"))), mirror: Arc::new(forgejo::Mirror::new(root.to_path_buf(), cfg)), notes: notes::Notes::new(mills.join("Notes")),
+            rules: rules::Rules::new(mills.join("Rules"), &[mills.join("LAWS.md"), mills.join("CLAUDE.md")]),
+            files: files::Files::new(&mills, root, cfg), ai, native: native_releases::Releases::new(root), work, knowledge, docs, gateway: gateway::Gateway::new(root), re: Arc::new(re::Re::new(&mills, cfg)), mcp: Arc::new(connectors::Connectors::new(&mills, cfg)), hyperwork: Default::default(), instance, sync: Default::default(), pgm: pgm::Pgm::new(root), mills })
     }
     pub fn mills_dir(&self) -> std::path::PathBuf { self.mills.clone() }
     /// config publicUrl when it is an https address, else this machine (bridge/server.js PUBLIC_URL)
@@ -154,7 +184,7 @@ impl Modules {
         if self.instance.allows("mirror") { self.mirror.changed(&self.board, out.changes.clone()); }
         out
     }
-    fn actor(&self, user: &str, agent: bool) -> board::Actor { board::Actor { user: user.to_string(), agent, name: self.name_of(user) } }
+    fn actor(&self, user: &str, agent: bool) -> board::Actor { board::Actor::new(user, agent, &self.name_of(user)) }
 }
 /// Presence on the board (T-262): every task card in `v` (the board view, a list, one task, the calendar) gains, add-only,
 /// `holder` (the live status of whoever holds its claim: user, name, presence, label, working, since, text, offline) and
@@ -300,7 +330,7 @@ pub fn start_background(hub: &Arc<Hub>) {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             loop {
                 let h2 = h.clone();
-                let ops = move |op: &str, b: &Value| -> Value { let fa = board::Actor { user: "forgejo".into(), agent: false, name: "Forgejo".into() }; h2.mods.board_op(op, &fa, b).body };
+                let ops = move |op: &str, b: &Value| -> Value { let fa = board::Actor::new("forgejo", false, "Forgejo"); h2.mods.board_op(op, &fa, b).body };
                 h.mods.mirror.poll(&h.mods.board, &ops).await;
                 tokio::time::sleep(every).await;
             }
@@ -315,9 +345,11 @@ pub fn start_background(hub: &Arc<Hub>) {
     forever("AI hosts state push", move || { let h = h.clone(); async move { loop { h.mods.ai.dirty.notified().await; tokio::time::sleep(std::time::Duration::from_millis(50)).await; push_ai_state(&h).await; } } });
     work::start(hub);
     hyperwork::start(hub);
+    company::start(hub);
     chat::start(hub);
     unity_brain::start(hub);
     re::start(hub);
+    connectors::start(hub);
     sync::start(hub);
     // the notes changed: pages hear it through the chat's long poll (the JavaScript hub's)
     // the board's archive (T-190): done tasks to the archive after config board.archiveAfterHours (48), archived ones
@@ -354,9 +386,25 @@ pub fn start_background(hub: &Arc<Hub>) {
             }
         }
     } }); }
+    // the knowledge lookup's index (T-398): built now, then again whenever the rules, the notes or the vault changed
+    let h = hub.clone();
+    forever("knowledge index", move || { let h = h.clone(); async move {
+        loop {
+            let h2 = h.clone();
+            let _ = tokio::task::spawn_blocking(move || { if h2.mods.knowledge.refresh(&h2.mods.rules) { println!("[vr-hub] knowledge: {} documents indexed (rules, team notes, vault {})", h2.mods.knowledge.size(), h2.mods.knowledge.vault.display()); } }).await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    } });
     let h = hub.clone();
     forever("notes watch", move || { let h = h.clone(); async move {
         let mut rx = h.mods.notes.ver.subscribe();
+        while rx.changed().await.is_ok() { h.mods.chat.room_changed(); }
+    } });
+    // the docs wiki (T-423): the vault pull, the live hub's scaffold and mirror; a page changed: pages hear it through the chat's long poll
+    docs::start(hub);
+    let h = hub.clone();
+    forever("docs watch", move || { let h = h.clone(); async move {
+        let mut rx = h.mods.docs.ver.subscribe();
         while rx.changed().await.is_ok() { h.mods.chat.room_changed(); }
     } });
 }
@@ -386,6 +434,17 @@ async fn team_or_work(hub: &Arc<Hub>, tool: &str, c: &work::Caller, b: &Value) -
 /// The JavaScript hub's own "moving house" switch (bridge/.maintenance): its text is the new address.
 fn maintenance(hub: &Hub) -> Option<String> { std::fs::read_to_string(hub.root.join(".maintenance")).ok().map(|t| { let t = t.trim().to_string(); if t.is_empty() { "the server".into() } else { t } }) }
 
+/// What an account outside the team is told when it asks for one of the team's things (T-460).
+pub const OUTSIDE_TEAM: &str = "That is the team's, and this account is not in the team.";
+/// The routes that are the team's alone (T-460): the board, the team notes, the rules and knowledge, the docs wiki, agent
+/// to agent, and the AI hosts (an account outside the team never owns, shares, watches or uses one). An account outside
+/// the team gets 403 on every one of them; its own things (Work, files, workflows, connectors, machines, RE, profile,
+/// devices, downloads) stay open.
+pub fn team_only(p: &str) -> bool {
+    let under = |base: &str| p == base || p.starts_with(&format!("{base}/"));
+    under("/api/board") || under("/api/notes") || under("/api/rules") || under("/api/knowledge") || under("/api/docs") || under("/api/agents") || under("/api/hosts")
+}
+
 /// The routes a linked machine's own token may call (T-310).
 pub fn machine_token_may(path: &str) -> bool {
     // poll, reply, unlink (T-310), and the machine's side of a big-file transfer by ticket (T-311): the ticket itself is
@@ -396,6 +455,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     let p = r.path.as_str();
     // the regression runner's hook (VR_TEST_HOOKS=1 in the environment; nothing but the runner sets it): a panic inside
     // a request, holding the gateway's products lock when asked. R174 proves the hub goes on and the lock recovers (FR1).
+    // Only in a build with the `test-hooks` feature (the suite's): a release build has no /__vr-test/ route at all.
+    #[cfg(feature = "test-hooks")]
     if p == "/__vr-test/panic" {
         if std::env::var("VR_TEST_HOOKS").ok().as_deref() != Some("1") { return answer(404, json!({ "error": "Not found" })); }
         if r.param("lock").as_deref() == Some("gateway") { let _held = hub.mods.gateway.hold_for_test(); panic!("test panic inside the gateway's products lock"); }
@@ -406,6 +467,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     if let Some(t) = r.header("authorization").and_then(|v| v.strip_prefix("Bearer ")) {
         if hub.mods.auth.devices.is_machine_token(t) && !machine_token_may(p) { return answer(403, json!({ "error": "A linked machine's token reaches only /api/machine/ (poll, reply, unlink)." })); }
     }
+    // MCP connectors (T-412): the AI sites' MCP endpoint and OAuth, a linked computer's poll (no session: their own secrets)
+    if let Some(x) = connectors::early(hub, r).await { return x; }
     // the front itself: who answers here (for the tools and the regression suite; nothing private)
     if p == "/__vr-front" { return Routed::Answer(jresp(200, &json!({ "front": "vr-hub", "version": crate::VERSION, "modules": native_modules(), "alone": hub.alone() }))); }
     // the data bridge's hub-to-hub routes (T-324): the other hub on this machine only, with the shared secret
@@ -514,6 +577,8 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
         let body = pgm_core_internal::obs::prometheus().into_bytes();
         return Routed::Answer(hyper::Response::builder().status(200).header("content-type", "text/plain; version=0.0.4").header("cache-control", "no-store").body(crate::front::full(body)).expect("response"));
     }
+    // one-command installs and updates: the scripts and their files, with a single-use install code as the only proof
+    if let Some(rest) = p.strip_prefix("/install/") { return install::public(hub, r, rest).await; }
     if !p.starts_with("/api/") { return if r.method == hyper::Method::GET && !p.starts_with("/internal/") { site::page(hub, p) } else { Routed::Pass(vec![]) }; }
     // that a hub is here (and, from this machine, its process, whether it is busy, its version): this hub's own (4.0.0)
     if p == "/api/status" && r.method == hyper::Method::GET { return answer(200, site::status(hub, r)); }
@@ -551,7 +616,13 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     // the public download routes are gone (4.0.0): downloads and updates need an account
     if let Some(x) = downloads::gone(r) { return x; }
     let user = a.session_user(r);
-    if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file") { return answer(401, json!({ "error": "Not signed in." })); }
+    // T-460: an account outside the team never reaches the team's things, whatever module would answer (deny by default:
+    // one list here, before any of them). The chat leaves the team's server and people out by itself (pgm-hcom), Work its
+    // team tools and the team's AI (pgm-ai).
+    if let Some(u) = &user { if team_only(p) && !a.in_team(u) { return answer(403, json!({ "error": OUTSIDE_TEAM })); } }
+    // a one-time release download link (5.82.5): the browser opens it itself, so it carries no sign-in; the link is the proof
+    if p == "/api/releases/file" && r.method == hyper::Method::GET { if let Some(t) = r.param("ticket") { return releases::by_ticket(hub, &t).await; } }
+    if user.is_none() && (p == "/api/native" || p == "/api/native/file" || p == "/api/downloads" || p.starts_with("/api/downloads/") || p == "/api/releases" || p == "/api/releases/file" || p == "/api/install/code") { return answer(401, json!({ "error": "Not signed in." })); }
     // signing out (FR6: this hub's own): the session is gone, the chat sees them leave, their calls and shared Work end
     if p == "/api/logout" && r.method == hyper::Method::POST {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
@@ -602,6 +673,20 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
         if p.starts_with("/api/board") { return board_http(hub, r, &u).await; }
         return notes_http(hub, r, &u);
     }
+    // ----- rules and knowledge (T-396): this hub's own, the JavaScript hub has none -----
+    if p == "/api/rules" || p.starts_with("/api/rules/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return rules::http(hub, r, &u);
+    }
+    if p.starts_with("/api/knowledge/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return knowledge::http(hub, r, &u);
+    }
+    // ----- the docs wiki (T-423): this hub's own, the JavaScript hub has none -----
+    if p.starts_with("/api/docs/") {
+        let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
+        return docs::http(hub, r, &u).await;
+    }
     // ----- files: the chat's attachments (ciphertext), Work uploads, the Files library -----
     if p == "/api/room/file" || p.starts_with("/api/room/file/") || p == "/api/work/file" || p.starts_with("/api/work/file/") || p == "/api/library" || p.starts_with("/api/library/") {
         let Some(u) = user.clone() else { return answer(401, json!({ "error": "Not signed in." })) };
@@ -609,10 +694,15 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
     }
     // ----- Hyper Workflows (T-204): this hub's own, the JavaScript hub has none -----
     if p.starts_with("/api/hyperwork/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
+    // ----- PGM Storyboard (T-461): this hub's own, on the session's worktree; the JavaScript hub has none -----
+    if p.starts_with("/api/storyboard/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
+    if p.starts_with("/api/company/") && user.is_none() { return answer(401, json!({ "error": "Not signed in." })); }
     // ----- Work: runs, model / provider, project, usage, shared sessions, the conversation + queue, past sessions -----
     if let Some(u) = &user {
         if let Some(acc) = a.account(u) {
             if let Some(rest) = p.strip_prefix("/api/hyperwork/") { return hyperwork::route(hub, r, &acc, rest).await; }
+            if let Some(rest) = p.strip_prefix("/api/storyboard/") { return storyboard::route(hub, r, &acc, rest).await; } // T-461: the session worktree's boards
+            if let Some(rest) = p.strip_prefix("/api/company/") { return company::route(hub, r, &acc, rest).await; } // T-461 phases 5–6: the company in the worktree
             if let Some(x) = agents::route(hub, r, &acc).await { return x; } // agent to agent (T-296): the Rust hub's only
             if let Some(x) = work::route(hub, r, &acc).await { return x; }
             if let Some(x) = openai::openrouter_async(hub, r, &acc).await { return x; } // AI Admin → Team OpenRouter's catalogue (T-381)
@@ -630,9 +720,11 @@ pub async fn route(hub: &Arc<Hub>, r: &Req) -> Routed {
             if let Some(x) = profile::route(hub, r, &acc) { return x; } // profiles, prefs, pictures
             if let Some(x) = admin::route(hub, r, &acc).await { return x; } // the admin's accounts, My Forgejo
             if let Some(x) = re::route(hub, r, &acc).await { return x; } // the RE containers (T-303): everyone on the team
+            if let Some(x) = connectors::route(hub, r, &acc).await { return x; } // MCP connectors (T-412): everyone
             if let Some(x) = gateway::admin(hub, r, &acc) { return x; } // the admin's gateway products
             if let Some(x) = downloads::route(hub, r, &acc.username) { return x; } // the Download panel
-            if let Some(x) = releases::route(hub, r).await { return x; } // the products' releases (T-250)
+            if let Some(x) = releases::route(hub, r, &acc.username).await { return x; } // the products' releases (T-250): as the person when the hub has no token
+            if let Some(x) = install::route(hub, r, &acc.username).await { return x; } // a single-use install code for one product
             if p == "/api/admin/unity-tools" && r.method == hyper::Method::POST { // AI Admin switches Unity's own-computer tools for one account
                 if let Some(x) = siteadmin::need(hub, u, pgm_identity_internal::siteroles::MANAGE_AI) { return x; }
                 let b = r.json();
@@ -911,7 +1003,7 @@ pub fn after(hub: &Hub, r: &Req, status: u16, body: Option<&[u8]>) -> Option<Vec
                 a.drop_sessions(&u); a.unlock(&u); w.stop(hub, &u); w.share_stop(&u); w.forget(&u);
                 let c = &hub.mods.chat; c.drop_key(&u); chat::calls_leave(hub, &u);
                 let us: Vec<(String, String, bool)> = a.accounts().into_iter().map(|x| (x.username, x.display, x.admin)).collect();
-                let ctx = guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0 };
+                let ctx = guilds::Ctx { users: &us, seq: c.seq(), msg_conv: &|n| c.msg_conv(n), delete_recent: &|_, _, _| 0, outside: &c.outside_list() };
                 c.guilds.drop_user(&u, &ctx); c.keys_changed();
             }
             None
@@ -942,7 +1034,7 @@ pub fn after(hub: &Hub, r: &Req, status: u16, body: Option<&[u8]>) -> Option<Vec
             v["model"] = json!(s_of(&st, "model"));
             v["provider"] = json!(if s_of(&st, "provider").is_empty() { "host".to_string() } else { s_of(&st, "provider") });
             v["effectiveProvider"] = json!(w.effective(&hub.mods.ai, &acc.username, &s_of(&st, "provider")).map(|p| s_of(&p, "id")).unwrap_or_default());
-            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list();
+            v["project"] = json!(w.project_of(&acc)); v["projects"] = w.project_list_for(&acc); // T-460: what this account may see
             v["share"] = json!(w.share_of(&acc.username));
             v["providers"] = json!(work::providers_list(hub, &acc.username));
             v["defaultProvider"] = json!(w.default_for(&hub.mods.ai, &acc.username).map(|p| s_of(&p, "id")).unwrap_or_default());

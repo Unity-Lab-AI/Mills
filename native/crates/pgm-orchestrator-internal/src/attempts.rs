@@ -59,6 +59,21 @@ pub struct Attempt {
     pub outcome: AttemptOutcome,
     pub started_ms: u64,
     pub ended_ms: u64,
+    /// Who drove this attempt: the model (a `swarm` call it made, or `pgm_dispatch` with a spawner) or the host
+    /// (host-driven re-submission after a failure, pgm/ORCHESTRATOR.md). Old state files predate it: Model.
+    #[serde(default)]
+    pub origin: AttemptOrigin,
+}
+
+/// Who drove an attempt. Only the recording differs; routing (`next_attempt`) never consults it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptOrigin {
+    /// The model called the swarm tool (or `pgm_dispatch` with a spawner ran the loop).
+    #[default]
+    Model,
+    /// The host re-submitted the unit itself after a failure (PostToolEffect), within max_attempts.
+    Host,
 }
 
 impl Attempt {
@@ -89,7 +104,7 @@ impl Timeline {
         v.sort_by_key(|a| (a.attempt, a.started_ms));
         v
     }
-    /// A compact text table: `attempt | worker | outcome | ms`.
+    /// A compact text table: `attempt | worker | outcome | ms` (a host-driven re-submission adds `| host`).
     pub fn render(&self, unit_id: &str) -> String {
         let v = self.of(unit_id);
         if v.is_empty() {
@@ -98,11 +113,12 @@ impl Timeline {
         let mut out = format!("timeline {unit_id}\nattempt | worker | outcome | ms\n");
         for a in &v {
             out.push_str(&format!(
-                "{} | {} | {} | {}\n",
+                "{} | {} | {} | {}{}\n",
                 a.attempt,
                 a.worker,
                 a.outcome.text(),
-                a.duration_ms()
+                a.duration_ms(),
+                if a.origin == AttemptOrigin::Host { " | host" } else { "" }
             ));
         }
         out.pop();
@@ -236,6 +252,7 @@ mod tests {
             outcome: o,
             started_ms: 1_000 * n as u64,
             ended_ms: 1_000 * n as u64 + 250,
+            origin: AttemptOrigin::Model,
         }
     }
     fn failed(r: &str) -> AttemptOutcome {
@@ -426,6 +443,31 @@ mod tests {
         let r = t.render("u1");
         assert_eq!(r, "timeline u1\nattempt | worker | outcome | ms\n1 | openrouter:a:free | failed: boom | 250\n2 | openrouter:b:free | ok | 250");
         assert_eq!(t.render("nope"), "timeline nope: no attempts");
+    }
+
+    #[test]
+    fn host_driven_attempts_render_distinctly_and_old_state_parses() {
+        let mut t = Timeline::new();
+        t.push(att(1, "a", failed("boom")));
+        t.push(Attempt {
+            origin: AttemptOrigin::Host,
+            ..att(2, "b", AttemptOutcome::Ok)
+        });
+        let r = t.render("u1");
+        assert!(r.contains("1 | openrouter:a:free | failed: boom | 250\n"), "{r}");
+        assert!(r.contains("2 | openrouter:b:free | ok | 250 | host"), "{r}");
+        // routing never consults the origin: a failed then host-ok unit is done, a failed one resubmits
+        assert_eq!(
+            next_attempt(&profile(), &Health::new(), &t, &unit(), 0),
+            NextStep::Done { worker: "openrouter:b:free".into() }
+        );
+        // state written before the origin existed parses as model-driven
+        let old: Attempt = serde_json::from_str(
+            r#"{"unit_id":"u1","attempt":1,"worker":"w","outcome":"ok","started_ms":1,"ended_ms":2}"#,
+        )
+        .unwrap();
+        assert_eq!(old.origin, AttemptOrigin::Model);
+        assert_eq!(serde_json::to_value(&t.attempts[1]).unwrap()["origin"], "host");
     }
 
     #[test]

@@ -22,6 +22,27 @@ pub struct LocalModel {
 /// The rank of an auto-listed local worker: after anything the user ranked themselves (default 100).
 pub const LOCAL_RANK: u32 = 150;
 
+/// Where a listed local worker's window came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowProvenance {
+    /// At least one serving backend reported the window (the smallest is used).
+    Catalog,
+    /// A configured worker kept its declared window (it won over the auto-listed one).
+    Declared,
+    /// No backend reported a window: listed but never selected.
+    Unknown,
+}
+
+/// One auto-listed local worker with its window provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalWorkerInfo {
+    pub route: String,
+    /// The backends serving the model, first seen first.
+    pub backends: Vec<String>,
+    pub context_window: Option<u32>,
+    pub provenance: WindowProvenance,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalRoster {
     pub workers: Vec<Worker>,
@@ -38,6 +59,49 @@ impl LocalRoster {
     /// The backends serving the model a route names (empty when it is not a listed local model).
     pub fn backends_for(&self, route: &str) -> Vec<String> {
         self.backends.get(model_of(route)).cloned().unwrap_or_default()
+    }
+    /// Window provenance for every auto-listed local worker: the backends serving it, the window the
+    /// roster carries and where it came from. `configured` is the profile as written (before
+    /// [`merge_local`]): a worker it already lists reports [`WindowProvenance::Declared`] with the window
+    /// the profile kept. `effective` is the profile as routed (after the merge and
+    /// [`crate::windows::apply_catalog_windows`]): it supplies the route and window shown.
+    pub fn local_worker_info(&self, configured: &Profile, effective: &Profile) -> Vec<LocalWorkerInfo> {
+        self.workers
+            .iter()
+            .map(|w| {
+                let model = model_of(&w.route);
+                let backends = self.backends.get(model).cloned().unwrap_or_default();
+                let is_configured = configured.workers.iter().any(|p| {
+                    p.route.eq_ignore_ascii_case(&w.route)
+                        || (is_local_provider(&p.provider.to_ascii_lowercase())
+                            && model_of(&p.route) == model)
+                });
+                // the worker the roster actually carries (a configured worker wins as written)
+                let live = effective.workers.iter().find(|p| {
+                    p.route.eq_ignore_ascii_case(&w.route)
+                        || (is_local_provider(&p.provider.to_ascii_lowercase())
+                            && model_of(&p.route) == model)
+                });
+                let (route, window) = match live {
+                    Some(l) => (
+                        l.route.clone(),
+                        l.context_tokens.map(|c| u32::try_from(c).unwrap_or(u32::MAX)),
+                    ),
+                    None => (
+                        w.route.clone(),
+                        w.context_tokens.map(|c| u32::try_from(c).unwrap_or(u32::MAX)),
+                    ),
+                };
+                let provenance = if is_configured {
+                    WindowProvenance::Declared
+                } else if window.is_some() {
+                    WindowProvenance::Catalog
+                } else {
+                    WindowProvenance::Unknown
+                };
+                LocalWorkerInfo { route, backends, context_window: window, provenance }
+            })
+            .collect()
     }
     /// The same data as per-backend catalogs, for [`crate::windows::apply_catalog_windows`].
     pub fn catalogs(models: &[LocalModel]) -> Vec<ProviderCatalog> {
@@ -182,6 +246,24 @@ mod tests {
         let s = select(&free, &Health::new(), TaskKind::General, 1_000, 0);
         assert!(s.routes.contains(&"ollama:qwen3-coder:30b".to_string()), "{:?}", s.skipped);
         assert!(s.skipped.iter().any(|(r, why)| r == "ollama:mystery:1b" && why.contains("unknown")));
+    }
+
+    #[test]
+    fn local_worker_info_reports_backend_window_and_provenance() {
+        let roster = local_roster(&models());
+        // the user configures one of the models first: it wins over the auto-listed one
+        let configured = Profile::new("x", Mode::Mixed, vec![Worker::new("ollama:qwen3-coder:30b").with(32_000, &[TaskKind::General], true).rank(5)]);
+        let mut effective = configured.clone();
+        let added = merge_local(&mut effective, &roster);
+        assert_eq!(added, ["llmd:qwen3:8b", "ollama:mystery:1b"], "the configured worker is kept, not re-added");
+        let info = roster.local_worker_info(&configured, &effective);
+        let routes: Vec<&str> = info.iter().map(|i| i.route.as_str()).collect();
+        assert_eq!(routes, ["ollama:qwen3-coder:30b", "llmd:qwen3:8b", "ollama:mystery:1b"]);
+        assert_eq!(info[0].provenance, WindowProvenance::Declared);
+        assert_eq!(info[0].context_window, Some(32_000), "the configured window is what the roster carries");
+        assert_eq!(info[1].provenance, WindowProvenance::Catalog);
+        assert_eq!((info[1].context_window, info[1].backends.clone()), (Some(4_096), vec!["llmd".to_string(), "ollama".to_string()]));
+        assert_eq!((info[2].provenance, info[2].context_window), (WindowProvenance::Unknown, None));
     }
 
     #[test]

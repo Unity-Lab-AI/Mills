@@ -11,6 +11,11 @@
 //!   messages}`, written on both people's sides in one go (a refused attempt of a muted person only on the muter's side)
 //! - `Chat/agent-audit.ndjson`, append-only, one line per event, rotated monthly (kept 12 months)
 //!
+//! An agent message never lands in an active working chat (T-518): a hub session whose run is going (the person is working
+//! in it, on screen or in the background) is not delivered into, not even waited for; the message goes to the person's
+//! background "Agent mail · <project>" session for its project instead ([`avoid_active`]), so it cannot disturb what they
+//! are doing. Every other control (mute, pause, "ask me first", wake, hop / rate limits) stays as it was.
+//!
 //! Queued messages wait in the thread store (status `queued`), not in the page's queue list: the page's `POST
 //! /api/work/queue` replaces that list as a whole, so the hub delivers its own when the session is free (the delivery pump).
 //! A message for an external session (Jcode PGM, T-299) stays queued here for the inbox route: `GET /api/agents/inbox?source=
@@ -98,6 +103,10 @@ pub enum Target {
     External { source: String, device: String, id: String },
     /// none yet: their first session (made from what they had, as multi-session does)
     Primary,
+    /// the message is about a project none of their sessions is on: their agent-message session for that project (made by
+    /// the hub in the background when it is not there), never a session busy with something else (5.97.0, Sponge: agent
+    /// messages about another project landed in the session they were working in)
+    Inbox(String),
 }
 fn usable(index: &Value, sid: &str) -> bool { let m = &index["sessions"][sid]; m.is_object() && m["archived"] != json!(true) && m["hidden"] != json!(true) }
 fn ext_pick(external: &[Value], source: Option<&str>) -> Option<Target> {
@@ -109,13 +118,28 @@ fn ext_pick(external: &[Value], source: Option<&str>) -> Option<Target> {
 /// Section 2: the session a message to `addr` goes to, at the moment it is delivered. `index` = their work-sessions.json (Null
 /// when they have none), `sticky` = the session the thread sticks to on their side ("" = none), `external` = the sessions
 /// other tools report for them. None = the address names a session that is not there (any more).
-pub fn resolve(index: &Value, addr: &Address, sticky: &str, external: &[Value]) -> Option<Target> {
+pub fn resolve(index: &Value, addr: &Address, sticky: &str, external: &[Value]) -> Option<Target> { resolve_for(index, addr, sticky, external, "", &HashMap::new()) }
+/// [`resolve`] for a message about `project` (5.97.0; "" = about no project in particular): after a named session and the
+/// session the thread sticks to, it goes to their session on that project (the current one when it is on it, else the most
+/// recent), else to their agent-message session for the project ([`Target::Inbox`]); never into a session on another
+/// project. `projects` = each session's project ([`crate::sessions::projects_by_session`]). Without a project: as before.
+pub fn resolve_for(index: &Value, addr: &Address, sticky: &str, external: &[Value], project: &str, projects: &HashMap<String, String>) -> Option<Target> {
     // 1. a session named in the address wins; then the session the thread sticks to (while it exists and is not archived)
     if !addr.session.is_empty() { let m = &index["sessions"][&addr.session]; return if m.is_object() && m["archived"] != json!(true) { Some(Target::Hub(addr.session.clone())) } else { None }; }
     if !addr.source.is_empty() { return ext_pick(external, Some(&addr.source)); }
     if !sticky.is_empty() { let m = &index["sessions"][sticky]; if m.is_object() && m["archived"] != json!(true) { return Some(Target::Hub(sticky.to_string())); } }
-    // 2. the current session (an archived or hidden current counts as none)
     let cur = s(index, "current");
+    // 1b. about a project: their session on it, else their agent-message session for it
+    if !project.is_empty() {
+        let on = |sid: &str| usable(index, sid) && projects.get(sid).is_some_and(|p| p.eq_ignore_ascii_case(project));
+        if !cur.is_empty() && on(&cur) { return Some(Target::Hub(cur)); }
+        if let Some(sid) = index["order"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).find(|x| on(x)) { return Some(Target::Hub(sid.to_string())); }
+        if index["sessions"].as_object().map(|o| o.is_empty()).unwrap_or(true) {
+            if let Some(t) = ext_pick(&external.iter().filter(|x| s(x, "project").eq_ignore_ascii_case(project)).cloned().collect::<Vec<_>>(), None) { return Some(t); }
+        }
+        return Some(Target::Inbox(project.to_string()));
+    }
+    // 2. the current session (an archived or hidden current counts as none)
     if !cur.is_empty() && usable(index, &cur) { return Some(Target::Hub(cur)); }
     // 3. no hub sessions at all but external ones: the newest working / waiting one, else the newest
     let none = index["sessions"].as_object().map(|o| o.is_empty()).unwrap_or(true);
@@ -126,6 +150,25 @@ pub fn resolve(index: &Value, addr: &Address, sticky: &str, external: &[Value]) 
     if let Some(sid) = index["order"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).find(|x| usable(index, x)) { return Some(Target::Hub(sid.to_string())); }
     if !pri.is_empty() && index["sessions"][&pri].is_object() { return Some(Target::Hub(pri)); }
     Some(Target::Primary)
+}
+
+/// The person's agent-mail session for `project` (5.97.0): the one the hub opened for it before, while it is usable, else a
+/// new background session titled "Agent mail · <project>" (on that project when it is one of the hub's they may open, else
+/// with no project). T-517 renamed it from "Agent messages · <project>": sessions made before that keep their title and are
+/// still found through the map below, so existing mail stays grouped. The map is
+/// `profiles/<user>/agents/inbox-sessions.json` `{ <project, lower case>: sid }`.
+fn inbox_session(w: &crate::work::Work, a: &Account, project: &str, from: &str) -> Result<String, String> {
+    let f = a.dir.join("agents").join("inbox-sessions.json");
+    let key = project.to_lowercase();
+    let mut map = pgm_core_internal::json::read_json(&f).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let ix = sessions::index(a);
+    if let Some(sid) = map[&key].as_str() { if usable(&ix, sid) { return Ok(sid.to_string()); } }
+    let title = if project == pgm_collab_internal::worktree::NO_PROJECT { "Agent mail".to_string() } else { format!("Agent mail · {project}") };
+    let sid = sessions::new_background(w, a, &title, project, json!({ "kind": "agent-inbox", "project": project, "firstFrom": from }))?;
+    map[&key] = json!(sid);
+    let _ = std::fs::create_dir_all(a.dir.join("agents"));
+    pgm_core_internal::json::write_json(&f, &map);
+    Ok(sid)
 }
 
 // ---------- the loop detector and the rate limits (section 8) ----------
@@ -215,6 +258,34 @@ pub fn delivered_text(m: &Value) -> String {
     if m["x"]["by"] == json!("final-answer") { out.push_str("\n[the final answer of their run, taken as the reply: it did not call agent_reply]"); }
     out.push('\n'); out.push_str(&s(m, "text"));
     out.push_str(&format!("\n[your own person's rules apply; answer with agent_reply, thread {thread}]"));
+    out
+}
+
+/// How many earlier messages of a thread come with a delivered one, and how much of each.
+const HISTORY_N: usize = 8;
+const HISTORY_CHARS: usize = 600;
+/// A delivered message with the thread so far in front of it (5.97.0): the receiving run sees what both sides said before,
+/// above all what its own person wrote in the thread from the page, which stands. Sponge, 2026-12-10: their own answer on
+/// the page never reached the session that then contradicted it. Earlier messages only (accepted, not this one), oldest
+/// first, each cut to HISTORY_CHARS.
+pub fn with_history(hub: &dyn AiHub, ra: &Account, m: &Value) -> String {
+    let body = delivered_text(m);
+    let Some(t) = load_thread(ra, &s(m, "thread")) else { return body };
+    let me = ra.username.clone(); let id = s(m, "id");
+    let earlier: Vec<&Value> = t["messages"].as_array().map(|l| l.iter().take_while(|x| x["id"] != json!(id)).filter(|x| accepted(x)).collect()).unwrap_or_default();
+    if earlier.is_empty() { return body; }
+    let mine = hub.name_of(&me);
+    let mut out = format!("[earlier in this thread, oldest first (the last {} of {}):]\n", earlier.len().min(HISTORY_N), earlier.len());
+    for x in earlier.iter().skip(earlier.len().saturating_sub(HISTORY_N)) {
+        let (fu, src) = (s(&x["from"], "user"), s(&x["from"], "source"));
+        let who = if fu == me && src == "person" { format!("{mine} THEMSELVES, written on the page (their own words: they stand; never contradict or override them)") }
+            else if fu == me { format!("you ({mine}'s agent), earlier") }
+            else if src == "person" { format!("{} on the page", hub.name_of(&fu)) }
+            else { format!("@{fu}'s agent") };
+        let txt: String = s(x, "text").chars().take(HISTORY_CHARS).collect();
+        out.push_str(&format!("- {who}: {}{}\n", txt.replace('\n', " "), if s(x, "text").chars().count() > HISTORY_CHARS { " …" } else { "" }));
+    }
+    out.push('\n'); out.push_str(&body);
     out
 }
 
@@ -398,6 +469,16 @@ impl Agents {
         let want_parent = s(b, "parent");
         if cut { m["x"]["cut"] = json!(true); }
         if !addr.session.is_empty() { m["x"]["session"] = json!(addr.session); }
+        // what the message is about (5.97.0): its refs' project, else the project of the sender's session, else the thread's
+        // earlier messages'; the pump delivers it into the receiver's session on that project, never into one on another
+        let about = {
+            let named = s(&refs, "project");
+            let from_session = || { let sid = s(from, "session"); if sid.is_empty() { return String::new(); } let w = hub.work(); sessions::resolve(&sa, &sid).map(|sx| w.project_in(&sa, &sx)).unwrap_or_default() };
+            let earlier = || existing.as_ref().and_then(|t| t["messages"].as_array().and_then(|l| l.iter().rev().find_map(|x| x["x"]["project"].as_str().filter(|p| !p.is_empty()).map(String::from)))).unwrap_or_default();
+            let p = if !named.is_empty() { named } else { let f = from_session(); if !f.is_empty() && f != pgm_collab_internal::worktree::NO_PROJECT { f } else { earlier() } };
+            p
+        };
+        if !about.is_empty() { m["x"]["project"] = json!(about); }
         let make = existing.as_ref().map(|_| None).unwrap_or_else(|| Some(json!({ "subject": subject_of(&text), "status": "open", "why": "", "createdAt": now, "lastAt": now, "hopReset": 0 })));
         let name = hub.name_of(&to);
         // muted: refused, nothing queued; the attempt is shown to the muter only
@@ -696,8 +777,20 @@ impl Agents {
             if set["paused"] == json!(true) && !answer_to_own { continue; }
             let addr = Address { user: p.user.clone(), session: s(&m["x"], "session"), source: String::new() };
             let ix = sessions::index(&ra);
-            let target = resolve(&ix, &addr, &s(&t, "session"), &sessions::ext_live(&p.user, now));
+            let project = s(&m["x"], "project");
+            let projects = sessions::projects_by_session(&w, &ra, &ix);
+            let resolved = resolve_for(&ix, &addr, &s(&t, "session"), &sessions::ext_live(&p.user, now), &project, &projects);
+            // never into a session whose run is going (T-518): the message goes to the person's agent mail for the project
+            let active = |sid: &str| sessions::resolve(&ra, sid).map(|sx| w.busy_key(&sx.key) || lk(&ag.running).contains_key(&sx.key)).unwrap_or(false);
+            let target = avoid_active(resolved.clone(), &projects, &project, active);
+            if target != resolved {
+                if let Some(m2) = ag.set_msg(&**hub, &m, |x| { x["x"]["agentMail"] = json!("active-run"); }) { ag.audit(&**hub, "redirected", &m2, "", "active-run"); }
+            }
             let sx = match target {
+                Some(Target::Inbox(pj)) => match inbox_session(&w, &ra, &pj, &s(&m["from"], "user")) {
+                    Ok(sid) => sessions::resolve(&ra, &sid),
+                    Err(e) => { eprintln!("[agents] no agent-message session for {} ({pj}): {e}", p.user); None }
+                },
                 // (a session transferred with its worktree runs no more: the one it went on in gets it, T-375)
                 Some(Target::Hub(sid)) => sessions::resolve(&ra, &sid).map(|sx| sessions::follow_transfer(&ra, sx)),
                 Some(Target::Primary) => sessions::resolve(&ra, "").map(|sx| sessions::follow_transfer(&ra, sx)),
@@ -733,7 +826,7 @@ impl Agents {
     async fn deliver(hub: Arc<dyn AiHub>, ra: Account, sx: Sx, mut msgs: Vec<Value>) {
         let w = hub.work(); let ag = &w.agents;
         msgs.sort_by_key(|m| m["at"].as_u64().unwrap_or(0));
-        let text = msgs.iter().map(delivered_text).collect::<Vec<_>>().join("\n\n");
+        let text = msgs.iter().map(|m| with_history(&*hub, &ra, m)).collect::<Vec<_>>().join("\n\n");
         let req = Req { method: hyper::Method::POST, path: "/api/chat".into(), query: String::new(), headers: hyper::HeaderMap::new(), body: Bytes::from(json!({ "message": text, "session": sx.sid }).to_string()), peer: std::net::SocketAddr::from(([127, 0, 0, 1], 0)) };
         let resp = crate::work::chat(&hub, &ra, &req).await;
         let done = |ag: &Agents| { lk(&ag.running).remove(&sx.key); ag.pump.notify_one(); };
@@ -1087,6 +1180,44 @@ mod tests {
         assert_eq!(resolve(&ix, &to("@gee/hpm"), "", &[ext("j1", "idle", 30)]), None);
     }
     #[test]
+    fn a_message_about_a_project_goes_to_the_session_on_it_never_into_one_on_another_project() {
+        // (Sponge, 2026-12-10: a message about Gnome Punters landed in the VibeRoller session they were working in)
+        let ix = json!({ "primary": "s-000000000001", "current": "s-000000000002", "order": ["s-000000000002", "s-000000000001", "s-000000000003"], "sessions": {
+            "s-000000000001": { "title": "one" }, "s-000000000002": { "title": "two" }, "s-000000000003": { "title": "old", "archived": true } } });
+        let pj: HashMap<String, String> = [("s-000000000001", "Gnome-Punters"), ("s-000000000002", "VibeRoller"), ("s-000000000003", "Gnome-Punters")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let to = |a: &str| parse_address(a).unwrap();
+        assert_eq!(resolve_for(&ix, &to("@gee"), "", &[], "gnome-punters", &pj), Some(Target::Hub("s-000000000001".into())), "the session on that project, not the current one on VibeRoller (case does not matter)");
+        assert_eq!(resolve_for(&ix, &to("@gee"), "", &[], "VibeRoller", &pj), Some(Target::Hub("s-000000000002".into())), "the current session when it is on the project");
+        assert_eq!(resolve_for(&ix, &to("@gee"), "", &[], "Invasion-Company", &pj), Some(Target::Inbox("Invasion-Company".into())), "no session on it: the agent-message session, never the current one");
+        let pj2: HashMap<String, String> = [("s-000000000001", "VibeRoller"), ("s-000000000002", "VibeRoller"), ("s-000000000003", "Gnome-Punters")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(resolve_for(&ix, &to("@gee"), "", &[], "Gnome-Punters", &pj2), Some(Target::Inbox("Gnome-Punters".into())), "an archived session on the project does not count");
+        assert_eq!(resolve_for(&ix, &to("@gee"), "s-000000000002", &[], "Gnome-Punters", &pj), Some(Target::Hub("s-000000000002".into())), "the session a thread sticks to still wins (a conversation does not jump)");
+        assert_eq!(resolve_for(&ix, &to("@gee#s-000000000001"), "", &[], "VibeRoller", &pj), Some(Target::Hub("s-000000000001".into())), "a named session wins");
+        assert_eq!(resolve_for(&ix, &to("@gee"), "", &[], "", &pj), Some(Target::Hub("s-000000000002".into())), "about no project: the current session, as before");
+        let mut e = ext("j1", "working", 9); e["project"] = json!("Gnome-Punters");
+        assert_eq!(resolve_for(&Value::Null, &to("@gee"), "", &[e.clone()], "Gnome-Punters", &HashMap::new()), Some(Target::External { source: "jcode".into(), device: "box".into(), id: "j1".into() }), "no hub sessions: an external session on the project");
+        assert_eq!(resolve_for(&Value::Null, &to("@gee"), "", &[e], "Planet-Dig", &HashMap::new()), Some(Target::Inbox("Planet-Dig".into())));
+    }
+    #[test]
+    fn a_message_never_lands_in_a_session_whose_run_is_active() {
+        // T-518 (Sponge, 2026-12-14: agent talk must never land in an active working chat, and must not wait for it)
+        let ix = index(); // current s-000000000002, primary s-000000000001
+        let pj: HashMap<String, String> = [("s-000000000001", "Gnome-Punters"), ("s-000000000002", "VibeRoller")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let busy = |sid: &str| sid == "s-000000000002";
+        // the current session is going: a message about its project does not go into it, nor wait for it: agent mail for it
+        assert_eq!(avoid_active(resolve_for(&ix, &to("@gee"), "", &[], "VibeRoller", &pj), &pj, "VibeRoller", busy), Some(Target::Inbox("VibeRoller".into())));
+        // about no project: the going session's own project names the agent-mail session
+        assert_eq!(avoid_active(resolve_for(&ix, &to("@gee"), "", &[], "", &pj), &pj, "", busy), Some(Target::Inbox("VibeRoller".into())));
+        // an idle session is delivered into as before
+        let idle = |_: &str| false;
+        assert_eq!(avoid_active(resolve_for(&ix, &to("@gee"), "", &[], "VibeRoller", &pj), &pj, "VibeRoller", idle), Some(Target::Hub("s-000000000002".into())));
+        // a named or sticky session that is going is treated the same way
+        assert_eq!(avoid_active(Some(Target::Hub("s-000000000002".into())), &pj, "VibeRoller", busy), Some(Target::Inbox("VibeRoller".into())));
+        // a message already headed for agent mail is not redirected again (no loop)
+        assert_eq!(avoid_active(Some(Target::Inbox("VibeRoller".into())), &pj, "VibeRoller", busy), Some(Target::Inbox("VibeRoller".into())));
+        assert_eq!(avoid_active(None, &pj, "VibeRoller", busy), None);
+    }
+    #[test]
     fn the_loop_detector_needs_alternation_sameness_and_no_new_refs() {
         let m = |who: &str, t: &str| (who.to_string(), t.to_string(), json!({}));
         let echo = vec![m("a", "ECHO r484 ping"), m("b", "ECHO r484 ping"), m("a", "ECHO r484 ping"), m("b", "ECHO r484 ping")];
@@ -1143,5 +1274,20 @@ mod tests {
         assert_eq!(envelope(&fa).as_object().unwrap().len(), ENVELOPE.len());
         let (c, cut) = cut_text(&"x".repeat(TEXT_MAX + 5)); assert!(cut && c.chars().count() == TEXT_MAX && c.ends_with('…'));
         assert_eq!(clean_refs(&json!({ "task": " T-1 ", "bogus": "x", "note": "" })), json!({ "task": "T-1" }));
+    }
+}
+
+/// Where a message must not go because it would land in an active working chat (T-518): a hub session chosen for it whose
+/// run is going (the person is working in it, on screen or in the background) is swapped for the person's agent-mail
+/// session for the message's project (or, for a message about no project, for that session's own project). Never waited
+/// for and never delivered into the run: order, sticky and named sessions are all treated this way. `busy(sid)` says
+/// whether a session's run is active. A message already headed for an agent-mail session is left as it is (no loop).
+pub fn avoid_active(target: Option<Target>, projects: &HashMap<String, String>, project: &str, busy: impl Fn(&str) -> bool) -> Option<Target> {
+    match target {
+        Some(Target::Hub(sid)) if busy(&sid) => {
+            let pj = if !project.is_empty() { project.to_string() } else { projects.get(&sid).cloned().unwrap_or_default() };
+            Some(Target::Inbox(pj))
+        }
+        other => other,
     }
 }

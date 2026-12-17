@@ -24,6 +24,13 @@ const worktree = require('./worktree');
 const WEB_DIR = path.join(MILLS_DIR, 'web');
 const HUB = loadProfile('');          // hub-wide config: port, origins, tools, models, tunnel
 const config = HUB.config;
+// A Work run's Claude Code fans out at most 5 subagents at once (its own default is 20; config `work.maxConcurrentSubagents`
+// moves it, 0 keeps Claude Code's own). Claude Code refuses the spawn past the cap and tells the model not to retry.
+function subCapEnv() {
+  const raw = config.work && config.work.maxConcurrentSubagents;
+  const n = Math.trunc(Number(raw === undefined || raw === null ? 5 : raw));
+  return n > 0 && !process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ? { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(n) } : {};
+}
 const RESTART_FLAG = HUB.RESTART_FLAG;
 const HUB_STATE_FILE = path.join(ROOT, 'hub-state.json'); // sign-in sessions for every account
 const CHAT_DIR = path.join(MILLS_DIR, 'Chat');             // ciphertext only; gitignored
@@ -106,7 +113,7 @@ function systemPrompt(acct, wd) {
   const where = wd.hub
     ? [`For work on the VibeRoller project itself you are in ${name}'s OWN git worktree: ${wd.dir}, branch ${wd.branch}.`,
        `Commit only on ${wd.branch}; never check out other branches here and never touch other people's worktrees in ${worktree.WT_ROOT}.`,
-       `Before committing, run the regression suite from the worktree: node bridge/test/regress.js --no-prod (it must report 0 failed).`,
+       `Before committing, run the checks your change reaches, from the worktree: node bridge/test/regress.js --no-prod --affected (it must report 0 failed). Before a merge into develop the merge gate must pass: node bridge/test/gate.js (those checks in both modes and cargo test for the changed crates; bridge/test/README.md).`,
        `Only when ${name} asks you to merge into develop, run from the worktree: node bridge/worktree.js commit ${acct.username} "<message>" then node bridge/worktree.js merge ${acct.username}`,
        `(it merges onto Forgejo's develop and pushes to Forgejo first; on a conflict run "node bridge/worktree.js update ${acct.username}", resolve, commit, merge again). Going live (node bridge/worktree.js live: Forgejo's develop → main, pushed first; the server's auto-deploy ships it, health-checks it and rolls back by itself) only when asked.`,
        freshLaw(acct, wd),
@@ -117,19 +124,19 @@ function systemPrompt(acct, wd) {
        `(that merges into ${wd.main} and pushes it when the project has a remote; on a conflict run "node ${WT_SCRIPT} --project ${wd.project} sync ${acct.username}", resolve, commit, merge again). The hub's own tooling (regression suite, live) is for VibeRoller only.`,
        freshLaw(acct, wd)];
   return [
-    `You are talking with ${name} (username "${acct.username}"${acct.admin ? ', admin' : ''}, Unity AI Lab engineer) through the VibeRoller web interface, running on the host's Claude account.`,
+    `You are talking with ${name} (username "${acct.username}"${acct.admin ? ', admin' : ''}, Unity AI Lab engineer) through the VibeRoller web interface, running on the AI ${name} picked.`,
     `Every message in this conversation comes from ${name}; address them by name and keep their work separate from everyone else's.`,
     ...where,
     `${name} has opened a folder on THEIR OWN PC in their browser. To build or edit anything on their PC, use the mcp__pc__* tools`,
     `(list, read, write, delete, mkdir) with paths relative to that folder. Your built-in file tools act on the host's VibeRoller folder, not ${name}'s PC.`,
     `Shell commands cannot run on ${name}'s PC; if something needs running there, tell ${name} exactly what to run.`,
-    `The VibeRoller team board (shared with everyone and with other Claude runs) is available through the mcp__board__* tools, where you act as "${name} · Claude".`,
+    `The VibeRoller team board (shared with everyone and with every other AI run) is available through the mcp__board__* tools, where the hub signs what you write as "${name} · <the AI you run>".`,
     `When you work a board task: task_claim it first, task_renew while working longer than the claim, add progress with task_update appendNote, and task_complete or task_release it when you stop. Never edit a task someone else holds.`,
     `You may plan with the board and calendar when asked: board_calendar shows tasks by due day, task_create / task_update take due as text (today, tomorrow, +3d, next friday, YYYY-MM-DD, none), task_move puts a task in a column, task_delete removes one (only when asked), board_new makes a board. A task with a due date IS the calendar entry.`,
-    `Beyond chat: hub_status (who is here, calls, shared Work sessions, the host's usage windows), sessions_search (${name}'s past Claude sessions), my_providers (the AIs available), team_channel_create / team_group_create.`,
+    `Beyond chat: hub_status (who is here, calls, shared Work sessions, the host's usage windows), sessions_search (${name}'s past sessions), my_providers (the AIs available), team_channel_create / team_group_create.`,
     ...(forgejo.tokenFor(acct.username) ? [`Forgejo (${forgejo.url}): ${name} saved their own token, so git pushes / fetches to that host authenticate as them, FORGEJO_URL / FORGEJO_TOKEN are in your environment for its API (never print the token), and fj (the Forgejo CLI) is signed in as them in this run. node bridge/worktree.js repos [words] lists the repos they can see (private ones too), repo-create <owner/name> makes one, publish <owner/name> --project <name> puts a project on Forgejo (a GitHub origin kept as upstream).`] : []),
     `Team notes (markdown files in folders, shared by everyone): notes_list (with a search), notes_read, notes_write (path like "plans/next-week.md"; whole text), notes_delete (only when asked). Good for plans, meeting notes, decisions, how-tos.`,
-    `The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as "${name} · Claude", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about.`,
+    `The team chat is reachable through the mcp__team__* tools: team_say posts a message to # Everyone (or privately with to=<username>) as "${name} · <the AI you run>", team_presence tells you who is online. Announce in the chat BEFORE any hub restart and when you finish something the team should know about.`,
   ].join(' ') + (hubLaws() ? '\n\n' + hubLaws() : '');
 }
 function loadAccounts() {
@@ -197,12 +204,15 @@ async function frontCall(p, body) {
   const r = await fetch(`http://127.0.0.1:${config.port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VR-Front-Secret': FRONT_SECRET }, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30000) });
   return r.json();
 }
+// T-460: an account outside the team (its config.json says "team": false) signs in on the full (Rust) hub only: this
+// frozen fallback has none of the gates that keep the team's things from it, so it never serves one (read fresh each time).
+const outsideTeam = (acct) => !!acct.profile && readJson(path.join(ROOT, 'profiles', acct.profile, 'config.json'), {}).team === false;
 function sessionAccount(req) {
   if (FRONT) { const u = String(req.headers['x-vr-user'] || ''); return fromFront(req) && USERNAME_RE.test(u) ? accounts.get(u) || null : null; }
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
   const k = m && tokenKey(m[1]), s = k && sessions.get(k);
   if (!s || s.exp < Date.now() || !accounts.has(s.user)) { if (s) { sessions.delete(k); saveSessions(); } return null; }
-  return accounts.get(s.user);
+  return outsideTeam(accounts.get(s.user)) ? null : accounts.get(s.user);
 }
 function dropSessions(username) {
   for (const [t, s] of sessions) if (s.user === username) sessions.delete(t);
@@ -297,7 +307,7 @@ function runClaude(acct, message, fresh, res, context, preWm = null) {
   const command = config.claudeCommand || 'claude';
   const pre = Array.isArray(config.claudeArgs) ? config.claudeArgs : [];
   const fjEnv = forgejo.workEnv(acct.username); // + their own Forgejo token, if they saved one, and fj signed in as them
-  const child = spawn(command, [...pre, ...args], { cwd: wd.dir, windowsHide: true, env: { ...process.env, ...provEnv, ...relayEnv, ...fjEnv, ...fj.env(path.join(acct.files.PROFILE_DIR, '.fj'), { url: fjEnv.FORGEJO_URL, token: fjEnv.FORGEJO_TOKEN, login: fjEnv.FORGEJO_LOGIN }) } });
+  const child = spawn(command, [...pre, ...args], { cwd: wd.dir, windowsHide: true, env: { ...process.env, ...subCapEnv(), ...provEnv, ...relayEnv, ...fjEnv, ...fj.env(path.join(acct.files.PROFILE_DIR, '.fj'), { url: fjEnv.FORGEJO_URL, token: fjEnv.FORGEJO_TOKEN, login: fjEnv.FORGEJO_LOGIN }) } });
   acct.running = child;
   let buf = '';
   child.stdout.on('data', (chunk) => {
@@ -957,10 +967,9 @@ async function handleRequest(req, res) {
     if (!p.startsWith('/api/')) {
       const file = path.join(WEB_DIR, p === '/' ? 'index.html' : path.normalize(p));
       if (!file.startsWith(WEB_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(res, 404, { error: 'Not found' });
-      if (path.basename(file) === 'index.html') { // the page learns that the hub itself serves it (so it talks to this very origin, whatever name reached it) and, in server mode, the hub's fixed address
+      if (path.basename(file) === 'index.html') { // the page learns that the hub itself serves it (so it talks to this very origin, whatever name reached it)
         res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
         let html = fs.readFileSync(file, 'utf8').split('__MILLS_SERVED__').join('hub');
-        if (PUBLIC_URL) html = html.split('__MILLS_HUB_HOST__').join(PUBLIC_URL);
         // cache busting: every script and stylesheet of the page is asked for under this build's name, so after an update no
         // browser (or cache in between) can hand back an older copy
         html = html.replace(/(<script src|<link rel="stylesheet" href)="([\w./-]+\.(?:js|css))"/g, (m, a, f) => `${a}="${f}?v=${encodeURIComponent(BUILD)}"`);
@@ -1013,6 +1022,7 @@ async function handleRequest(req, res) {
         return send(res, 401, { error: 'Wrong username or password.' });
       }
       failures.delete(uname + '|' + ip);
+      if (outsideTeam(acct)) return send(res, 403, { error: 'This account signs in on the full hub only.' }); // T-460
       const deviceHash = crypto.createHash('sha256').update(deviceId).digest('hex');
       if (!acct.state.lockedDevice) {
         acct.state.lockedDevice = deviceHash; acct.state.lockedAt = new Date().toISOString(); saveState(acct);
@@ -1372,7 +1382,7 @@ async function handleRequest(req, res) {
         const dir = path.join(ROOT, 'profiles', username);
         fs.mkdirSync(dir, { recursive: true });
         const display = String(body.display || '').trim().slice(0, 40) || username[0].toUpperCase() + username.slice(1);
-        writeJson(path.join(dir, 'config.json'), { user: display, ...(body.admin ? { admin: true } : {}) });
+        writeJson(path.join(dir, 'config.json'), { user: display, ...(body.admin ? { admin: true } : {}), ...(body.team === false ? { team: false } : {}) }); // T-460: team false = outside the team
         const password = newPassword();
         writeJson(path.join(dir, 'auth.json'), hashPassword(password));
         loadAccounts();

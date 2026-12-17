@@ -32,6 +32,31 @@ pub struct RunSpec {
     pub cap_add: Vec<String>,
     pub in_dir: PathBuf,
     pub out_dir: PathBuf,
+    /// more bind mounts (a program that keeps a workspace for its copies: the hub's MCP connectors), each one
+    /// checked by [`Mount::check`] before a copy starts with it
+    pub mounts: Vec<Mount>,
+    /// environment inside the copy (`-e NAME=value`), each pair checked by [`env_ok`]
+    pub env: Vec<(String, String)>,
+}
+
+/// One more host folder or file in a copy. The exchange folders stay what they are: nothing is mounted on or under
+/// /work/in and /work/out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount { pub src: PathBuf, pub dst: String, pub read_only: bool }
+impl Mount {
+    pub fn check(&self) -> Result<(), String> {
+        let d = &self.dst;
+        if !d.starts_with('/') || d.contains("..") || d.contains(',') || d.contains('\0') || d == "/" || d == "/work" { return Err(format!("{d} cannot be mounted on.")); }
+        for x in ["/work/in", "/work/out"] { if d == x || d.starts_with(&format!("{x}/")) { return Err(format!("{d} is the exchange folder.")); } }
+        let src = self.src.to_string_lossy();
+        if src.contains(',') || !self.src.is_absolute() { return Err(format!("{src} cannot be mounted.")); }
+        if !self.src.exists() { return Err(format!("{src} is not there.")); }
+        Ok(())
+    }
+}
+/// A name for `-e`: letters, digits and _, not starting with a digit; the value has no NUL or line break.
+pub fn env_ok(k: &str, v: &str) -> bool {
+    !k.is_empty() && k.len() < 100 && !k.as_bytes()[0].is_ascii_digit() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !v.contains(['\0', '\n', '\r'])
 }
 impl RunSpec {
     /// The arguments after `run` (the same for Podman and Docker).
@@ -51,6 +76,10 @@ impl RunSpec {
         for (src, dst) in [(&self.in_dir, "/work/in"), (&self.out_dir, "/work/out")] {
             a.push("--mount".into()); a.push(format!("type=bind,src={},dst={}", src.display(), dst));
         }
+        for m in &self.mounts {
+            a.push("--mount".into()); a.push(format!("type=bind,src={},dst={}{}", m.src.display(), m.dst, if m.read_only { ",ro" } else { "" }));
+        }
+        for (k, v) in &self.env { a.push("-e".into()); a.push(format!("{k}={v}")); }
         a.push("-w".into()); a.push("/work".into());
         // keep the copy alive whatever the image's own entrypoint is
         a.push("--entrypoint".into()); a.push("sleep".into());
@@ -109,6 +138,14 @@ impl Cli {
     }
     /// Extra environment for every engine command (a HOME whose storage works, DOCKER_HOST, CONTAINERS_STORAGE_CONF).
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Cli { self.env = env; self }
+    /// The engine's program ("podman" / "docker", or a path), for a caller that starts a process itself (a foreground run, T-460).
+    pub fn program(&self) -> &str { &self.program }
+    /// Podman or Docker.
+    pub fn flavour(&self) -> Flavour { self.flavour }
+    /// The global arguments put before every subcommand ([`Cli::with_args`]).
+    pub fn global_args(&self) -> &[String] { &self.args }
+    /// The extra environment of every engine command ([`Cli::with_env`]).
+    pub fn engine_env(&self) -> &[(String, String)] { &self.env }
     fn cmd(&self) -> Command {
         let mut c = Command::new(&self.program);
         c.args(&self.args);
@@ -120,6 +157,48 @@ impl Cli {
     fn out(&self, args: &[&str]) -> Result<(bool, String, String), String> {
         let o = self.cmd().args(args).output().map_err(|e| format!("{} is not available: {e}", self.program))?;
         Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()))
+    }
+
+    /// Fetch the published image `from` (a registry reference) and tag it `to` (the local name the copies start
+    /// from), so a machine that never built the base image gets it by itself (Jcode PGM T-445). `creds` is
+    /// `(user, token)` for a private registry: Podman takes it per pull (`--creds`), Docker logs in first (the token
+    /// goes in on stdin, never on the command line).
+    pub fn pull_as(&self, from: &str, to: &str, creds: Option<(&str, &str)>) -> Result<(), String> {
+        let registry = from.split('/').next().unwrap_or(from);
+        let mut pull = self.cmd();
+        pull.arg("pull");
+        match (self.flavour, creds) {
+            (Flavour::Podman, Some((user, token))) => {
+                pull.arg("--creds").arg(format!("{user}:{token}"));
+            }
+            (Flavour::Docker, Some((user, token))) => {
+                use std::io::Write;
+                let mut login = self.cmd();
+                login.args(["login", registry, "--username", user, "--password-stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+                let mut child = login.spawn().map_err(|e| format!("{} is not available: {e}", self.program))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(token.as_bytes());
+                }
+                let o = child.wait_with_output().map_err(|e| e.to_string())?;
+                if !o.status.success() {
+                    return Err(format!("{} login {registry} failed: {}", self.program, String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("")));
+                }
+            }
+            _ => {}
+        }
+        // a pull of a GB-sized image takes a while: its progress goes to this process's stderr, the person sees it
+        let st = pull.arg(from).stdout(Stdio::null()).stderr(Stdio::inherit()).status().map_err(|e| format!("{} is not available: {e}", self.program))?;
+        if !st.success() {
+            return Err(format!("{} pull {from} failed (a private registry needs FORGEJO_TOKEN, or `{} login {registry}`)", self.program, self.program));
+        }
+        let (ok, _, err) = self.out(&["tag", from, to])?;
+        if ok { Ok(()) } else { Err(format!("{} tag {from} {to} failed: {err}", self.program)) }
+    }
+
+    /// Whether the image really starts (not only whether it is registered: an engine store whose files were cleaned
+    /// away still lists the image, T-445). Runs `true` in a throw-away container with no network.
+    pub fn image_starts(&self, image: &str) -> bool {
+        self.out(&["run", "--rm", "--network", "none", "--pull=never", "--entrypoint", "true", image]).map(|o| o.0).unwrap_or(false)
     }
 }
 impl Runtime for Cli {
@@ -197,7 +276,7 @@ mod tests {
     use super::*;
     #[test]
     fn run_args_are_locked_down() {
-        let s = RunSpec { name: "pgm-re-ab12cd34".into(), image: "localhost/pgm-re-base:1.0.1".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 1024, cap_add: vec!["SYS_PTRACE".into()], in_dir: "/x/in".into(), out_dir: "/x/out".into() };
+        let s = RunSpec { name: "pgm-re-ab12cd34".into(), image: "localhost/pgm-re-base:1.0.1".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 1024, cap_add: vec!["SYS_PTRACE".into()], in_dir: "/x/in".into(), out_dir: "/x/out".into(), mounts: vec![], env: vec![] };
         let a = s.args().join(" ");
         for must in ["--rm", "--network none", "--cap-drop ALL", "--cap-add SYS_PTRACE", "--security-opt no-new-privileges", "--pids-limit 1024", "--memory 4g", "--cpus 2", "dst=/work/in", "dst=/work/out", "--pull=never", "--name pgm-re-ab12cd34"] { assert!(a.contains(must), "{must} missing in {a}"); }
         assert!(!a.contains("--privileged") && !a.contains("-v "));
@@ -205,5 +284,67 @@ mod tests {
         let mut on = s.clone(); on.network = true;
         assert!(!on.args().join(" ").contains("--network"), "network on = the engine's default network");
         assert!(a.ends_with("localhost/pgm-re-base:1.0.1 infinity"));
+    }
+    #[test]
+    fn more_mounts_and_env_go_in_as_asked_and_the_exchange_folders_stay_theirs() {
+        let mut s = RunSpec { name: "pgm-mcp-ab12cd34".into(), image: "img".into(), network: false, cpus: "2".into(), memory: "4g".into(), pids_limit: 0, cap_add: vec![], in_dir: "/x/in".into(), out_dir: "/x/out".into(), mounts: vec![], env: vec![] };
+        s.mounts = vec![Mount { src: "/srv/ws".into(), dst: "/work/ws".into(), read_only: false }, Mount { src: "/srv/bin/jcodepgm".into(), dst: "/opt/jcodepgm/jcodepgm".into(), read_only: true }];
+        s.env = vec![("HOME".into(), "/work/home".into())];
+        let a = s.args().join(" ");
+        assert!(a.contains("type=bind,src=/srv/ws,dst=/work/ws ") && a.contains("dst=/opt/jcodepgm/jcodepgm,ro") && a.contains("-e HOME=/work/home"), "{a}");
+        assert!(a.ends_with("img infinity"));
+        let tmp = std::env::temp_dir();
+        for bad in ["/work/in", "/work/out/x", "/work", "/", "rel", "/a/../b", "/a,b"] { assert!(Mount { src: tmp.clone(), dst: bad.into(), read_only: false }.check().is_err(), "{bad} must be refused"); }
+        assert!(Mount { src: tmp.clone(), dst: "/work/ws".into(), read_only: false }.check().is_ok());
+        assert!(Mount { src: tmp.join("not-there-pgm-sandbox"), dst: "/work/ws".into(), read_only: false }.check().is_err());
+        assert!(env_ok("HOME", "/x") && !env_ok("1A", "x") && !env_ok("A-B", "x") && !env_ok("A", "x\ny"));
+    }
+
+    /// A stand-in engine: a shell script that logs its arguments (and, for `login`, what came in on stdin).
+    #[cfg(unix)]
+    fn fake_engine(dir: &std::path::Path, fail_pull: bool) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("engine");
+        let log = dir.join("log");
+        std::fs::write(&script, format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = login ]; then echo \"stdin:$(cat)\" >> '{}'; fi\nif [ \"$1\" = pull ] && [ {} = 1 ]; then exit 1; fi\nexit 0\n",
+            log.display(), log.display(), if fail_pull { 1 } else { 0 }
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pull_as_fetches_with_the_token_and_tags_the_local_name_podman_and_docker() {
+        let d = std::env::temp_dir().join(format!("pgm-sandbox-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let podman = Cli { program: fake_engine(&d, false).display().to_string(), flavour: Flavour::Podman, env: vec![], args: vec!["--root".into(), "/s".into()] };
+        podman.pull_as("reg.example/team/base:1", "localhost/base:1", Some(("u", "tok"))).unwrap();
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(log.contains("--root /s pull --creds u:tok reg.example/team/base:1"), "{log}");
+        assert!(log.contains("--root /s tag reg.example/team/base:1 localhost/base:1"), "{log}");
+        std::fs::remove_file(d.join("log")).unwrap();
+        let docker = Cli { program: fake_engine(&d, false).display().to_string(), flavour: Flavour::Docker, env: vec![], args: vec![] };
+        docker.pull_as("reg.example/team/base:1", "localhost/base:1", Some(("u", "tok"))).unwrap();
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(log.contains("login reg.example --username u --password-stdin") && log.contains("stdin:tok"), "the token goes in on stdin: {log}");
+        assert!(!log.lines().any(|l| l.starts_with("pull") && l.contains("tok")), "never on a command line: {log}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_pull_says_how_to_sign_in_and_tags_nothing() {
+        let d = std::env::temp_dir().join(format!("pgm-sandbox-pull-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cli = Cli { program: fake_engine(&d, true).display().to_string(), flavour: Flavour::Podman, env: vec![], args: vec![] };
+        let e = cli.pull_as("reg.example/team/base:1", "localhost/base:1", None).unwrap_err();
+        assert!(e.contains("FORGEJO_TOKEN"), "{e}");
+        let log = std::fs::read_to_string(d.join("log")).unwrap();
+        assert!(!log.contains("tag "), "{log}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

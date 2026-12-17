@@ -1,0 +1,13 @@
+{
+  "about": "move: an item inside a moved frame travels with it (its own x, y are relative and stay)",
+  "doc": { "items": {
+    "f1": { "kind": "frame", "x": 0, "y": 0, "w": 480, "h": 320, "props": { "title": "F" } },
+    "c2": { "kind": "card", "x": 20, "y": 20, "w": 240, "h": 160, "parent": "f1" },
+    "c3": { "kind": "card", "x": 600, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "move", "ids": ["f1", "c2", "c3"], "dx": 10, "dy": 5 }],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "f1": { "id": "f1", "kind": "frame", "x": 10, "y": 5, "w": 480, "h": 320, "parent": null, "props": { "title": "F" } },
+    "c2": { "id": "c2", "kind": "card", "x": 20, "y": 20, "w": 240, "h": 160, "parent": "f1", "props": {} },
+    "c3": { "id": "c3", "kind": "card", "x": 610, "y": 5, "w": 240, "h": 160, "parent": null, "props": {} } },
+    "links": {}, "meta": {} }
+}

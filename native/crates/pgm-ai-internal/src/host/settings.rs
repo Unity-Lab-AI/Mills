@@ -10,7 +10,7 @@ use pgm_core_internal::{Error, Result};
 pub struct HostSettings { pub path: PathBuf, pub raw: Map<String, Value> }
 
 /// One provider this host may lend (an entry of "providers").
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Provider {
     pub id: String,
     pub kind: String,
@@ -92,6 +92,11 @@ impl HostSettings {
     pub fn user(&self) -> String { self.s("user") }
     pub fn nickname(&self) -> String { let n = self.s("nickname"); if n.is_empty() { self.id() } else { n } }
     pub fn auto_update(&self) -> bool { self.raw.get("autoUpdate").and_then(Value::as_bool) != Some(false) }
+    /// The start at boot its owner chose (`bootMode`: "task", "service", "sign-in", "user" or "off"), set by `vr-host boot`,
+    /// the control app and doctor; None = never chosen (the host repairs a missing or broken entry by itself, and never
+    /// touches an explicit "off").
+    pub fn boot_mode(&self) -> Option<String> { self.raw.get("bootMode").and_then(Value::as_str).filter(|m| !m.is_empty()).map(String::from) }
+    pub fn set_boot_mode(&mut self, mode: &str) { self.raw.insert("bootMode".into(), json!(mode)); }
     pub fn allow_work(&self) -> bool { self.raw.get("allowWork").and_then(Value::as_bool) == Some(true) }
     pub fn reconnect_max_ms(&self) -> u64 { (clamp(self.obj("reconnect").and_then(|o| o.get("maxDelaySeconds")), 1.0, 60.0, 5.0) * 1000.0) as u64 }
     pub fn update_quiet_ms(&self) -> u64 { (clamp(self.obj("update").and_then(|o| o.get("quietMinutes")), 1.0, 60.0, 3.0) * 60000.0) as u64 }

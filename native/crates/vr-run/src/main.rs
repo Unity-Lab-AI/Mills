@@ -20,6 +20,8 @@
 //!   Rust build fails the frozen JavaScript hub alone ("javascript-fallback", kept even with `--alone`). Each hub gets
 //!   VR_SERVING and shows it as `serving` in /api/status from this machine.
 //! - Ctrl-C / SIGTERM stop everything (exit 0). systemd keeps vr-run itself alive (deploy/viberoller-hub.service).
+//! - On a PC it is also the hub's launcher (src/launch.rs, T-455): `vr-run start | stop | status | autostart`, what
+//!   bridge/start.bat / start.sh and autostart-windows.cmd did (they stay as legacy shims that call it).
 //! Windows and Linux alike (std::process; no shell).
 use serde_json::json;
 use std::collections::VecDeque;
@@ -201,10 +203,18 @@ fn fell_back(o: &Opts, from: &str, to: &str, why: &str) {
     log(&format!("FELL BACK: build {from} {why}; running {to}"));
 }
 
-#[tokio::main]
-async fn main() {
+mod launch;
+
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") { println!("vr-run {}", env!("CARGO_PKG_VERSION")); return; }
+    // the launcher on a PC (src/launch.rs): vr-run start | stop | status | autostart
+    if matches!(args.first().map(String::as_str), Some("start" | "stop" | "status" | "autostart")) { std::process::exit(launch::run(&args)); }
+    match tokio::runtime::Builder::new_multi_thread().enable_all().build() { Ok(rt) => rt.block_on(supervise(args)), Err(e) => { eprintln!("{TAG} {e}"); std::process::exit(1); } }
+}
+
+/// The supervisor (the options above): runs until it is stopped (Ctrl-C / SIGTERM).
+pub async fn supervise(args: Vec<String>) {
     let Some(root) = arg(&args, "--root").map(PathBuf::from) else { eprintln!("usage: vr-run --root <bridge> --port <p> --builds <dist/target> [--health-every 10] [--health-timeout 5] [--retry-after 600] [--back <port>] [--alone]"); std::process::exit(2); };
     let port: u16 = arg(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(7777);
     // --alone (FR6): no JavaScript hub behind, whatever bridge/ holds (config "rustHub": { "alone": true } says the same;

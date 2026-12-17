@@ -1,0 +1,6 @@
+{
+  "about": "a command type nobody knows is refused",
+  "doc": { "schema": 1, "seq": 0, "items": {}, "links": {}, "meta": {} },
+  "commands": [{ "type": "fly" }],
+  "expect": { "error": "unknown command: fly", "index": 0 }
+}

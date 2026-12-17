@@ -48,6 +48,10 @@ pub struct Host {
     /// Unity's brain on this machine (T-293): when Ollama was last started from here, whether `ollama create` runs now,
     /// and what was already said in the log (said once).
     pub brain: Mutex<Brain>,
+    /// 5.87.0: the Claude models each Claude provider's login can use, asked of Claude itself (host/claude_models.rs).
+    pub claude_models: Mutex<HashMap<String, crate::host::claude_models::Known>>,
+    /// 5.87.0: what this host offers changed while something was in flight: hello again at the first moment nothing is.
+    pub pending_hello: std::sync::atomic::AtomicBool,
 }
 #[derive(Default)]
 pub struct Brain { pub ollama_started_at: u64, pub loading: bool, pub noted_missing: bool, pub noted_no_modelfile: bool }
@@ -221,6 +225,8 @@ impl Host {
         if let Value::Object(p) = patch { let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()); for (k, v) in p { s.insert(k, v); } s.insert("at".into(), json!(now_ms())); }
         *self.status_dirty.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
+    /// One text field of the status as it stands ("" when it is not there).
+    pub fn status_text(&self, key: &str) -> String { self.status.lock().unwrap_or_else(|e| e.into_inner()).get(key).and_then(Value::as_str).unwrap_or("").to_string() }
     pub fn write_status_now(&self) {
         *self.status_dirty.lock().unwrap_or_else(|e| e.into_inner()) = false;
         let text = serde_json::to_string_pretty(&Value::Object(self.status.lock().unwrap_or_else(|e| e.into_inner()).clone())).unwrap_or_default();
@@ -232,6 +238,8 @@ impl Host {
     /// The configured providers plus a local Ollama the host found by itself (see detect_local).
     pub fn providers(&self) -> Vec<Provider> {
         let mut v = self.cfg.providers();
+        // 5.87.0: a Claude provider offers the models Claude itself lists for its login (the settings' list until then)
+        { let known = self.claude_models.lock().unwrap_or_else(|e| e.into_inner()); for p in v.iter_mut() { if crate::host::claude_models::is_claude(p) { p.models = crate::host::claude_models::merged(p, known.get(&p.id)).0; } } }
         let d = self.detected.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = &d.ollama_provider { if !v.iter().any(|x| x.id == p.id) { v.push(p.clone()); } }
         v
@@ -267,9 +275,16 @@ fn single_instance(folder: &Folder, update_flag: bool) -> Option<i32> {
             println!("[ai-host] already running (pid {pid}); nothing to do."); return Some(2);
         }
     }
+    // the instance lock, held for the life of this process: the OS lets go of it when the process ends, however it ends
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.instance()) {
+        if f.try_lock().is_err() { println!("[ai-host] already running (another host holds {}); nothing to do.", folder.instance().display()); return Some(2); }
+        let _ = INSTANCE.set(f);
+    }
     let _ = std::fs::write(folder.lock(), std::process::id().to_string());
     None
 }
+/// This process's hold on the folder's instance lock (kept until the process ends).
+static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 fn release_lock(folder: &Folder) {
     if std::fs::read_to_string(folder.lock()).ok().and_then(|t| t.trim().parse::<u32>().ok()) == Some(std::process::id()) { let _ = std::fs::remove_file(folder.lock()); }
 }
@@ -306,7 +321,7 @@ pub async fn run(folder: Folder, selftest: bool, update_flag: bool) -> i32 {
     let http = match pgm_net_internal::client::http_client(Duration::from_secs(20)) { Ok(c) => c, Err(e) => { eprintln!("[ai-host] {e}"); release_lock(&folder); return 1; } };
     let status = json!({ "pid": std::process::id(), "version": VERSION, "native": true, "target": TARGET, "hub": cfg.hub(), "id": cfg.id(), "startedAt": now_ms(), "connected": false, "connectedAt": 0, "lastOkAt": 0, "downSince": 0, "lastError": "", "active": 0, "runs": 0, "lastJobAt": 0, "paused": false, "lastUpdate": "", "lastUpdateAt": 0 });
     let h: H = Arc::new(Host { nickname: Mutex::new(cfg.nickname()), folder: folder.clone(), cfg, link: RwLock::new(link), http, status: Mutex::new(status.as_object().cloned().unwrap_or_default()), status_dirty: Mutex::new(true),
-        active: AtomicUsize::new(0), last_job_at: AtomicU64::new(0), runs: Mutex::new(HashMap::new()), usage: Mutex::new(HashMap::new()), updating: Mutex::new(false), detected: Mutex::new(Detected::default()), update_deferred_since: Mutex::new(0), nudge: tokio::sync::Notify::new(), hub_pin: crate::host::pin::HubPin::new(), pc: Mutex::new(None), brain: Mutex::default() });
+        active: AtomicUsize::new(0), last_job_at: AtomicU64::new(0), runs: Mutex::new(HashMap::new()), usage: Mutex::new(HashMap::new()), updating: Mutex::new(false), detected: Mutex::new(Detected::default()), update_deferred_since: Mutex::new(0), nudge: tokio::sync::Notify::new(), hub_pin: crate::host::pin::HubPin::new(), pc: Mutex::new(None), brain: Mutex::default(), claude_models: Mutex::default(), pending_hello: std::sync::atomic::AtomicBool::new(false) });
     h.write_status_now();
     let (exit_tx, mut exit_rx) = tokio::sync::mpsc::channel::<i32>(4);
     background(h.clone(), exit_tx.clone());
@@ -337,6 +352,15 @@ fn background(h: H, exit: tokio::sync::mpsc::Sender<i32>) {
         let mut tick = 0u64;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await; tick += 1;
+            // 5.87.0: a host in steady use (the team's Work runs back to back) is free for a few seconds between runs;
+            // what waits for "nothing in flight" is done in those seconds, not on a 5-minute tick that rarely meets one
+            let since = *h2.update_deferred_since.lock().unwrap_or_else(|e| e.into_inner());
+            let updating = *h2.updating.lock().unwrap_or_else(|e| e.into_inner());
+            let todo = idle_actions(h2.busy(), h2.pending_hello.load(Ordering::SeqCst), since, now_ms(), updating, h2.folder.update_now().exists());
+            if todo.hello { h2.pending_hello.store(false, Ordering::SeqCst); if h2.link.read().await.key.is_some() { log("what this host offers changed: saying hello again (nothing in flight now)"); h2.link.write().await.key = None; } }
+            if todo.update { tokio::spawn(check_update(h2.clone(), false, e2.clone())); }
+            // `vr-host update` (the control app) asked for one: it waits here until nothing is in flight
+            if todo.update_now { let _ = std::fs::remove_file(h2.folder.update_now()); log("asked to update now"); tokio::spawn(check_update(h2.clone(), true, e2.clone())); }
             if tick % 3 == 0 { h2.set_status(json!({ "active": h2.active.load(Ordering::SeqCst), "runs": h2.runs.lock().unwrap_or_else(|e| e.into_inner()).len(), "lastJobAt": h2.last_job_at.load(Ordering::SeqCst), "paused": h2.folder.off().exists(), "pausedBy": if !h2.folder.off().exists() { "" } else if control::held(&h2.folder) { "hub" } else { "machine" } })); }
             for (file, code, what) in [(h2.folder.stop_now(), 0, "stopping"), (h2.folder.restart_now(), 3, "restarting")] {
                 if !file.exists() { continue; }
@@ -364,7 +388,6 @@ fn background(h: H, exit: tokio::sync::mpsc::Sender<i32>) {
             tokio::time::sleep(Duration::from_secs(20)).await;
             let now = stamp(&h3);
             if now != started && h3.quiet(60000) && !own_config_write(&h3) { log("new code or config here: restarting on it"); let _ = e3.send(3).await; return; }
-            if h3.folder.update_now().exists() && !h3.busy() { let _ = std::fs::remove_file(h3.folder.update_now()); log("asked to update now"); check_update(h3.clone(), true, e3.clone()).await; }
         }
     });
     let h4 = h.clone();
@@ -376,8 +399,20 @@ fn background(h: H, exit: tokio::sync::mpsc::Sender<i32>) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let before = offered(&h5);
         detect_local(&h5).await;
-        if offered(&h5) != before && h5.link.read().await.key.is_some() && !h5.busy() { log("what this host offers changed: saying hello again"); h5.link.write().await.key = None; }
+        crate::host::claude_models::refresh(&h5).await;
+        if offered(&h5) != before && h5.link.read().await.key.is_some() {
+            if !h5.busy() { log("what this host offers changed: saying hello again"); h5.link.write().await.key = None; } else { h5.pending_hello.store(true, Ordering::SeqCst); }
+        }
     } });
+}
+/// What the 2-second loop does now (5.87.0): only while nothing is in flight; a pending hello; an update that has waited
+/// UPDATE_MAX_WAIT_MS for a quiet moment; an update the control app asked for (not while one runs).
+#[derive(Debug, Default, PartialEq)]
+pub struct IdleActions { pub hello: bool, pub update: bool, pub update_now: bool }
+pub fn idle_actions(busy: bool, pending_hello: bool, deferred_since: u64, now: u64, updating: bool, update_asked: bool) -> IdleActions {
+    if busy { return IdleActions::default(); }
+    let update = deferred_since > 0 && now.saturating_sub(deferred_since) >= UPDATE_MAX_WAIT_MS && !updating;
+    IdleActions { hello: pending_hello, update, update_now: !update && update_asked && !updating }
 }
 /// What a hello would offer (provider ids + models, engine names): a change means a new hello.
 fn offered(h: &Host) -> String { format!("{:?}|{:?}", h.providers().iter().map(|p| (p.id.clone(), p.models.clone())).collect::<Vec<_>>(), h.engines().iter().map(|e| e.0.clone()).collect::<Vec<_>>()) }
@@ -396,7 +431,8 @@ fn hello_body(h: &Host) -> Hello {
     let work_jcode = offered.iter().any(|p| p.is_jcode());
     let providers = offered.iter().map(|p| {
         let mut allowed = p.allowed_users.clone(); if p.share_with_group { allowed.push("@group".into()); }
-        OfferedProvider { id: p.id.clone(), kind: p.relay_kind().to_string(), label: p.label.clone(), models: p.models.clone(), allowed_users: allowed, max5h: p.max5h, max7d: p.max7d }
+        let names = if crate::host::claude_models::is_claude(p) { crate::host::claude_models::merged(p, h.claude_models.lock().unwrap_or_else(|e| e.into_inner()).get(&p.id)).1 } else { Default::default() };
+        OfferedProvider { id: p.id.clone(), kind: p.relay_kind().to_string(), label: p.label.clone(), models: p.models.clone(), allowed_users: allowed, max5h: p.max5h, max7d: p.max7d, model_names: (!names.is_empty()).then_some(names) }
     }).collect();
     Hello { nonce: pgm_core_internal::crypto::random_hex(16), user: h.cfg.user(), providers, engines: h.engines().into_iter().map(|(k, _)| k).collect(), pc: h.cfg.pc_folder().is_some(),
         version: VERSION.to_string(), os: if cfg!(windows) { "win32".into() } else if cfg!(target_os = "macos") { "darwin".into() } else { "linux".into() }, caps: pgm_net_internal::hostlink::caps_for(work_jcode),
@@ -405,6 +441,7 @@ fn hello_body(h: &Host) -> Hello {
 }
 async fn hello(h: &H, exit: &tokio::sync::mpsc::Sender<i32>) -> Result<()> {
     detect_local(h).await;
+    crate::host::claude_models::refresh(h).await;
     check_logins(h);
     let body = hello_body(h);
     let a = h.link.write().await.hello(&body).await?;
@@ -655,21 +692,46 @@ pub async fn check_update(h: H, now: bool, exit: tokio::sync::mpsc::Sender<i32>)
     let r = do_update(&h).await;
     *h.updating.lock().unwrap_or_else(|e| e.into_inner()) = false;
     *h.update_deferred_since.lock().unwrap_or_else(|e| e.into_inner()) = 0; // looked: the next wait starts again
-    match r { Ok(true) => { h.write_status_now(); let _ = exit.send(3).await; } Ok(false) => {} Err(e) => note_update(&h, &format!("update skipped: {e}")) }
+    match r {
+        Ok(Looked::Updated) => { h.set_status(json!({ "updateBlocked": "" })); h.write_status_now(); let _ = exit.send(3).await; }
+        // the hub has nothing for the target this copy was built for: it can never update here. Said in the status (the
+        // control app shows it), and as the last update's result once and whenever its owner asks (their wait ends)
+        Ok(Looked::NoBuild(why)) => { let first = h.status_text("updateBlocked") != why; h.set_status(json!({ "updateBlocked": why })); if now || first { note_update(&h, &why); } }
+        // nothing to take: an answer for the person who asked; an automatic look says nothing
+        Ok(Looked::Nothing { why, release }) => { if release { h.set_status(json!({ "updateBlocked": "" })); } if now && !why.is_empty() { note_update(&h, &why); } }
+        Err(e) => note_update(&h, &format!("update skipped: {e}")),
+    }
 }
-async fn do_update(h: &H) -> Result<bool> {
+/// How a look for an update ended.
+enum Looked {
+    /// swapped in: restart on it
+    Updated,
+    /// the hub has no release for this program's target
+    NoBuild(String),
+    /// nothing taken, and why (for the person who asked); `release`: the hub does have a release for this target
+    Nothing { why: String, release: bool },
+}
+async fn do_update(h: &H) -> Result<Looked> {
+    let nothing = |why: &str, release: bool| Ok(Looked::Nothing { why: why.to_string(), release });
     let link = h.link.read().await;
-    if link.key.is_none() { return Ok(false); }
+    if link.key.is_none() { return nothing("not connected to the hub yet: it looks for an update right after it connects", false); }
     let r = link.get(&format!("/node/update/bin?app=vr-host&target={TARGET}")).timeout(Duration::from_secs(20)).send().await?;
-    if !r.status().is_success() { return Ok(false); } // an older hub hands out no binaries
+    if !r.status().is_success() { // 404: nothing built for this target (or an older hub that hands out no binaries)
+        let (blocked, why) = pgm_dist_internal::update::no_release("vr-host", TARGET, r.status().as_u16());
+        return if blocked { Ok(Looked::NoBuild(why)) } else { nothing(&why, false) };
+    }
     let signed: pgm_dist_internal::update::Signed = r.json().await?;
     let m = pgm_dist_internal::update::verify(&signed, Some(link.token()))?;
+    let v = if m.version.is_empty() { m.commit.chars().take(7).collect::<String>() } else { m.version.clone() };
     let bad = std::fs::read_to_string(h.folder.bad()).unwrap_or_default();
-    if !bad.trim().is_empty() && (bad.trim() == m.commit || bad.trim() == m.version) { return Ok(false); }
+    if !bad.trim().is_empty() && (bad.trim() == m.commit || bad.trim() == m.version) { return nothing(&format!("the hub's {v} was tried here and did not reach the hub: not taken again"), true); }
     let exe = std::env::current_exe()?;
     let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let Some(f) = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == name.trim_end_matches(".exe")) else { return Ok(false) };
-    if pgm_core_internal::crypto::sha256_hex(&std::fs::read(&exe)?) == f.sha256 { return Ok(false); } // already this one
+    let Some(f) = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == name.trim_end_matches(".exe")) else { return nothing(&format!("the hub's release has no file for this program ({name})"), true) };
+    // 5.103.3: the release's other programs next to this one (vr-hostw.exe, the window-less starter the sign-in and the
+    // boot task run) follow too; before, only the running program was swapped and the starter stayed on its first build
+    refresh_companions(&link, &m, &exe, &name).await;
+    if pgm_core_internal::crypto::sha256_hex(&std::fs::read(&exe)?) == f.sha256 { return nothing(&format!("already on the hub's build ({v})"), true); } // already this one
     let d = link.get(&format!("/node/update/bin/file?app=vr-host&target={TARGET}&name={}", pgm_core_internal::text::urlencode(&f.name))).timeout(Duration::from_secs(300)).send().await?;
     if !d.status().is_success() { return Err(Error::msg(format!("the download answered {}", d.status().as_u16()))); }
     let bytes = d.bytes().await?.to_vec();
@@ -681,12 +743,55 @@ async fn do_update(h: &H) -> Result<bool> {
     let st = pgm_dist_internal::update::selftest(&stage, &["--config", &h.folder.config.display().to_string()]);
     let _ = std::fs::remove_file(&stage);
     st?;
-    if h.busy() { return Ok(false); } // a job came in meanwhile: next time
+    if h.busy() { return nothing("a job came in meanwhile: the update waits for the next quiet moment", true); } // next time
     pgm_dist_internal::update::swap_in(&exe, &bytes, &f.sha256)?;
     if h.folder.f("VERSION.txt").exists() && !m.version.is_empty() { let _ = std::fs::write(h.folder.f("VERSION.txt"), format!("{}\n", m.version)); } // the download's note follows the program
     let _ = std::fs::write(h.folder.trial(), json!({ "bin": true, "from": VERSION, "to": if m.version.is_empty() { m.commit.clone() } else { m.version.clone() }, "starts": 0 }).to_string());
     note_update(h, &format!("updated from the hub to {} ({}): restarting on it", m.version, f.name));
-    Ok(true)
+    Ok(Looked::Updated)
+}
+
+/// The release's files that sit next to this program and differ from it: the ones to replace (never this program itself,
+/// never a file that is not there: a release file this install never had is not added).
+pub fn companions_to_refresh<'a>(files: &'a [pgm_net_internal::hostlink::ManifestFile], dir: &Path, own: &str) -> Vec<&'a pgm_net_internal::hostlink::ManifestFile> {
+    files.iter().filter(|f| {
+        if f.name == own || f.name.trim_end_matches(".exe") == own.trim_end_matches(".exe") || f.name.contains(['/', '\\']) || f.name.starts_with('.') { return false; }
+        match std::fs::read(dir.join(&f.name)) { Ok(b) => pgm_core_internal::crypto::sha256_hex(&b) != f.sha256, Err(_) => false }
+    }).collect()
+}
+/// Brings the companions up to the signed release: each one downloaded, checked against the manifest, swapped in (a
+/// running starter can be renamed on every system; it runs the new one from its next start). A failure is logged and
+/// tried again at the next update check; it never stops the update of the host itself.
+async fn refresh_companions(link: &HubLink, m: &pgm_dist_internal::update::Manifest, exe: &Path, own: &str) {
+    let Some(dir) = exe.parent() else { return };
+    for f in companions_to_refresh(&m.files, dir, own) {
+        let r: Result<()> = async {
+            let d = link.get(&format!("/node/update/bin/file?app=vr-host&target={TARGET}&name={}", pgm_core_internal::text::urlencode(&f.name))).timeout(Duration::from_secs(300)).send().await?;
+            if !d.status().is_success() { return Err(Error::msg(format!("the download answered {}", d.status().as_u16()))); }
+            let bytes = d.bytes().await?.to_vec();
+            pgm_dist_internal::update::swap_in(&dir.join(&f.name), &bytes, &f.sha256)?;
+            let _ = std::fs::remove_file(dir.join(format!("{}.old", f.name))); // may still be running: then it goes next time
+            Ok(())
+        }.await;
+        match r { Ok(()) => log(format!("updated {} from the hub to {}", f.name, m.version)), Err(e) => log(format!("could not update {}: {e} (tried again at the next update check)", f.name)) }
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    /// 5.87.0: a host in steady use is free for seconds between runs; an update that has waited 30 minutes and a pending
+    /// hello take those seconds, and nothing happens while anything is in flight
+    #[test]
+    fn what_waits_for_nothing_in_flight_happens_in_the_first_free_seconds() {
+        let t0 = 10_000_000;
+        let waited = t0 + UPDATE_MAX_WAIT_MS;
+        assert_eq!(idle_actions(true, true, t0, waited, false, true), IdleActions::default(), "in flight: nothing");
+        assert_eq!(idle_actions(false, true, t0, waited, false, false), IdleActions { hello: true, update: true, update_now: false });
+        assert_eq!(idle_actions(false, false, t0, waited - 1, false, false), IdleActions::default(), "not yet 30 minutes: the normal quiet wait");
+        assert_eq!(idle_actions(false, false, t0, waited, true, true), IdleActions::default(), "an update already runs");
+        assert_eq!(idle_actions(false, false, 0, waited, false, true), IdleActions { hello: false, update: false, update_now: true }, "asked for one: now");
+    }
 }
 
 #[cfg(test)]
@@ -727,6 +832,24 @@ mod tests {
         assert_ne!(call("read", json!({ "path": state.join("scope.json").display().to_string() })).await["ok"], json!(true));
         let audit = std::fs::read_to_string(state.join("machine-audit.jsonl")).unwrap();
         assert!(audit.lines().count() >= 10 && !audit.contains("héllo"), "every call leaves a line, never contents");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R-host-starter: an update brings the starter (vr-hostw) along, never the running program itself, never a file that is not there
+    #[test]
+    fn the_starter_follows_the_release() {
+        use pgm_net_internal::hostlink::ManifestFile;
+        let d = std::env::temp_dir().join(format!("vr-companions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("vr-host.exe"), "host-old").unwrap();
+        std::fs::write(d.join("vr-hostw.exe"), "starter-old").unwrap();
+        let sha = |s: &str| pgm_core_internal::crypto::sha256_hex(s.as_bytes());
+        let mf = |n: &str, s: &str| ManifestFile { name: n.into(), sha256: sha(s), size: Some(s.len() as u64) };
+        let files = vec![mf("vr-host.exe", "host-new"), mf("vr-hostw.exe", "starter-new"), mf("vr-host", "linux"), mf("../evil.exe", "x")];
+        let pick: Vec<String> = super::companions_to_refresh(&files, &d, "vr-host.exe").iter().map(|f| f.name.clone()).collect();
+        assert_eq!(pick, vec!["vr-hostw.exe".to_string()], "the starter only: not the running program, not the Linux file it never had, never a path");
+        std::fs::write(d.join("vr-hostw.exe"), "starter-new").unwrap();
+        assert!(super::companions_to_refresh(&files, &d, "vr-host.exe").is_empty(), "already the release's: nothing to do");
         let _ = std::fs::remove_dir_all(&d);
     }
 

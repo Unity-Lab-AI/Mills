@@ -1,0 +1,10 @@
+{
+  "about": "group: a frame (the storyboard's container) around the items, 16 px padding; the members' coordinates become frame-relative so nothing moves on the board",
+  "doc": { "items": { "c1": { "kind": "card", "x": 100, "y": 100, "w": 240, "h": 160 }, "c2": { "kind": "card", "x": 400, "y": 100, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "group", "ids": ["c1", "c2"], "props": { "title": "Pair" } }],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 16, "y": 16, "w": 240, "h": 160, "parent": "f3", "props": {} },
+    "c2": { "id": "c2", "kind": "card", "x": 316, "y": 16, "w": 240, "h": 160, "parent": "f3", "props": {} },
+    "f3": { "id": "f3", "kind": "frame", "x": 84, "y": 84, "w": 572, "h": 192, "parent": null, "props": { "title": "Pair" } } },
+    "links": {}, "meta": {} }
+}

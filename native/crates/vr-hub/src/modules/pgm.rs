@@ -132,6 +132,12 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
             TokenWho::Machine => { audit::record("", "pgm.whoami", "", json!({ "refused": "machine" }), &ip); answer(403, json!({ "error": "A linked machine's token is not a sign-in." })) }
             TokenWho::Unknown => { audit::record("", "pgm.whoami", "", json!({ "refused": "unknown" }), &ip); answer(401, json!({ "error": "Unknown or expired token." })) }
         },
+        // T-450: the person's absences, for keep-warm on the team's key (plans/keep-warm-v2.md)
+        "away" if get => {
+            let u = r.param("user").unwrap_or_default().trim().to_lowercase();
+            let Some(a) = acct(&u) else { return no_user(&u) };
+            answer(200, pgm_ai_internal::activity::away_view(&a.dir, pgm_core_internal::now_ms()))
+        }
         "models" if get => {
             let u = r.param("user").unwrap_or_default().trim().to_lowercase();
             if acct(&u).is_none() { return no_user(&u); }
@@ -142,7 +148,7 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
         "route" if post => {
             let (u, pair) = (sv("user").to_lowercase(), sv("pair"));
             if acct(&u).is_none() { return no_user(&u); }
-            match pgm_ai_internal::openrouter::pgm_route(&*ah, &u, &pair) {
+            match pgm_ai_internal::openrouter::pgm_route(&*ah, &u, &pair).await {
                 Ok(v) => { audit::record(&u, "pgm.route", &pair, json!({ "ok": true, "kind": v["kind"], "model": v["model"] }), &ip); answer(200, v) }
                 Err((st, e)) => { audit::record(&u, "pgm.route", &pair, json!({ "ok": false, "status": st }), &ip); answer(st, json!({ "error": e })) }
             }
@@ -156,7 +162,9 @@ pub async fn api(hub: &Arc<Hub>, r: &Req, rest: &str) -> Routed {
             if pair.is_empty() || !matches!(kind.as_str(), "team" | "mine") { return answer(400, json!({ "error": "A charge names the pair and its kind (\"team\" or \"mine\", as route said)." })); }
             let (p, routed) = pgm_ai_internal::openrouter::pgm_charge_provider(&*ah, &u, &pair, kind == "mine");
             let model = if model.is_empty() { routed.clone() } else { model.chars().take(120).collect() };
-            let native = json!({ "prompt_tokens": tin, "completion_tokens": tout, "total_tokens": tin + tout, "cost": usd });
+            // T-400 (add-only): a newer server also says what of tokensIn came from the cache and what was written to it
+            let (cr, cw) = (b["cacheRead"].as_u64().unwrap_or(0).min(tin), b["cacheWrite"].as_u64().unwrap_or(0).min(tin));
+            let native = json!({ "prompt_tokens": tin, "completion_tokens": tout, "total_tokens": tin + tout, "cost": usd, "prompt_tokens_details": { "cached_tokens": cr, "cache_write_tokens": cw } });
             pgm_ai_internal::gateway::charge_external(&ah, &u, &key(), &p, &routed, &model, &native);
             audit::record(&u, "pgm.charge", &pair, json!({ "kind": kind, "usd": usd, "tokensIn": tin, "tokensOut": tout, "model": model }), &ip);
             answer(200, json!({ "ok": true }))

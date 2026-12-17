@@ -25,14 +25,31 @@
 //!
 //! - [`repomap`]: a source tree as symbols with signatures, not bodies, ranked by how often other files mention them
 //!   and fitted to a token budget; byte-stable for an unchanged tree so it caches as a prefix
+//! - [`autodoc`]: the auto-documentation's readers (T-424): a Rust or JavaScript file's header, public items with
+//!   signatures and doc comments, routes, MCP tools, config keys, programs, versions and data keys, built on repomap
 //! - [`replay`]: an exact-match response cache keyed by (provider, model, canonical request), plus an opt-in semantic
 //!   near-miss lookup that is allowed for plain questions only
 //! - [`route`]: prefix-cache locality for local and shared backends: a session stays on the backend that holds its
 //!   prefix; vLLM `/metrics` parsing
+//! - [`wire`]: the OpenAI-chat wire (OpenRouter): the system prompt's cache breakpoints (one per cache epoch), placed
+//!   by the planner and never past the providers' 4, and a conversation's sticky `session_id`
+//! - [`cachestats`]: the cache over time (hit ratio, pauses, expiries, keep-warm played on the timeline, the window
+//!   weights); [`keepwarm`]: when to ping a session's prefix; [`epoch`]: when a compaction pays
+//! - [`away`]: when a person is actually there and how soon they are likely back (learned absences); [`cachelife`]: how
+//!   long each endpoint's cache really lives (learned from touches); keep-warm's money rule uses both
+//! - [`costroute`]: which endpoint is cheapest for the workload as it is used (cache-read prices, the price tiers in
+//!   force), the health gate, when a warm session should move, and a local backoff per endpoint
 //!
 //! Each arrives behind a switch with the ledger measuring it first.
 
 pub mod assembly;
+pub mod autodoc;
+pub mod away;
+pub mod cachelife;
+pub mod cachestats;
+pub mod costroute;
+pub mod epoch;
+pub mod keepwarm;
 pub mod ledger;
 pub mod replay;
 pub mod repomap;
@@ -42,6 +59,7 @@ pub mod route;
 pub mod shape;
 pub mod simulate;
 pub mod tokens;
+pub mod wire;
 
 /// A short content hash (SHA-256, first 12 hex chars): enough to say "the same bytes", never used as a secret.
 pub fn short_hash(text: &str) -> String {

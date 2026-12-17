@@ -1,0 +1,6 @@
+{
+  "about": "disconnect: nothing matched",
+  "doc": { "items": { "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 } } },
+  "commands": [{ "type": "disconnect", "item": "c1" }],
+  "expect": { "error": "no such link", "index": 0 }
+}

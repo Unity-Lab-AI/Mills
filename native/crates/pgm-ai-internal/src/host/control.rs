@@ -80,6 +80,13 @@ pub fn secrets_of(h: &crate::host::runner::Host) -> Vec<String> {
     v
 }
 
+/// How this host is started at boot, as the program that runs it last found (`{ mode, ok, atBoot, why }`; the native
+/// host's vr-host checks it at start and every few minutes): sent in the report, so the hub can say "won't come back
+/// after a reboot". Null until it is set (an older hub ignores the field).
+static BOOT: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
+pub fn set_boot(v: Value) { *BOOT.lock().unwrap_or_else(|e| e.into_inner()) = v; }
+pub fn boot() -> Value { BOOT.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+
 /// What the hub gets about this host every ~15 s: counts, times, windows and login state; never a message or a path.
 pub fn report(h: &crate::host::runner::Host) -> Value {
     let st = h.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -90,8 +97,8 @@ pub fn report(h: &crate::host::runner::Host) -> Value {
     json!({ "version": VERSION, "target": TARGET, "native": true, "startedAt": st.get("startedAt").cloned().unwrap_or(json!(0)),
         "paused": off, "pausedBy": if !off { "" } else if held(&h.folder) { "hub" } else { "machine" },
         "active": h.active.load(Ordering::SeqCst), "runs": h.runs.lock().unwrap_or_else(|e| e.into_inner()).len(), "lastJobAt": h.last_job_at.load(Ordering::SeqCst),
-        "lastUpdate": st.get("lastUpdate").cloned().unwrap_or(json!("")), "lastUpdateAt": st.get("lastUpdateAt").cloned().unwrap_or(json!(0)), "pending": st.get("pending").cloned().unwrap_or(json!("")),
-        "usage": usage, "logins": logins, "at": now_ms() })
+        "lastUpdate": st.get("lastUpdate").cloned().unwrap_or(json!("")), "updateBlocked": st.get("updateBlocked").cloned().unwrap_or(json!("")), "lastUpdateAt": st.get("lastUpdateAt").cloned().unwrap_or(json!(0)), "pending": st.get("pending").cloned().unwrap_or(json!("")),
+        "usage": usage, "logins": logins, "boot": boot(), "at": now_ms() })
 }
 
 /// Applies one control and answers `{ ok, result, lines? }`.

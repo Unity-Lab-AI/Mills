@@ -74,6 +74,8 @@ pub struct OfferedProvider {
     #[serde(rename = "allowedUsers")] pub allowed_users: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub max5h: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub max7d: Option<f64>,
+    /// VibeRoller 5.87.0 (add-only): a model's display name ("Claude Fable 5.2"), for the models Claude itself listed.
+    #[serde(rename = "modelNames", skip_serializing_if = "Option::is_none")] pub model_names: Option<std::collections::BTreeMap<String, String>>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Hello {

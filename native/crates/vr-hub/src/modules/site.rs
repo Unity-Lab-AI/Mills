@@ -42,7 +42,32 @@ pub fn status(hub: &Hub, r: &crate::front::Req) -> Value {
     if let Some(b) = hub.mods.sync.get() { v["sync"] = b.summary(); }
     // the dev hub borrowing live's AI hosts (T-335, add-only): lending or not, why not, when it last asked, how many hosts
     if let Some(p) = hub.mods.ai.peer.get() { v["aiPeer"] = p.summary(); }
+    // a restart asked for and not done yet (add-only): since when, and what it waits for
+    if let Some(p) = restart_pending(hub) { v["restartPending"] = p; }
     v
+}
+/// A graceful restart asked for (bridge/.restart) that waits for replies in progress: `since` (ISO, from the flag's
+/// time) and `sinceMs`, `waitingFor` (how many things are busy: each Work run, plus the API, Unity and the Unity room
+/// when busy), `runs` (Work runs), `oldestRunSince` (ms, null when none), `others` (the busy parts that are not Work
+/// runs). None when no restart is asked for.
+///
+/// Why it waits and is never forced (a deploy waited 38 minutes for one long run, 2026-12-01): a Work run's Claude Code process and the page's
+/// stream belong to this process. Cutting a run "between turns" and resuming it with `--resume` after the restart was
+/// looked at and not done: the hub sees a turn end on the stream, but not whether a tool the model just called (a build,
+/// a git push, a file write on a linked machine) has run its side effects, a resumed run would be a new run started by
+/// nobody with no page attached, and runs on AI hosts and Unity rooms have no such boundary at all. Going live never
+/// cuts anyone off (team law), so the restart still waits; this says how long and for what, and the auto-deploy log
+/// repeats it every 10 minutes.
+pub fn restart_pending(hub: &Hub) -> Option<Value> {
+    let flag = hub.root.join(".restart");
+    let since = std::fs::metadata(&flag).ok()?.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let (runs, oldest) = hub.mods.work.runs_summary();
+    let mut others = vec![];
+    if hub.mods.api.busy() { others.push("api"); }
+    if hub.mods.unity.busy() { others.push("unity"); }
+    if super::unity_routes::room_busy(hub) { others.push("unityRoom"); }
+    let iso = chrono::DateTime::from_timestamp_millis(since as i64).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default();
+    Some(json!({ "since": iso, "sinceMs": since, "waitingFor": runs + others.len(), "runs": runs, "oldestRunSince": oldest, "others": others }))
 }
 /// The DEV band (T-327): on the dev hub every page says so at its top (in the page's flow, so it covers no control) and
 /// its title starts with "DEV · "; the page script keeps that prefix on every title it sets (it looks for #devBand, so
@@ -59,9 +84,21 @@ fn dev_band(hub: &Hub) -> Option<String> {
 /// those answer 503 and the page retries). Without run.js it says to restart it by hand.
 pub async fn restart_when_asked(hub: Arc<Hub>) {
     let flag = hub.root.join(".restart");
+    let mut said = 0u64; // (every 10 minutes of waiting, the hub's log says what for)
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        if !flag.exists() || busy(&hub) { continue; }
+        if !flag.exists() { said = 0; continue; }
+        if busy(&hub) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            if let Some(p) = restart_pending(&hub) {
+                let since = p["sinceMs"].as_u64().unwrap_or(now);
+                if now.saturating_sub(since) >= 600_000 && now.saturating_sub(said) >= 600_000 {
+                    said = now;
+                    println!("[vr-hub] Restart pending since {} ({} min): waiting for {} run(s) in progress{}.", p["since"].as_str().unwrap_or(""), now.saturating_sub(since) / 60_000, p["waitingFor"], if p["others"].as_array().map(|a| a.is_empty()).unwrap_or(true) { String::new() } else { format!(" (busy too: {})", p["others"]) });
+                }
+            }
+            continue;
+        }
         let _ = std::fs::remove_file(&flag);
         if std::env::var("MILLS_SUPERVISED").is_err() { println!("[vr-hub] Restart requested, but this hub was started without run.js (start.bat / start.sh): restart it by hand."); continue; }
         println!("[vr-hub] Restart requested: picking up the new code / config now.");
@@ -69,10 +106,6 @@ pub async fn restart_when_asked(hub: Arc<Hub>) {
     }
 }
 fn mime(ext: &str) -> &'static str { match ext { "html" => "text/html", "js" => "text/javascript", "css" => "text/css", "svg" => "image/svg+xml", "png" => "image/png", "webmanifest" => "application/manifest+json", "json" => "application/json", _ => "application/octet-stream" } }
-fn public_url(hub: &Hub) -> String {
-    let u = hub.cfg.get("publicUrl").and_then(Value::as_str).unwrap_or("").trim_end_matches('/').to_lowercase();
-    if regex::Regex::new(r"^https://[a-z0-9.-]+(:\d+)?$").unwrap().is_match(&u) { u } else { String::new() }
-}
 /// GET of anything that is not /api/: web/<path> (index.html for /).
 pub fn page(hub: &Arc<Hub>, path: &str) -> Routed {
     let web = hub.root.join("..").join("web");
@@ -87,7 +120,6 @@ pub fn page(hub: &Arc<Hub>, path: &str) -> Routed {
     if name == "index.html" {
         let Ok(mut html) = std::fs::read_to_string(&f) else { return nf() };
         html = html.replace("__MILLS_SERVED__", "hub");
-        let pu = public_url(hub); if !pu.is_empty() { html = html.replace("__MILLS_HUB_HOST__", &pu); }
         if let Some(band) = dev_band(hub) {
             html = html.replacen("<title>", "<title>DEV · ", 1).replacen("<head>", "<head>\n<meta name=\"robots\" content=\"noindex, nofollow\">", 1);
             // the body tag at the start of a line (the stylesheet's comments mention "<body>" too)
@@ -111,8 +143,8 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     let st = w.state(a); let prefs = std::fs::read_to_string(a.dir.join("state.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["prefs"].clone()).filter(Value::is_object).unwrap_or(json!({}));
     let (build, mods) = hub.mods.build.get(hub);
     let s = |k: &str| st[k].as_str().unwrap_or("").to_string();
-    let mut v = json!({ "ok": true, "username": a.username, "display": a.display, "admin": a.admin, "models": hub.cfg.get("models").cloned().unwrap_or(json!([])), "model": s("model"), "defaultModel": w.default_model_of(a),
-        "project": w.project_of(a), "projects": w.project_list(), "prefs": prefs, "share": w.share_of(&a.username),
+    let mut v = json!({ "ok": true, "username": a.username, "display": a.display, "admin": a.admin, "models": ai.claude_models() /* the configured ones and those an AI host discovered */, "model": s("model"), "defaultModel": w.default_model_of(a),
+        "project": w.project_of(a), "projects": w.project_list_for(a) /* T-460 */, "prefs": prefs, "share": w.share_of(&a.username),
         "provider": if s("provider").is_empty() { "host".to_string() } else { s("provider") }, "effectiveProvider": w.effective(ai, &a.username, &s("provider")).map(|p| p["id"].clone()).unwrap_or(json!("")),
         "defaultProvider": w.default_for(ai, &a.username).map(|p| p["id"].clone()).unwrap_or(json!("")), "hubClaude": hub.cfg.get("hubClaude") != Some(&json!(false)),
         "providers": super::work::providers_list(&**hub, &a.username), "version": build.split('+').next().unwrap_or(""), "build": build, "versions": mods,
@@ -121,5 +153,10 @@ pub fn check(hub: &Arc<Hub>, a: &Account) -> Value {
     if let Some(p) = super::pgm::check_field(hub) { v["pgmServer"] = p; }
     // T-379: the person's site role and permissions, the message of the day, the default theme (add-only)
     v["site"] = super::siteadmin::check_field(hub, a);
+    // T-460 (add-only): whether this account is in the team. One outside it is never shown the team's AI: not the host's
+    // Claude, not the AI hosts' state (its providers list already leaves them out)
+    let team = hub.mods.auth.in_team(&a.username);
+    v["team"] = json!(team);
+    if !team { v["hubClaude"] = json!(false); v["aiNodes"] = json!([]); }
     v
 }

@@ -1,0 +1,11 @@
+# VibeRoller's nightly tests at 03:17 (deploy/nightly-tests.sh)
+#   systemctl --user list-timers viberoller-nightly-tests      journalctl --user -u viberoller-nightly-tests -n 20
+[Unit]
+Description=VibeRoller: the nightly full test run at 03:17
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

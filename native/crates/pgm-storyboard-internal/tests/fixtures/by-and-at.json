@@ -1,0 +1,12 @@
+{
+  "about": "by / at (the fixture's top-level by and at, as the service stamps who changed what): on what the patch adds or changes, not on the rest; unknown fields on the document and its items are kept",
+  "doc": { "schema": 1, "seq": 1, "items": { "c1": { "id": "c1", "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160, "parent": null, "props": {}, "mood": "calm" } }, "links": {}, "meta": { "storyboard": { "name": "b" } }, "plugin": { "a": 1 } },
+  "by": "sponge", "at": 5,
+  "commands": [{ "type": "add", "kind": "sticky", "x": 300, "y": 0, "props": { "text": "note" } }, { "type": "connect", "from": "c1", "to": "s2" }],
+  "expect": { "schema": 1, "seq": 3, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160, "parent": null, "props": {}, "mood": "calm" },
+    "s2": { "id": "s2", "kind": "sticky", "x": 300, "y": 0, "w": 160, "h": 120, "parent": null, "props": { "text": "note" }, "by": "sponge", "at": 5 } },
+    "links": {
+    "l3": { "id": "l3", "from": { "item": "c1", "port": "out" }, "to": { "item": "s2", "port": "in" }, "props": { "kind": "flow" }, "by": "sponge", "at": 5 } },
+    "meta": { "storyboard": { "name": "b" } }, "plugin": { "a": 1 } }
+}

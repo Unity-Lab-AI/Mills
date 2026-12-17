@@ -18,7 +18,7 @@ fail() { echo "trial: $*"; exit 1; }
 V=$(sed -n 's/.*"project"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$APP/versions.json" | head -n 1)
 # the copy: settings, the small data, the page (the big folders stay out: pictures, archives, API runs)
 LIST=''
-for p in versions.json web bridge/config.json bridge/config.local.json bridge/profiles bridge/gateway Chat Board Notes; do [ -e "$APP/$p" ] && LIST="$LIST $p"; done
+for p in versions.json web bridge/config.json bridge/config.local.json bridge/profiles bridge/gateway Chat Board Notes Rules; do [ -e "$APP/$p" ] && LIST="$LIST $p"; done
 for p in "$APP"/bridge/*.json; do [ -f "$p" ] && LIST="$LIST bridge/$(basename "$p")"; done
 # shellcheck disable=SC2086
 (cd "$APP" && tar -cf - --exclude='*.tmp' --exclude='*.log' $LIST 2>/dev/null) | (cd "$T" && tar -xf -) || fail "could not copy the data"

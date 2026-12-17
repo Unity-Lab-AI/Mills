@@ -40,7 +40,7 @@ pub fn jcode_spec(p: &Provider, payload: &Value, dir: &Path, jcode_root: &Path, 
     let resume = payload["resume"].as_str().filter(|s| !s.is_empty());
     let input = payload["message"].as_str().unwrap_or("");
     hx.command(&RunContext { prov: &prov, input, resume, model: "", state_model: payload["stateModel"].as_str().unwrap_or(""), acct_dir: &acct_dir, cwd: dir,
-        system_prompt: payload["systemPrompt"].as_str().unwrap_or(""), mcp_json: mcp, mcp_config: Path::new(""), permission_mode: "", allowed_tools: &[], add_dirs: &[], claude_command: "", claude_args: &[] })
+        system_prompt: payload["systemPrompt"].as_str().unwrap_or(""), mcp_json: mcp, mcp_config: Path::new(""), permission_mode: "", allowed_tools: &[], add_dirs: &[], claude_command: "", claude_args: &[], stream_input: false })
 }
 
 fn valid_user(u: &str) -> bool { !u.is_empty() && u.len() <= 32 && u.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') }
@@ -146,6 +146,8 @@ pub async fn work_job(h: H, job: Job) {
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     if p.kind == "claude-cli" && !p.config_dir.is_empty() { c.env("CLAUDE_CONFIG_DIR", &p.config_dir); }
     if p.kind == "anthropic" && !p.api_key.is_empty() { c.env("ANTHROPIC_API_KEY", &p.api_key); }
+    // a Work run's Claude fans out at most 5 subagents at once (its own default is 20; `work.maxConcurrentSubagents` moves it)
+    if jspec.is_none() { if let Some((k, v)) = harness::claude_subagent_env(&Value::Object(w)) { c.env(k, v); } }
     if let Some(env) = payload["env"].as_object() { for (k, v) in env { if let Some(v) = v.as_str() { c.env(k, v); } } }
     let pe = |k: &str| payload["env"][k].as_str().unwrap_or("").to_string();
     let who: String = payload["account"].as_str().unwrap_or("").chars().filter(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || *ch == '-').collect();

@@ -103,10 +103,15 @@ pub fn window(lines: &[Line], now: u64, len: Option<u64>, from: u64, cap: f64) -
     (usd(spent), frees)
 }
 /// A key's three windows now: `[(name, spent, limit, frees_at)]` (limit None = no limit; frees_at only when it is reached).
-pub fn windows(hub: &dyn AiHub, p: &Value) -> Vec<(&'static str, f64, Option<f64>, Option<u64>)> {
-    let [c5, c7, cm] = limits_of(p); let now = now_ms(); let (id, legacy) = (s(p, "id"), legacy_key(hub));
+pub fn windows(hub: &dyn AiHub, p: &Value) -> Vec<(&'static str, f64, Option<f64>, Option<u64>)> { windows_of(hub, p, None, limits_of(p)) }
+/// One person's three windows on a key (T-460: a person the key is shared with, against the caps of their share): only the
+/// ledger lines of that key carrying that user count. Same shape as [`windows`].
+pub fn user_windows(hub: &dyn AiHub, p: &Value, user: &str, caps: [Option<f64>; 3]) -> Vec<(&'static str, f64, Option<f64>, Option<u64>)> { windows_of(hub, p, Some(user), caps) }
+/// The windows of a key's ledger lines (all of them, or one user's) against these caps.
+fn windows_of(hub: &dyn AiHub, p: &Value, user: Option<&str>, caps: [Option<f64>; 3]) -> Vec<(&'static str, f64, Option<f64>, Option<u64>)> {
+    let [c5, c7, cm] = caps; let now = now_ms(); let (id, legacy) = (s(p, "id"), legacy_key(hub));
     with_ledger(hub, |l| {
-        let mine = of_key(&l.lines, &id, &legacy);
+        let mine: Vec<Line> = of_key(&l.lines, &id, &legacy).into_iter().filter(|x| user.is_none_or(|u| x.user == u)).collect();
         let big = f64::INFINITY;
         let (a, af) = window(&mine, now, Some(H5), now.saturating_sub(H5), c5.unwrap_or(big));
         let (b, bf) = window(&mine, now, Some(D7), now.saturating_sub(D7), c7.unwrap_or(big));
@@ -119,7 +124,8 @@ pub fn session_spend(hub: &dyn AiHub, session: &str, key: &str) -> (f64, u64) {
     if session.is_empty() { return (0.0, 0); }
     with_ledger(hub, |l| { let ls: Vec<&Line> = l.lines.iter().filter(|x| x.session == session && (key.is_empty() || x.key == key)).collect(); (usd(ls.iter().map(|x| x.usd).sum()), ls.len() as u64) })
 }
-fn when(ms: u64) -> String { chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default() }
+/// A time as the refusals say it ("2026-12-05 14:00 UTC").
+pub fn when(ms: u64) -> String { chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default() }
 /// The plain refusal when a key is at or over one of its limits (None = it may be used: no limits, or under them).
 pub fn refusal(hub: &dyn AiHub, p: &Value) -> Option<String> {
     if limits_of(p).iter().all(Option::is_none) { return None; }
@@ -187,6 +193,15 @@ pub async fn status(hub: &dyn AiHub, p: &Value, session: Option<&str>) -> Value 
 }
 /// What a person who may not change the key sees of it: no management-key flag.
 fn public(mut v: Value, edit: bool) -> Value { v["mayEdit"] = json!(edit); if !edit { if let Some(o) = v.as_object_mut() { o.remove("hasManagementKey"); } } v }
+/// T-460: a key shared with this person by name (not theirs, and not a team key they reach as a teammate) loses what
+/// OpenRouter says of the owner's key and account (its limit and counters, the credits, its last four characters), and says
+/// `sharedWithMe: true`; their own share, its caps and spend, is GET /api/openrouter/shares (openrouter_share.rs).
+fn shared_view(mut v: Value, p: &Value, u: &str, edit: bool) -> Value {
+    if edit || p["owner"] == json!(u) || crate::openrouter_share::entry_of(p, u).is_none() { return v; }
+    if let Some(o) = v.as_object_mut() { for k in ["key", "credits", "creditsWhy", "last4", "hasManagementKey"] { o.remove(k); } }
+    v["sharedWithMe"] = json!(true);
+    v
+}
 
 /// A key's new limits from `{ fiveHourUsd, weekUsd, monthUsd }` (each a number from 0, or null / absent = no limit).
 pub fn clean_limits(b: &Value, key_limit: Option<f64>) -> Result<Value, String> {
@@ -214,11 +229,14 @@ pub async fn route(hub: &Arc<dyn AiHub>, r: &Req, a: &Account) -> Option<Resp> {
     Some(match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/api/openrouter/keys") => {
             let mut out = vec![];
-            for p in keys_for(&**hub, u) { let e = may_edit(&**hub, u, &p); out.push(public(status(&**hub, &p, sid.as_deref()).await, e)); }
+            for p in keys_for(&**hub, u) {
+                let e = may_edit(&**hub, u, &p);
+                out.push(shared_view(public(status(&**hub, &p, sid.as_deref()).await, e), &p, u, e));
+            }
             answer(200, json!({ "keys": out, "manage": crate::openrouter::manages_ai(&**hub, u) }))
         }
         ("GET", "/api/openrouter/team") => match key_named(&**hub, u, &kid) {
-            Some(p) => { let e = may_edit(&**hub, u, &p); answer(200, public(status(&**hub, &p, sid.as_deref()).await, e)) }
+            Some(p) => { let e = may_edit(&**hub, u, &p); answer(200, shared_view(public(status(&**hub, &p, sid.as_deref()).await, e), &p, u, e)) }
             None => answer(200, json!({ "hasKey": false, "key": null, "credits": null, "caps": { "fiveHourUsd": null, "weekUsd": null, "monthUsd": null }, "windows": {}, "over": null })),
         },
         ("POST", "/api/openrouter/team/caps") | ("POST", "/api/openrouter/team/management-key") => {

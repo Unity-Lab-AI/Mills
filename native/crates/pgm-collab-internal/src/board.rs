@@ -101,10 +101,22 @@ pub fn iso_minute(ms: i64) -> String { chrono::Utc.timestamp_millis_opt(ms).sing
 
 /// Who acts: a person, or their Claude (agent).
 #[derive(Clone, Debug)]
-pub struct Actor { pub user: String, pub agent: bool, pub name: String }
+pub struct Actor {
+    pub user: String, pub agent: bool, pub name: String,
+    /// The name the hub records this AI's change under, when the run named one (T-511: "<person> · DeepSeek"); None = the
+    /// way it always was, "<person> · Claude" for an agent. A person's own change never says an AI.
+    pub as_label: Option<String>,
+}
 impl Actor {
+    pub fn new(user: &str, agent: bool, name: &str) -> Actor { Actor { user: user.into(), agent, name: name.into(), as_label: None } }
+    /// The same actor, its AI named as its run says ("<person> · Claude", "<person> · DeepSeek"): the AI part is the last
+    /// " · " of the label the hub made, and anything else keeps the name it always had.
+    pub fn labelled(mut self, label: &str) -> Actor {
+        if self.agent { if let Some((_, ai)) = label.split_once(" · ") { if !ai.trim().is_empty() { self.as_label = Some(format!("{} · {}", self.name, ai)); } } }
+        self
+    }
     pub fn key(&self) -> String { if self.agent { format!("{}#agent", self.user) } else { self.user.clone() } }
-    pub fn label(&self) -> String { if self.agent { format!("{} · Claude", self.name) } else { self.name.clone() } }
+    pub fn label(&self) -> String { match &self.as_label { Some(l) => l.clone(), None => if self.agent { format!("{} · Claude", self.name) } else { self.name.clone() } } }
 }
 /// A change the Forgejo mirror follows: (what, the task as it is now, who made it).
 pub type Change = (String, Value, Option<Actor>);
@@ -150,7 +162,7 @@ impl Board {
             }
         }
         if archived.is_empty() && deleted.is_empty() { return (vec![], vec![]); }
-        let sys = Actor { user: "board".into(), agent: false, name: "Board".into() };
+        let sys = Actor::new("board", false, "Board");
         for t in &archived { log(&mut db, Some(t), &sys, "archived", Some(format!("done for over {} h", arch_after / 3_600_000))); }
         for t in &deleted { log(&mut db, Some(t), &sys, "deleted", Some(format!("archived for over {} days", del_after / 86_400_000))); }
         self.save(&mut db);
@@ -195,7 +207,7 @@ impl Board {
         append_note(t, &h.note(&who, now, kind));
         touch(t, now);
         let tc = t.clone();
-        log(&mut db, Some(&tc), &Actor { user: "board".into(), agent: false, name: "Board".into() }, "handoff", Some(if marker.is_empty() { kind.to_string() } else { format!("{kind} ({marker})") }));
+        log(&mut db, Some(&tc), &Actor::new("board", false, "Board"), "handoff", Some(if marker.is_empty() { kind.to_string() } else { format!("{kind} ({marker})") }));
         self.save(&mut db);
         true
     }
@@ -524,7 +536,7 @@ impl Board {
         t["id"] = json!(new_id);
         let tc = t.clone();
         db["n"] = json!(top + 1);
-        log(&mut db, Some(&tc), &Actor { user: "sync".into(), agent: false, name: "Sync".into() }, "renumbered", Some(format!("was {id}: the other hub made a different {id} at the same time")));
+        log(&mut db, Some(&tc), &Actor::new("sync", false, "Sync"), "renumbered", Some(format!("was {id}: the other hub made a different {id} at the same time")));
         self.save(&mut db);
         Some(new_id)
     }
@@ -717,7 +729,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         (Board::new(dir.clone()), dir)
     }
-    fn op(b: &Board, op: &str, body: Value) -> Out { b.op(op, &Actor { user: "ann".into(), agent: false, name: "Ann".into() }, &body, &|u| u == "ann", &|u| u.to_string()) }
+    fn op(b: &Board, op: &str, body: Value) -> Out { b.op(op, &Actor::new("ann", false, "Ann"), &body, &|u| u == "ann", &|u| u.to_string()) }
     fn ids(v: &Value) -> Vec<String> { v["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect() }
     fn made(b: &Board, body: Value) -> String { op(b, "create", body).body["task"]["id"].as_str().unwrap().to_string() }
 
@@ -725,8 +737,8 @@ mod tests {
     fn an_agent_claims_only_its_persons_task_or_nobodys() {
         let (b, dir) = scratch("agentclaim");
         let has = |u: &str| u == "ann" || u == "bob";
-        let mk = |asg: Option<&str>| b.op("create", &Actor { user: "ann".into(), agent: false, name: "Ann".into() }, &json!({ "title": "t", "assignee": asg }), &has, &|u| u.to_string()).body["task"]["id"].as_str().unwrap().to_string();
-        let claim = |id: &str, agent: bool| b.op("claim", &Actor { user: "ann".into(), agent, name: "Ann".into() }, &json!({ "id": id }), &has, &|u| u.to_string()).status;
+        let mk = |asg: Option<&str>| b.op("create", &Actor::new("ann", false, "Ann"), &json!({ "title": "t", "assignee": asg }), &has, &|u| u.to_string()).body["task"]["id"].as_str().unwrap().to_string();
+        let claim = |id: &str, agent: bool| b.op("claim", &Actor { agent, ..Actor::new("ann", true, "Ann") }, &json!({ "id": id }), &has, &|u| u.to_string()).status;
         let (bobs, anns, nobodys) = (mk(Some("bob")), mk(Some("ann")), mk(None));
         assert_eq!(claim(&bobs, true), 403, "someone else's task: re-assigned first");
         assert_eq!(claim(&anns, true), 200);

@@ -46,6 +46,7 @@ pub mod gateway;
 pub mod harness;
 pub mod host;
 pub mod hub;
+pub mod identity;
 pub mod jcode;
 pub mod local_proxy;
 pub mod machine_jobs;
@@ -53,12 +54,18 @@ pub mod machine_transfer;
 pub mod openai;
 pub mod openrouter;
 pub mod openrouter_catalog;
+pub mod openrouter_cheap;
+pub mod openrouter_share;
 pub mod openrouter_team;
 pub mod pgm_work;
 pub mod plan;
 pub mod planner;
+// T-460: who may see a project (owner + share list; accounts outside the team see only theirs)
+pub mod project_access;
 pub mod projects;
 pub mod questions;
+pub mod relay_shape;
+pub mod run_agents;
 pub mod sessions;
 pub mod toolconv;
 pub mod transfer;
@@ -68,5 +75,9 @@ pub mod unity_routes;
 pub mod unity_time;
 pub mod unity_web;
 pub mod usage;
+// T-450: a person's active minutes and absences (the away model)
+pub mod activity;
 pub mod work;
+// T-460: Work runs of accounts outside the team, in a throw-away container
+pub mod work_container;
 pub mod xlate;

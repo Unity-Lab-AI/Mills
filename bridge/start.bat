@@ -1,4 +1,8 @@
 @echo off
+rem LEGACY SHIM (T-455): the hub's launcher is the native "vr-run start" now (vr-run stop / status / autostart too).
+rem This file stays for what already calls it (the old Startup launcher, bridge\restart.js --hard, shortcuts): it hands
+rem over to vr-run.exe when this checkout has it built, else it runs the frozen launcher below, as before.
+if exist "%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-run.exe" ("%~dp0..\native\dist\x86_64-pc-windows-gnu\vr-run.exe" start --root "%~dp0." %* & pause & exit /b)
 cd /d "%~dp0"
 rem Starts the VibeRoller hub: one window serves every account. To start it by itself at sign-in, run autostart-windows.cmd once.
 title VibeRoller (leave this window open)

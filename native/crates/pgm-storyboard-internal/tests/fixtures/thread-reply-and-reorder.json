@@ -1,0 +1,17 @@
+{
+  "about": "thread ordering: a reply is added in a thread with its order; reorder changes props.order (the view sorts replies by it)",
+  "doc": { "items": {
+    "c1": { "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160 },
+    "t2": { "kind": "thread", "x": 300, "y": 0, "w": 260, "h": 120, "props": { "about": "c1" } },
+    "r3": { "kind": "reply", "x": 12, "y": 12, "w": 236, "h": 60, "parent": "t2", "props": { "text": "first", "order": 1 }, "by": "sponge", "at": 1 } } },
+  "commands": [
+    { "type": "add", "kind": "reply", "x": 12, "y": 80, "parent": "t2", "props": { "text": "second", "order": 2 } },
+    { "type": "reorder", "id": "r4", "order": 0.5 }
+  ],
+  "expect": { "schema": 1, "seq": 4, "items": {
+    "c1": { "id": "c1", "kind": "card", "x": 0, "y": 0, "w": 240, "h": 160, "parent": null, "props": {} },
+    "t2": { "id": "t2", "kind": "thread", "x": 300, "y": 0, "w": 260, "h": 120, "parent": null, "props": { "about": "c1" } },
+    "r3": { "id": "r3", "kind": "reply", "x": 12, "y": 12, "w": 236, "h": 60, "parent": "t2", "props": { "order": 1, "text": "first" }, "by": "sponge", "at": 1 },
+    "r4": { "id": "r4", "kind": "reply", "x": 12, "y": 80, "w": 236, "h": 60, "parent": "t2", "props": { "order": 0.5, "text": "second" } } },
+    "links": {}, "meta": {} }
+}
