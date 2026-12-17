@@ -728,6 +728,9 @@ async fn do_update(h: &H) -> Result<Looked> {
     let exe = std::env::current_exe()?;
     let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let Some(f) = m.files.iter().find(|f| f.name == name || f.name.trim_end_matches(".exe") == name.trim_end_matches(".exe")) else { return nothing(&format!("the hub's release has no file for this program ({name})"), true) };
+    // 5.103.3: the release's other programs next to this one (vr-hostw.exe, the window-less starter the sign-in and the
+    // boot task run) follow too; before, only the running program was swapped and the starter stayed on its first build
+    refresh_companions(&link, &m, &exe, &name).await;
     if pgm_core_internal::crypto::sha256_hex(&std::fs::read(&exe)?) == f.sha256 { return nothing(&format!("already on the hub's build ({v})"), true); } // already this one
     let d = link.get(&format!("/node/update/bin/file?app=vr-host&target={TARGET}&name={}", pgm_core_internal::text::urlencode(&f.name))).timeout(Duration::from_secs(300)).send().await?;
     if !d.status().is_success() { return Err(Error::msg(format!("the download answered {}", d.status().as_u16()))); }
@@ -746,6 +749,32 @@ async fn do_update(h: &H) -> Result<Looked> {
     let _ = std::fs::write(h.folder.trial(), json!({ "bin": true, "from": VERSION, "to": if m.version.is_empty() { m.commit.clone() } else { m.version.clone() }, "starts": 0 }).to_string());
     note_update(h, &format!("updated from the hub to {} ({}): restarting on it", m.version, f.name));
     Ok(Looked::Updated)
+}
+
+/// The release's files that sit next to this program and differ from it: the ones to replace (never this program itself,
+/// never a file that is not there: a release file this install never had is not added).
+pub fn companions_to_refresh<'a>(files: &'a [pgm_net_internal::hostlink::ManifestFile], dir: &Path, own: &str) -> Vec<&'a pgm_net_internal::hostlink::ManifestFile> {
+    files.iter().filter(|f| {
+        if f.name == own || f.name.trim_end_matches(".exe") == own.trim_end_matches(".exe") || f.name.contains(['/', '\\']) || f.name.starts_with('.') { return false; }
+        match std::fs::read(dir.join(&f.name)) { Ok(b) => pgm_core_internal::crypto::sha256_hex(&b) != f.sha256, Err(_) => false }
+    }).collect()
+}
+/// Brings the companions up to the signed release: each one downloaded, checked against the manifest, swapped in (a
+/// running starter can be renamed on every system; it runs the new one from its next start). A failure is logged and
+/// tried again at the next update check; it never stops the update of the host itself.
+async fn refresh_companions(link: &HubLink, m: &pgm_dist_internal::update::Manifest, exe: &Path, own: &str) {
+    let Some(dir) = exe.parent() else { return };
+    for f in companions_to_refresh(&m.files, dir, own) {
+        let r: Result<()> = async {
+            let d = link.get(&format!("/node/update/bin/file?app=vr-host&target={TARGET}&name={}", pgm_core_internal::text::urlencode(&f.name))).timeout(Duration::from_secs(300)).send().await?;
+            if !d.status().is_success() { return Err(Error::msg(format!("the download answered {}", d.status().as_u16()))); }
+            let bytes = d.bytes().await?.to_vec();
+            pgm_dist_internal::update::swap_in(&dir.join(&f.name), &bytes, &f.sha256)?;
+            let _ = std::fs::remove_file(dir.join(format!("{}.old", f.name))); // may still be running: then it goes next time
+            Ok(())
+        }.await;
+        match r { Ok(()) => log(format!("updated {} from the hub to {}", f.name, m.version)), Err(e) => log(format!("could not update {}: {e} (tried again at the next update check)", f.name)) }
+    }
 }
 
 #[cfg(test)]
@@ -803,6 +832,24 @@ mod tests {
         assert_ne!(call("read", json!({ "path": state.join("scope.json").display().to_string() })).await["ok"], json!(true));
         let audit = std::fs::read_to_string(state.join("machine-audit.jsonl")).unwrap();
         assert!(audit.lines().count() >= 10 && !audit.contains("héllo"), "every call leaves a line, never contents");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R-host-starter: an update brings the starter (vr-hostw) along, never the running program itself, never a file that is not there
+    #[test]
+    fn the_starter_follows_the_release() {
+        use pgm_net_internal::hostlink::ManifestFile;
+        let d = std::env::temp_dir().join(format!("vr-companions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("vr-host.exe"), "host-old").unwrap();
+        std::fs::write(d.join("vr-hostw.exe"), "starter-old").unwrap();
+        let sha = |s: &str| pgm_core_internal::crypto::sha256_hex(s.as_bytes());
+        let mf = |n: &str, s: &str| ManifestFile { name: n.into(), sha256: sha(s), size: Some(s.len() as u64) };
+        let files = vec![mf("vr-host.exe", "host-new"), mf("vr-hostw.exe", "starter-new"), mf("vr-host", "linux"), mf("../evil.exe", "x")];
+        let pick: Vec<String> = super::companions_to_refresh(&files, &d, "vr-host.exe").iter().map(|f| f.name.clone()).collect();
+        assert_eq!(pick, vec!["vr-hostw.exe".to_string()], "the starter only: not the running program, not the Linux file it never had, never a path");
+        std::fs::write(d.join("vr-hostw.exe"), "starter-new").unwrap();
+        assert!(super::companions_to_refresh(&files, &d, "vr-host.exe").is_empty(), "already the release's: nothing to do");
         let _ = std::fs::remove_dir_all(&d);
     }
 

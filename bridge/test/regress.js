@@ -16014,6 +16014,24 @@ http.createServer((req, res) => { res.setHeader('content-type', 'application/jso
     s921.error || JSON.stringify(s921));
   });
 
+  await block('host-starter-update', async () => {
+  // R922 (5.103.3): a native host's update brings its starter (vr-hostw.exe, what the sign-in and the boot task run) to the
+  // release too. Before, only the running vr-host was swapped and the starter stayed on its first build for good.
+  // [static] the update looks at the companions before it answers "already on the hub's build", and the unit test exists.
+  const s922 = {};
+  try {
+    const rs = fs.readFileSync(path.join(MILLS, 'native', 'crates', 'pgm-ai-internal', 'src', 'host', 'runner.rs'), 'utf8');
+    const body = rs.slice(rs.indexOf('async fn do_update'), rs.indexOf('fn companions_to_refresh'));
+    const call = body.indexOf('refresh_companions(&link, &m, &exe, &name).await'), already = body.indexOf("already on the hub's build");
+    s922.order = call > 0 && already > call;
+    s922.fn = /pub fn companions_to_refresh/.test(rs) && /async fn refresh_companions/.test(rs) && rs.includes('swap_in(&dir.join(&f.name), &bytes, &f.sha256)');
+    s922.test = rs.includes('fn the_starter_follows_the_release()');
+  } catch (e) { s922.error = String(e && e.message || e); }
+  check('R922', 'the native AI host updates its starter too: an update from the hub also replaces vr-hostw.exe (what the sign-in and the boot task start) when it differs from the signed release, checked against the manifest, before it says "already on the build of the hub"; never the running program itself, never a file the install never had',
+    !s922.error && s922.order === true && s922.fn === true && s922.test === true,
+    s922.error || JSON.stringify(s922));
+  });
+
   await block('save', async () => {
   // R919: worktree.js save (T-528, the attention ladder's last step): commit everything and push the branch; on the
   // branch everyone builds on the work goes to a wip/<user>-<stamp> branch instead, pushed, and that branch stays as it

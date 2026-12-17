@@ -259,6 +259,10 @@ older host ignores the header.
    hub that knows its token" (`update.rs`, module comment).
 4. Download the file, compare its sha256, run it once with `--selftest`, then `swap_in` (the running file becomes
    `<name>.old`).
+   Since 5.103.3 the release's other files that sit next to it (on Windows `vr-hostw.exe`, the window-less starter the
+   sign-in and the boot task run) are brought to the release in the same check, each compared with the manifest's sha256
+   and swapped in (`refresh_companions`); before, only the running program was replaced and the starter stayed on its
+   first build. A file the install never had is not added; a failure is logged and tried again at the next check.
 5. Write a trial file and exit with code 3 so the supervisor restarts it. A new version that has not reached the hub in
    3 starts is rolled back (`trial_start`, `roll_back`). Reaching the hub confirms it (`update_confirmed`).
 
